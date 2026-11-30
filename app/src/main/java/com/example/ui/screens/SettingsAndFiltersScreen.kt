@@ -45,6 +45,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
@@ -58,6 +59,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -252,6 +254,15 @@ fun SettingsAndFiltersScreen(
                             tag = "setting_show_most_visited"
                         )
                     }
+                    item {
+                        SettingSwitchRow(
+                            title = "Show Start Page News",
+                            subtitle = "Display live curated news headlines below Pinned Favorites",
+                            checked = preferences.startPageShowNews,
+                            onCheckedChange = { v -> onUpdatePreferences { it.copy(startPageShowNews = v) } },
+                            tag = "setting_show_start_news"
+                        )
+                    }
                     if (preferences.dismissedMostVisitedHosts.isNotEmpty()) {
                         item {
                             OutlinedButton(
@@ -433,21 +444,44 @@ fun SettingsAndFiltersScreen(
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Column(modifier = Modifier.padding(14.dp)) {
+                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text("Default Page Text Zoom", style = MaterialTheme.typography.titleSmall)
-                                    Text("${preferences.defaultTextZoomPercent}%", style = MonoCodeStyle)
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text("${preferences.defaultTextZoomPercent}%", style = MonoCodeStyle)
+                                        TextButton(
+                                            onClick = { onUpdatePreferences { it.copy(defaultTextZoomPercent = 100) } },
+                                            enabled = preferences.defaultTextZoomPercent != 100,
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                            modifier = Modifier.testTag("settings_zoom_reset_button")
+                                        ) {
+                                            Text("Reset", style = MaterialTheme.typography.labelMedium)
+                                        }
+                                    }
                                 }
                                 Slider(
                                     value = preferences.defaultTextZoomPercent.toFloat(),
                                     onValueChange = { v ->
-                                        onUpdatePreferences { it.copy(defaultTextZoomPercent = (v / 10f).roundToInt() * 10) }
+                                        onUpdatePreferences { it.copy(defaultTextZoomPercent = (v / 5f).roundToInt() * 5) }
                                     },
                                     valueRange = 50f..200f,
-                                    steps = 14
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = MaterialTheme.colorScheme.primary,
+                                        activeTrackColor = MaterialTheme.colorScheme.primary,
+                                        inactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant,
+                                        activeTickColor = Color.Transparent,
+                                        inactiveTickColor = Color.Transparent
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("settings_zoom_slider")
                                 )
                             }
                         }
@@ -806,6 +840,15 @@ fun SettingsAndFiltersScreen(
 
                     // Privacy Hardening
                     item { SectionTitle("Privacy & Security") }
+                    item {
+                        SettingSwitchRow(
+                            title = "Safe Browsing Warnings",
+                            subtitle = "Warn before visiting dangerous, phishing, or deceptive websites",
+                            checked = preferences.safeBrowsingWarningsEnabled,
+                            onCheckedChange = { v -> onUpdatePreferences { it.copy(safeBrowsingWarningsEnabled = v) } },
+                            tag = "setting_safe_browsing_warnings"
+                        )
+                    }
                     item {
                         SettingSwitchRow(
                             title = "HTTPS-Only Mode",

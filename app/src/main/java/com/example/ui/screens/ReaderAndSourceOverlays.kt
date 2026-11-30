@@ -25,7 +25,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -34,28 +34,39 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Article
+import androidx.compose.material.icons.filled.BookmarkAdd
+import androidx.compose.material.icons.filled.BookmarkAdded
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.CleanHands
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.FormatSize
+import androidx.compose.material.icons.filled.Headphones
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -79,6 +90,7 @@ import coil.compose.AsyncImage
 import com.example.data.ReaderFontChoice
 import com.example.data.ReaderLineSpacing
 import com.example.data.ReaderPaperTheme
+import com.example.engine.ReaderTtsUiState
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.MonoCodeStyle
 import com.example.ui.theme.PlusJakartaSansFontFamily
@@ -91,6 +103,9 @@ import kotlin.math.roundToInt
 fun ReaderViewOverlay(
     article: ReaderArticle?,
     isLoading: Boolean,
+    isFromOfflineReadingList: Boolean = false,
+    isSavedInReadingList: Boolean = false,
+    ttsState: ReaderTtsUiState = ReaderTtsUiState(),
     fontSizeSp: Int,
     paperTheme: ReaderPaperTheme,
     fontChoice: ReaderFontChoice,
@@ -99,6 +114,13 @@ fun ReaderViewOverlay(
     onPaperThemeChange: (ReaderPaperTheme) -> Unit,
     onFontChoiceChange: (ReaderFontChoice) -> Unit,
     onLineSpacingChange: (ReaderLineSpacing) -> Unit,
+    onSaveToReadingList: () -> Unit = {},
+    onToggleTtsBar: () -> Unit = {},
+    onTtsTogglePlayPause: () -> Unit = {},
+    onTtsSkipPrevious: () -> Unit = {},
+    onTtsSkipNext: () -> Unit = {},
+    onTtsCycleSpeed: () -> Unit = {},
+    onTtsStop: () -> Unit = {},
     onShareArticle: (title: String, url: String) -> Unit,
     onCopiedArticle: () -> Unit,
     onClose: () -> Unit
@@ -106,6 +128,16 @@ fun ReaderViewOverlay(
     var showTypographyBar by remember { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
     val listState = rememberLazyListState()
+
+    // Auto-scroll smoothly to the currently spoken paragraph when TTS advances
+    LaunchedEffect(ttsState.activeBlockIndex, ttsState.isBarVisible) {
+        if (ttsState.isBarVisible && ttsState.activeBlockIndex >= 0 && article != null) {
+            val targetLazyIndex = (ttsState.activeBlockIndex + 1).coerceIn(0, article.blocks.size)
+            runCatching {
+                listState.animateScrollToItem(index = targetLazyIndex, scrollOffset = -120)
+            }
+        }
+    }
 
     val (paperBg, paperInk, paperMuted, quoteBg) = when (paperTheme) {
         ReaderPaperTheme.LIGHT -> QuadColor(Color(0xFFFAFAFA), Color(0xFF0F172A), Color(0xFF475569), Color(0xFFEEF2F6))
@@ -171,16 +203,41 @@ fun ReaderViewOverlay(
                             )
                             if (article != null) {
                                 val pct = (readProgress * 100f).roundToInt()
+                                val offlineTag = if (isFromOfflineReadingList) " • Offline" else ""
                                 Text(
-                                    text = "${article.readingMinutes} min read • $pct%",
+                                    text = "${article.readingMinutes} min read • $pct%$offlineTag",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = paperMuted,
+                                    color = if (isFromOfflineReadingList) ShieldEmerald else paperMuted,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
                         if (article != null) {
+                            IconButton(
+                                onClick = onToggleTtsBar,
+                                modifier = Modifier.testTag("reader_tts_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Headphones,
+                                    contentDescription = "Listen to article with Text-to-Speech",
+                                    tint = if (ttsState.isBarVisible || ttsState.isSpeaking) MaterialTheme.colorScheme.primary else paperInk,
+                                    modifier = Modifier.size(21.dp)
+                                )
+                            }
+                            if (!isFromOfflineReadingList) {
+                                IconButton(
+                                    onClick = onSaveToReadingList,
+                                    modifier = Modifier.testTag("reader_save_offline_button")
+                                ) {
+                                    Icon(
+                                        imageVector = if (isSavedInReadingList) Icons.Filled.BookmarkAdded else Icons.Filled.BookmarkAdd,
+                                        contentDescription = if (isSavedInReadingList) "Saved to Reading List" else "Save for offline Reading List",
+                                        tint = if (isSavedInReadingList) ShieldEmerald else paperInk,
+                                        modifier = Modifier.size(21.dp)
+                                    )
+                                }
+                            }
                             IconButton(
                                 onClick = {
                                     val plainText = buildString {
@@ -354,7 +411,13 @@ fun ReaderViewOverlay(
                                     value = fontSizeSp.toFloat(),
                                     onValueChange = { onFontSizeChange(it.roundToInt()) },
                                     valueRange = 14f..24f,
-                                    steps = 9,
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = MaterialTheme.colorScheme.primary,
+                                        activeTrackColor = MaterialTheme.colorScheme.primary,
+                                        inactiveTrackColor = paperMuted.copy(alpha = 0.25f),
+                                        activeTickColor = Color.Transparent,
+                                        inactiveTickColor = Color.Transparent
+                                    ),
                                     modifier = Modifier.weight(1f)
                                 )
                                 OutlinedButton(
@@ -427,7 +490,12 @@ fun ReaderViewOverlay(
                             .fillMaxSize()
                             .widthIn(max = 680.dp)
                             .testTag("reader_article_list"),
-                        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 22.dp),
+                        contentPadding = PaddingValues(
+                            start = 24.dp,
+                            end = 24.dp,
+                            top = 22.dp,
+                            bottom = if (ttsState.isBarVisible) 118.dp else 28.dp
+                        ),
                         verticalArrangement = Arrangement.spacedBy(18.dp)
                     ) {
                         item(key = "reader_header") {
@@ -521,100 +589,118 @@ fun ReaderViewOverlay(
                             }
                         }
 
-                        items(article.blocks) { block ->
+                        itemsIndexed(article.blocks) { index, block ->
                             val effectiveLineHeight = (fontSizeSp * lineSpacing.multiplier).sp
-                            when (block.kind) {
-                                "heading" -> {
-                                    Text(
-                                        text = block.text,
-                                        fontFamily = headingFontFamily,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = (fontSizeSp + 4).sp,
-                                        lineHeight = (fontSizeSp + 11).sp,
-                                        color = paperInk,
-                                        modifier = Modifier.padding(top = 8.dp)
+                            val isSpokenBlock = ttsState.isBarVisible && ttsState.activeBlockIndex == index
+                            val blockHighlightModifier = if (isSpokenBlock) {
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
+                                    .border(
+                                        width = 1.dp,
+                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.38f),
+                                        shape = RoundedCornerShape(12.dp)
                                     )
-                                }
-                                "quote" -> {
-                                    Surface(
-                                        color = quoteBg,
-                                        shape = RoundedCornerShape(12.dp),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Row(modifier = Modifier.fillMaxWidth()) {
+                                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                            } else {
+                                Modifier.fillMaxWidth()
+                            }
+
+                            Box(modifier = blockHighlightModifier) {
+                                when (block.kind) {
+                                    "heading" -> {
+                                        Text(
+                                            text = block.text,
+                                            fontFamily = headingFontFamily,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = (fontSizeSp + 4).sp,
+                                            lineHeight = (fontSizeSp + 11).sp,
+                                            color = paperInk,
+                                            modifier = Modifier.padding(top = 6.dp)
+                                        )
+                                    }
+                                    "quote" -> {
+                                        Surface(
+                                            color = quoteBg,
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Row(modifier = Modifier.fillMaxWidth()) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .width(4.dp)
+                                                        .height(48.dp)
+                                                        .align(Alignment.CenterVertically)
+                                                        .padding(vertical = 4.dp)
+                                                        .clip(RoundedCornerShape(2.dp))
+                                                        .background(MaterialTheme.colorScheme.primary)
+                                                )
+                                                Text(
+                                                    text = block.text,
+                                                    fontFamily = bodyFontFamily,
+                                                    fontStyle = FontStyle.Italic,
+                                                    fontSize = fontSizeSp.sp,
+                                                    lineHeight = effectiveLineHeight,
+                                                    color = paperInk,
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .padding(horizontal = 14.dp, vertical = 14.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                    "list_item" -> {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(start = 6.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            verticalAlignment = Alignment.Top
+                                        ) {
                                             Box(
                                                 modifier = Modifier
-                                                    .width(4.dp)
-                                                    .height(48.dp)
-                                                    .align(Alignment.CenterVertically)
-                                                    .padding(vertical = 4.dp)
-                                                    .clip(RoundedCornerShape(2.dp))
+                                                    .padding(top = (fontSizeSp * 0.55f).dp)
+                                                    .size(6.dp)
+                                                    .clip(CircleShape)
                                                     .background(MaterialTheme.colorScheme.primary)
                                             )
                                             Text(
                                                 text = block.text,
                                                 fontFamily = bodyFontFamily,
-                                                fontStyle = FontStyle.Italic,
                                                 fontSize = fontSizeSp.sp,
                                                 lineHeight = effectiveLineHeight,
                                                 color = paperInk,
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .padding(horizontal = 14.dp, vertical = 14.dp)
+                                                modifier = Modifier.weight(1f)
                                             )
                                         }
                                     }
-                                }
-                                "list_item" -> {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(start = 6.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                        verticalAlignment = Alignment.Top
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .padding(top = (fontSizeSp * 0.55f).dp)
-                                                .size(6.dp)
-                                                .clip(CircleShape)
-                                                .background(MaterialTheme.colorScheme.primary)
-                                        )
+                                    "code" -> {
+                                        Surface(
+                                            color = quoteBg,
+                                            shape = RoundedCornerShape(12.dp),
+                                            border = BorderStroke(1.dp, paperMuted.copy(alpha = 0.2f)),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Text(
+                                                text = block.text,
+                                                fontFamily = JetBrainsMonoFontFamily,
+                                                fontSize = (fontSizeSp - 3).coerceAtLeast(12).sp,
+                                                lineHeight = (fontSizeSp + 2).sp,
+                                                color = paperInk,
+                                                modifier = Modifier.padding(14.dp)
+                                            )
+                                        }
+                                    }
+                                    else -> {
                                         Text(
                                             text = block.text,
                                             fontFamily = bodyFontFamily,
                                             fontSize = fontSizeSp.sp,
                                             lineHeight = effectiveLineHeight,
-                                            color = paperInk,
-                                            modifier = Modifier.weight(1f)
+                                            color = paperInk
                                         )
                                     }
-                                }
-                                "code" -> {
-                                    Surface(
-                                        color = quoteBg,
-                                        shape = RoundedCornerShape(12.dp),
-                                        border = BorderStroke(1.dp, paperMuted.copy(alpha = 0.2f)),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Text(
-                                            text = block.text,
-                                            fontFamily = JetBrainsMonoFontFamily,
-                                            fontSize = (fontSizeSp - 3).coerceAtLeast(12).sp,
-                                            lineHeight = (fontSizeSp + 2).sp,
-                                            color = paperInk,
-                                            modifier = Modifier.padding(14.dp)
-                                        )
-                                    }
-                                }
-                                else -> {
-                                    Text(
-                                        text = block.text,
-                                        fontFamily = bodyFontFamily,
-                                        fontSize = fontSizeSp.sp,
-                                        lineHeight = effectiveLineHeight,
-                                        color = paperInk
-                                    )
                                 }
                             }
                         }
@@ -632,6 +718,128 @@ fun ReaderViewOverlay(
                                     text = "End of article • ${article.wordCount} words",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = paperMuted
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Floating On-Device Text-to-Speech Audio Reader Bar
+            AnimatedVisibility(
+                visible = article != null && ttsState.isBarVisible,
+                enter = expandVertically(expandFrom = Alignment.Bottom) + fadeIn(),
+                exit = shrinkVertically(shrinkTowards = Alignment.Bottom) + fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 16.dp, vertical = 14.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                    tonalElevation = 8.dp,
+                    shadowElevation = 10.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 560.dp)
+                        .testTag("reader_tts_bar")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            IconButton(
+                                onClick = onTtsSkipPrevious,
+                                modifier = Modifier.testTag("reader_tts_prev")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.SkipPrevious,
+                                    contentDescription = "Previous paragraph"
+                                )
+                            }
+                            FilledIconButton(
+                                onClick = onTtsTogglePlayPause,
+                                colors = IconButtonDefaults.filledIconButtonColors(
+                                    containerColor = MaterialTheme.colorScheme.primary,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary
+                                ),
+                                modifier = Modifier.testTag("reader_tts_play_pause")
+                            ) {
+                                Icon(
+                                    imageVector = if (ttsState.isSpeaking) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                    contentDescription = if (ttsState.isSpeaking) "Pause narration" else "Play narration"
+                                )
+                            }
+                            IconButton(
+                                onClick = onTtsSkipNext,
+                                modifier = Modifier.testTag("reader_tts_next")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.SkipNext,
+                                    contentDescription = "Next paragraph"
+                                )
+                            }
+
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = when {
+                                        ttsState.errorMessage != null -> "Voice unavailable"
+                                        ttsState.isSpeaking -> "Reading aloud"
+                                        ttsState.isPaused -> "Paused"
+                                        else -> "Ready to listen"
+                                    },
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (ttsState.errorMessage != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                val detailText = ttsState.errorMessage ?: if (ttsState.totalBlocks > 0) {
+                                    val idx = (ttsState.activeBlockIndex + 1).coerceAtLeast(0)
+                                    if (idx == 0) "Headline" else "Section $idx of ${ttsState.totalBlocks}"
+                                } else {
+                                    "On-device voice"
+                                }
+                                Text(
+                                    text = detailText,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            Surface(
+                                onClick = onTtsCycleSpeed,
+                                shape = RoundedCornerShape(50),
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.8f),
+                                modifier = Modifier.testTag("reader_tts_speed")
+                            ) {
+                                val speedLabel = if (ttsState.speechRate % 1f == 0f) {
+                                    "${ttsState.speechRate.toInt()}x"
+                                } else {
+                                    "${ttsState.speechRate}x"
+                                }
+                                Text(
+                                    text = speedLabel,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+
+                            IconButton(
+                                onClick = onTtsStop,
+                                modifier = Modifier.testTag("reader_tts_stop")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = "Stop and close Audio Reader"
                                 )
                             }
                         }

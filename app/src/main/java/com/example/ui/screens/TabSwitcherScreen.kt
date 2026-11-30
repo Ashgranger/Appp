@@ -31,6 +31,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
@@ -50,6 +51,7 @@ import androidx.compose.material.icons.filled.FolderOff
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.ViewList
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -59,7 +61,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -80,6 +81,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -92,6 +94,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.example.data.TabLayoutMode
+import com.example.ui.theme.ShieldEmerald
 import com.example.viewmodel.TabGroup
 import com.example.viewmodel.TabGroupColor
 import com.example.viewmodel.TabSession
@@ -112,11 +115,15 @@ fun TabSwitcherScreen(
     tabGroups: List<TabGroup>,
     activeTabId: String,
     isIncognitoSegment: Boolean,
+    searchQuery: String = "",
+    canUndoClosedTabs: Boolean = false,
     activeGroupFilterId: String?,
     layoutMode: TabLayoutMode,
     isMultiSelectMode: Boolean,
     selectedTabIds: Set<String>,
     onSegmentChange: (Boolean) -> Unit,
+    onSearchQueryChange: (String) -> Unit = {},
+    onUndoCloseTab: () -> Unit = {},
     onFilterGroupChange: (String?) -> Unit,
     onToggleLayoutMode: () -> Unit,
     onSelectTab: (String) -> Unit,
@@ -137,15 +144,31 @@ fun TabSwitcherScreen(
     onCloseGroup: (groupId: String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val segmentTabs = remember(tabs, isIncognitoSegment) {
+    val allSegmentTabs = remember(tabs, isIncognitoSegment) {
         tabs.filter { it.isIncognito == isIncognitoSegment }.sortedBy { it.orderIndex }
     }
     val segmentGroups = remember(tabGroups, isIncognitoSegment) {
         tabGroups.filter { it.isIncognito == isIncognitoSegment }
     }
-    val visibleGroups = remember(segmentGroups, activeGroupFilterId) {
-        if (activeGroupFilterId == null) segmentGroups
+    val normalizedQuery = remember(searchQuery) { searchQuery.trim() }
+    val segmentTabs = remember(allSegmentTabs, segmentGroups, normalizedQuery) {
+        if (normalizedQuery.isEmpty()) {
+            allSegmentTabs
+        } else {
+            val groupNamesById = segmentGroups.associate { it.id to it.name }
+            allSegmentTabs.filter { tab ->
+                tab.title.contains(normalizedQuery, ignoreCase = true) ||
+                    tab.displayHost.contains(normalizedQuery, ignoreCase = true) ||
+                    tab.url.contains(normalizedQuery, ignoreCase = true) ||
+                    (tab.groupId != null && groupNamesById[tab.groupId]?.contains(normalizedQuery, ignoreCase = true) == true)
+            }
+        }
+    }
+    val visibleGroups = remember(segmentGroups, segmentTabs, activeGroupFilterId, normalizedQuery) {
+        val base = if (activeGroupFilterId == null) segmentGroups
         else segmentGroups.filter { it.id == activeGroupFilterId }
+        if (normalizedQuery.isEmpty()) base
+        else base.filter { grp -> segmentTabs.any { it.groupId == grp.id } }
     }
     val ungroupedTabs = remember(segmentTabs, segmentGroups, activeGroupFilterId) {
         if (activeGroupFilterId != null) {
@@ -182,9 +205,9 @@ fun TabSwitcherScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        // Standard / Incognito Segmented Pill
+                        // Standard / Private Segmented Pill (matching reference)
                         Surface(
-                            shape = RoundedCornerShape(16.dp),
+                            shape = RoundedCornerShape(50),
                             color = MaterialTheme.colorScheme.surfaceVariant
                         ) {
                             Row(modifier = Modifier.padding(3.dp)) {
@@ -195,7 +218,7 @@ fun TabSwitcherScreen(
                                     tag = "segment_normal_tabs"
                                 )
                                 SegmentTabPill(
-                                    label = "Incognito ($incognitoCount)",
+                                    label = "Private ($incognitoCount)",
                                     selected = isIncognitoSegment,
                                     onClick = { onSegmentChange(true) },
                                     tag = "segment_incognito_tabs"
@@ -280,6 +303,72 @@ fun TabSwitcherScreen(
                         }
                     }
 
+                    // Pill Tab Search Bar (matching reference "3. Tab Switcher")
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+                        border = BorderStroke(
+                            1.dp,
+                            if (searchQuery.isNotEmpty()) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp)
+                            .padding(bottom = 10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Search,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Box(modifier = Modifier.weight(1f)) {
+                                if (searchQuery.isEmpty()) {
+                                    Text(
+                                        text = "Search tabs",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                BasicTextField(
+                                    value = searchQuery,
+                                    onValueChange = onSearchQueryChange,
+                                    singleLine = true,
+                                    textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    ),
+                                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("tab_search_input")
+                                )
+                            }
+                            if (searchQuery.isNotEmpty()) {
+                                IconButton(
+                                    onClick = { onSearchQueryChange("") },
+                                    modifier = Modifier
+                                        .size(22.dp)
+                                        .testTag("tab_search_clear")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Close,
+                                        contentDescription = "Clear tab search",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     // Named Categories Filter & Quick-Create Bar
                     Row(
                         modifier = Modifier
@@ -292,7 +381,7 @@ fun TabSwitcherScreen(
                     ) {
                         CategoryFilterPill(
                             label = "All",
-                            count = segmentTabs.size,
+                            count = allSegmentTabs.size,
                             accentColor = MaterialTheme.colorScheme.primary,
                             showDot = false,
                             selected = activeGroupFilterId == null,
@@ -301,7 +390,7 @@ fun TabSwitcherScreen(
                         )
 
                         segmentGroups.forEach { group ->
-                            val count = segmentTabs.count { it.groupId == group.id }
+                            val count = allSegmentTabs.count { it.groupId == group.id }
                             CategoryFilterPill(
                                 label = group.name,
                                 count = count,
@@ -313,15 +402,15 @@ fun TabSwitcherScreen(
                             )
                         }
 
-                        // One-tap New Category pill
+                        // Compact "+ New" Category pill (matching reference)
                         Surface(
                             onClick = {
                                 createGroupTargetTabIds = if (selectedTabIds.isNotEmpty()) {
                                     selectedTabIds
                                 } else {
                                     setOfNotNull(
-                                        segmentTabs.firstOrNull { it.id == activeTabId && it.groupId == null }?.id
-                                            ?: segmentTabs.firstOrNull { it.id == activeTabId }?.id
+                                        allSegmentTabs.firstOrNull { it.id == activeTabId && it.groupId == null }?.id
+                                            ?: allSegmentTabs.firstOrNull { it.id == activeTabId }?.id
                                     )
                                 }
                                 showCreateGroupDialog = true
@@ -334,16 +423,16 @@ fun TabSwitcherScreen(
                             Row(
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Filled.CreateNewFolder,
+                                    imageVector = Icons.Filled.Add,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.onPrimaryContainer,
                                     modifier = Modifier.size(15.dp)
                                 )
                                 Text(
-                                    text = "New Category",
+                                    text = "New",
                                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                     color = MaterialTheme.colorScheme.onPrimaryContainer
                                 )
@@ -356,7 +445,7 @@ fun TabSwitcherScreen(
             }
         },
         bottomBar = {
-            AnimatedVisibility(visible = isMultiSelectMode) {
+            if (isMultiSelectMode) {
                 Surface(
                     color = MaterialTheme.colorScheme.surface,
                     tonalElevation = 6.dp,
@@ -404,33 +493,112 @@ fun TabSwitcherScreen(
                         }
                     }
                 }
-            }
-        },
-        floatingActionButton = {
-            if (!isMultiSelectMode) {
-                ExtendedFloatingActionButton(
-                    onClick = { onCreateNewTab(isIncognitoSegment, activeGroupFilterId) },
-                    icon = { Icon(Icons.Filled.Add, contentDescription = null) },
-                    text = {
+            } else {
+                // Sleek bottom bar matching reference: "Undo close" pill + vibrant "+ New Tab" pill
+                Surface(
+                    color = MaterialTheme.colorScheme.background.copy(alpha = 0.96f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            onClick = onUndoCloseTab,
+                            enabled = canUndoClosedTabs,
+                            shape = RoundedCornerShape(50),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(
+                                alpha = if (canUndoClosedTabs) 0.9f else 0.45f
+                            ),
+                            border = BorderStroke(
+                                1.dp,
+                                if (canUndoClosedTabs) ShieldEmerald.copy(alpha = 0.35f)
+                                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                            ),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("tab_undo_close_button")
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 20.dp)
+                            ) {
+                                Text(
+                                    text = "Undo close",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (canUndoClosedTabs) ShieldEmerald
+                                    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                                )
+                            }
+                        }
+
                         val activeGroupName = activeGroupFilterId?.let { id ->
                             segmentGroups.firstOrNull { it.id == id }?.name
                         }
-                        Text(
-                            when {
-                                activeGroupName != null -> "New in $activeGroupName"
-                                isIncognitoSegment -> "New Incognito"
-                                else -> "New Tab"
-                            }
-                        )
-                    },
-                    modifier = Modifier
-                        .navigationBarsPadding()
-                        .testTag("new_tab_fab")
-                )
+                        Button(
+                            onClick = { onCreateNewTab(isIncognitoSegment, activeGroupFilterId) },
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("new_tab_fab")
+                        ) {
+                            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(19.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = when {
+                                    activeGroupName != null -> "New in $activeGroupName"
+                                    isIncognitoSegment -> "New Private"
+                                    else -> "New Tab"
+                                },
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
             }
         }
     ) { innerPadding ->
-        if (segmentTabs.isEmpty() && segmentGroups.isEmpty()) {
+        if (segmentTabs.isEmpty() && normalizedQuery.isNotEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(32.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Search,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(44.dp)
+                    )
+                    Text(
+                        text = "No matching tabs",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                    )
+                    Text(
+                        text = "No open tabs match \"$normalizedQuery\".",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedButton(onClick = { onSearchQueryChange("") }) {
+                        Text("Clear Search")
+                    }
+                }
+            }
+        } else if (segmentTabs.isEmpty() && segmentGroups.isEmpty()) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -449,7 +617,7 @@ fun TabSwitcherScreen(
                         modifier = Modifier.size(56.dp)
                     )
                     Text(
-                        text = if (isIncognitoSegment) "No Incognito Tabs Open" else "No Open Tabs",
+                        text = if (isIncognitoSegment) "No Private Tabs Open" else "No Open Tabs",
                         style = MaterialTheme.typography.titleLarge
                     )
                     Text(
@@ -464,7 +632,7 @@ fun TabSwitcherScreen(
                     Button(onClick = { onCreateNewTab(isIncognitoSegment, null) }) {
                         Icon(Icons.Filled.Add, contentDescription = null)
                         Spacer(Modifier.width(6.dp))
-                        Text(if (isIncognitoSegment) "Open Incognito Tab" else "Open New Tab")
+                        Text(if (isIncognitoSegment) "Open Private Tab" else "Open New Tab")
                     }
                 }
             }
@@ -792,7 +960,7 @@ private fun SegmentTabPill(
 
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(13.dp),
+        shape = RoundedCornerShape(50),
         color = bgColor,
         shadowElevation = if (selected) 2.dp else 0.dp,
         modifier = Modifier.testTag(tag)
@@ -803,7 +971,7 @@ private fun SegmentTabPill(
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
             ),
             color = fgColor,
-            modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp)
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
         )
     }
 }
@@ -1079,6 +1247,8 @@ private fun TabGridCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
+                    .padding(start = 8.dp, end = 8.dp, bottom = 8.dp, top = 4.dp)
+                    .clip(RoundedCornerShape(12.dp))
                     .background(MaterialTheme.colorScheme.background),
                 contentAlignment = Alignment.Center
             ) {

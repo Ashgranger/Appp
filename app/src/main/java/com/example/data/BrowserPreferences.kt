@@ -72,6 +72,7 @@ data class BrowserPreferencesState(
     val startPageShowHero: Boolean = true,
     val startPageShowStats: Boolean = true,
     val startPageShowMostVisited: Boolean = true,
+    val startPageShowNews: Boolean = true,
     val dismissedMostVisitedHosts: Set<String> = emptySet(),
     val speedDialColumns: Int = 4,
     val customHomepageUrl: String = "",
@@ -101,6 +102,7 @@ data class BrowserPreferencesState(
     val filterUpdateCadence: FilterUpdateCadence = FilterUpdateCadence.DAILY,
     val filterUpdateWifiOnly: Boolean = false,
     // Privacy & Search
+    val safeBrowsingWarningsEnabled: Boolean = true,
     val httpsOnlyMode: Boolean = false,
     val blockThirdPartyCookies: Boolean = true,
     val clearHistoryOnExit: Boolean = false,
@@ -128,6 +130,7 @@ class BrowserPreferencesStore(private val context: Context) {
         val START_SHOW_HERO = booleanPreferencesKey("start_show_hero")
         val START_SHOW_STATS = booleanPreferencesKey("start_show_stats")
         val START_SHOW_MOST_VISITED = booleanPreferencesKey("start_show_most_visited")
+        val START_SHOW_NEWS = booleanPreferencesKey("start_show_news")
         val DISMISSED_MOST_VISITED_HOSTS = stringSetPreferencesKey("dismissed_most_visited_hosts")
         val SPEED_DIAL_COLUMNS = intPreferencesKey("speed_dial_columns")
         val CUSTOM_HOMEPAGE = stringPreferencesKey("custom_homepage")
@@ -157,6 +160,7 @@ class BrowserPreferencesStore(private val context: Context) {
         val FILTER_CADENCE = stringPreferencesKey("filter_cadence")
         val FILTER_WIFI_ONLY = booleanPreferencesKey("filter_wifi_only")
 
+        val SAFE_BROWSING_WARNINGS = booleanPreferencesKey("safe_browsing_warnings")
         val HTTPS_ONLY = booleanPreferencesKey("https_only")
         val BLOCK_3P_COOKIES = booleanPreferencesKey("block_3p_cookies")
         val CLEAR_HISTORY_EXIT = booleanPreferencesKey("clear_history_exit")
@@ -181,6 +185,7 @@ class BrowserPreferencesStore(private val context: Context) {
             startPageShowHero = p[Keys.START_SHOW_HERO] ?: true,
             startPageShowStats = p[Keys.START_SHOW_STATS] ?: true,
             startPageShowMostVisited = p[Keys.START_SHOW_MOST_VISITED] ?: true,
+            startPageShowNews = p[Keys.START_SHOW_NEWS] ?: true,
             dismissedMostVisitedHosts = p[Keys.DISMISSED_MOST_VISITED_HOSTS] ?: emptySet(),
             speedDialColumns = (p[Keys.SPEED_DIAL_COLUMNS] ?: 4).coerceIn(3, 5),
             customHomepageUrl = p[Keys.CUSTOM_HOMEPAGE] ?: "",
@@ -206,6 +211,7 @@ class BrowserPreferencesStore(private val context: Context) {
             blockAnnoyances = p[Keys.BLOCK_ANNOYANCES] ?: true,
             filterUpdateCadence = p[Keys.FILTER_CADENCE]?.let { runCatching { FilterUpdateCadence.valueOf(it) }.getOrNull() } ?: FilterUpdateCadence.DAILY,
             filterUpdateWifiOnly = p[Keys.FILTER_WIFI_ONLY] ?: false,
+            safeBrowsingWarningsEnabled = p[Keys.SAFE_BROWSING_WARNINGS] ?: true,
             httpsOnlyMode = p[Keys.HTTPS_ONLY] ?: false,
             blockThirdPartyCookies = p[Keys.BLOCK_3P_COOKIES] ?: true,
             clearHistoryOnExit = p[Keys.CLEAR_HISTORY_EXIT] ?: false,
@@ -231,6 +237,7 @@ class BrowserPreferencesStore(private val context: Context) {
                 startPageShowHero = p[Keys.START_SHOW_HERO] ?: true,
                 startPageShowStats = p[Keys.START_SHOW_STATS] ?: true,
                 startPageShowMostVisited = p[Keys.START_SHOW_MOST_VISITED] ?: true,
+                startPageShowNews = p[Keys.START_SHOW_NEWS] ?: true,
                 dismissedMostVisitedHosts = p[Keys.DISMISSED_MOST_VISITED_HOSTS] ?: emptySet(),
                 speedDialColumns = (p[Keys.SPEED_DIAL_COLUMNS] ?: 4).coerceIn(3, 5),
                 customHomepageUrl = p[Keys.CUSTOM_HOMEPAGE] ?: "",
@@ -256,6 +263,7 @@ class BrowserPreferencesStore(private val context: Context) {
                 blockAnnoyances = p[Keys.BLOCK_ANNOYANCES] ?: true,
                 filterUpdateCadence = p[Keys.FILTER_CADENCE]?.let { runCatching { FilterUpdateCadence.valueOf(it) }.getOrNull() } ?: FilterUpdateCadence.DAILY,
                 filterUpdateWifiOnly = p[Keys.FILTER_WIFI_ONLY] ?: false,
+                safeBrowsingWarningsEnabled = p[Keys.SAFE_BROWSING_WARNINGS] ?: true,
                 httpsOnlyMode = p[Keys.HTTPS_ONLY] ?: false,
                 blockThirdPartyCookies = p[Keys.BLOCK_3P_COOKIES] ?: true,
                 clearHistoryOnExit = p[Keys.CLEAR_HISTORY_EXIT] ?: false,
@@ -277,6 +285,7 @@ class BrowserPreferencesStore(private val context: Context) {
             p[Keys.START_SHOW_HERO] = updated.startPageShowHero
             p[Keys.START_SHOW_STATS] = updated.startPageShowStats
             p[Keys.START_SHOW_MOST_VISITED] = updated.startPageShowMostVisited
+            p[Keys.START_SHOW_NEWS] = updated.startPageShowNews
             p[Keys.DISMISSED_MOST_VISITED_HOSTS] = updated.dismissedMostVisitedHosts
             p[Keys.SPEED_DIAL_COLUMNS] = updated.speedDialColumns.coerceIn(3, 5)
             p[Keys.CUSTOM_HOMEPAGE] = updated.customHomepageUrl
@@ -302,6 +311,7 @@ class BrowserPreferencesStore(private val context: Context) {
             p[Keys.BLOCK_ANNOYANCES] = updated.blockAnnoyances
             p[Keys.FILTER_CADENCE] = updated.filterUpdateCadence.name
             p[Keys.FILTER_WIFI_ONLY] = updated.filterUpdateWifiOnly
+            p[Keys.SAFE_BROWSING_WARNINGS] = updated.safeBrowsingWarningsEnabled
             p[Keys.HTTPS_ONLY] = updated.httpsOnlyMode
             p[Keys.BLOCK_3P_COOKIES] = updated.blockThirdPartyCookies
             p[Keys.CLEAR_HISTORY_EXIT] = updated.clearHistoryOnExit

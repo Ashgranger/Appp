@@ -356,8 +356,8 @@ fun StartPageView(
             }
 
             if (!isIncognito) {
-                // 3. Most Visited Sites Grid (auto-populated from browsing history)
-                if (preferences.startPageShowMostVisited) {
+                // 3. Most Visited Sites Grid (collapses completely when empty)
+                if (preferences.startPageShowMostVisited && mostVisitedSites.isNotEmpty()) {
                     item(key = "most_visited_header") {
                         Row(
                             modifier = Modifier
@@ -394,18 +394,16 @@ fun StartPageView(
                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                     color = MaterialTheme.colorScheme.onBackground
                                 )
-                                if (mostVisitedSites.isNotEmpty()) {
-                                    Surface(
-                                        shape = RoundedCornerShape(50),
-                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f)
-                                    ) {
-                                        Text(
-                                            text = mostVisitedSites.size.toString(),
-                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                        )
-                                    }
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f)
+                                ) {
+                                    Text(
+                                        text = mostVisitedSites.size.toString(),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                    )
                                 }
                             }
                             if (preferences.dismissedMostVisitedHosts.isNotEmpty()) {
@@ -415,7 +413,7 @@ fun StartPageView(
                                 ) {
                                     Text("Restore Hidden")
                                 }
-                            } else if (mostVisitedSites.isNotEmpty()) {
+                            } else {
                                 Text(
                                     text = "Hold to pin",
                                     style = MaterialTheme.typography.labelSmall,
@@ -425,55 +423,24 @@ fun StartPageView(
                         }
                     }
 
-                    if (mostVisitedSites.isEmpty()) {
-                        item(key = "most_visited_empty") {
-                            Surface(
-                                shape = RoundedCornerShape(18.dp),
-                                color = MaterialTheme.colorScheme.surface,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("most_visited_empty_state")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Public,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                    Text(
-                                        text = "Sites you visit frequently appear here automatically. Long-press any tile to pin or dismiss.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
+                    val mvCols = 4
+                    val mvRows = mostVisitedSites.chunked(mvCols)
+                    items(mvRows.size, key = { "mv_row_$it" }) { rowIndex ->
+                        val rowItems = mvRows[rowIndex]
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            rowItems.forEach { site ->
+                                MostVisitedTile(
+                                    site = site,
+                                    onClick = { onNavigateUrl(site.url) },
+                                    onLongClick = { selectedMostVisited = site },
+                                    modifier = Modifier.weight(1f)
+                                )
                             }
-                        }
-                    } else {
-                        val mvCols = 4
-                        val mvRows = mostVisitedSites.chunked(mvCols)
-                        items(mvRows.size, key = { "mv_row_$it" }) { rowIndex ->
-                            val rowItems = mvRows[rowIndex]
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                rowItems.forEach { site ->
-                                    MostVisitedTile(
-                                        site = site,
-                                        onClick = { onNavigateUrl(site.url) },
-                                        onLongClick = { selectedMostVisited = site },
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
-                                repeat(mvCols - rowItems.size) {
-                                    Spacer(modifier = Modifier.weight(1f))
-                                }
+                            repeat(mvCols - rowItems.size) {
+                                Spacer(modifier = Modifier.weight(1f))
                             }
                         }
                     }
@@ -653,54 +620,56 @@ fun StartPageView(
                     }
                 }
 
-                // 5. Scroll-Down Live News Feed Section
-                item(key = "news_section_header") {
-                    NewsSectionHeader(
-                        isLoading = isLoadingNews,
-                        onRefresh = onRefreshNews,
-                        modifier = Modifier.padding(top = 8.dp)
-                    )
-                }
-
-                item(key = "news_category_strip") {
-                    NewsCategoryStrip(
-                        selectedCategory = selectedNewsCategory,
-                        onSelectCategory = onSelectNewsCategory
-                    )
-                }
-
-                when {
-                    isLoadingNews && newsArticles.isEmpty() -> {
-                        item(key = "news_loading_skeleton") {
-                            NewsLoadingPlaceholder()
-                        }
+                // 5. Scroll-Down Live News Feed Section (optional via Start Page setting)
+                if (preferences.startPageShowNews) {
+                    item(key = "news_section_header") {
+                        NewsSectionHeader(
+                            isLoading = isLoadingNews,
+                            onRefresh = onRefreshNews,
+                            modifier = Modifier.padding(top = 8.dp)
+                        )
                     }
-                    newsError != null && newsArticles.isEmpty() -> {
-                        item(key = "news_error_card") {
-                            NewsErrorCard(
-                                message = newsError,
-                                onRetry = onRefreshNews
-                            )
-                        }
+
+                    item(key = "news_category_strip") {
+                        NewsCategoryStrip(
+                            selectedCategory = selectedNewsCategory,
+                            onSelectCategory = onSelectNewsCategory
+                        )
                     }
-                    newsArticles.isNotEmpty() -> {
-                        val featured = newsArticles.first()
-                        val remaining = newsArticles.drop(1)
 
-                        item(key = "news_featured_${featured.id}") {
-                            FeaturedNewsCard(
-                                article = featured,
-                                onClick = { onNavigateUrl(featured.url) },
-                                onLongClick = { selectedArticleForMenu = featured }
-                            )
+                    when {
+                        isLoadingNews && newsArticles.isEmpty() -> {
+                            item(key = "news_loading_skeleton") {
+                                NewsLoadingPlaceholder()
+                            }
                         }
+                        newsError != null && newsArticles.isEmpty() -> {
+                            item(key = "news_error_card") {
+                                NewsErrorCard(
+                                    message = newsError,
+                                    onRetry = onRefreshNews
+                                )
+                            }
+                        }
+                        newsArticles.isNotEmpty() -> {
+                            val featured = newsArticles.first()
+                            val remaining = newsArticles.drop(1)
 
-                        items(remaining, key = { it.id }) { article ->
-                            CompactNewsCard(
-                                article = article,
-                                onClick = { onNavigateUrl(article.url) },
-                                onLongClick = { selectedArticleForMenu = article }
-                            )
+                            item(key = "news_featured_${featured.id}") {
+                                FeaturedNewsCard(
+                                    article = featured,
+                                    onClick = { onNavigateUrl(featured.url) },
+                                    onLongClick = { selectedArticleForMenu = featured }
+                                )
+                            }
+
+                            items(remaining, key = { it.id }) { article ->
+                                CompactNewsCard(
+                                    article = article,
+                                    onClick = { onNavigateUrl(article.url) },
+                                    onLongClick = { selectedArticleForMenu = article }
+                                )
+                            }
                         }
                     }
                 }

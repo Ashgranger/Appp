@@ -170,3 +170,46 @@ interface CustomSearchEngineDao {
     @Query("DELETE FROM custom_search_engines WHERE id = :id")
     suspend fun deleteById(id: String)
 }
+
+@Dao
+interface SitePermissionDao {
+    @Query("SELECT * FROM site_permissions ORDER BY updatedAt DESC")
+    fun observeAll(): Flow<List<SitePermissionEntity>>
+
+    @Query("SELECT * FROM site_permissions WHERE host = :host LIMIT 1")
+    suspend fun getForHost(host: String): SitePermissionEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(permission: SitePermissionEntity)
+
+    @Query("DELETE FROM site_permissions WHERE host = :host")
+    suspend fun deleteForHost(host: String)
+
+    @Query("DELETE FROM site_permissions")
+    suspend fun clearAll()
+}
+
+@Dao
+interface ReadingListDao {
+    @Query("SELECT * FROM reading_list ORDER BY isRead ASC, savedAt DESC")
+    fun observeAll(): Flow<List<ReadingListEntity>>
+
+    @Query("SELECT * FROM reading_list WHERE url = :url LIMIT 1")
+    suspend fun findByUrl(url: String): ReadingListEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(item: ReadingListEntity): Long
+
+    @Query("UPDATE reading_list SET isRead = :isRead WHERE id = :id")
+    suspend fun setRead(id: Long, isRead: Boolean)
+
+    @Query("DELETE FROM reading_list WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM reading_list WHERE url = :url")
+    suspend fun deleteByUrl(url: String)
+
+    @Query("DELETE FROM reading_list WHERE isRead = 1")
+    suspend fun clearReadItems()
+}
+

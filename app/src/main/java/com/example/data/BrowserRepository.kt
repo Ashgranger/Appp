@@ -33,6 +33,8 @@ class BrowserRepository(
     private val filterDao = database.filterDao()
     private val allowlistDao = database.shieldAllowlistDao()
     private val customEngineDao = database.customSearchEngineDao()
+    private val sitePermissionDao = database.sitePermissionDao()
+    private val readingListDao = database.readingListDao()
 
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -54,6 +56,8 @@ class BrowserRepository(
     val activeBlockedDomainsFlow: Flow<List<String>> = filterDao.observeActiveBlockedDomains()
     val userCustomRulesFlow: Flow<List<FilterRuleEntity>> = filterDao.observeUserCustomRules()
     val allowlistFlow: Flow<List<ShieldAllowlistEntity>> = allowlistDao.observeAll()
+    val sitePermissionsFlow: Flow<List<SitePermissionEntity>> = sitePermissionDao.observeAll()
+    val readingListFlow: Flow<List<ReadingListEntity>> = readingListDao.observeAll()
 
     val allSearchEnginesFlow: Flow<List<SearchEngine>> = customEngineDao.observeAll().map { custom ->
         BUILT_IN_SEARCH_ENGINES + custom.map {
@@ -301,6 +305,51 @@ class BrowserRepository(
     }
 
     suspend fun deleteCustomSearchEngine(id: String) = customEngineDao.deleteById(id)
+
+    // --- Per-Site Permissions ---
+    suspend fun getSitePermission(host: String): SitePermissionEntity? {
+        val normalized = SwiftShieldEngine.normalizeHost(host)
+        if (normalized.isBlank()) return null
+        return sitePermissionDao.getForHost(normalized)
+    }
+
+    suspend fun upsertSitePermission(permission: SitePermissionEntity) {
+        val normalized = SwiftShieldEngine.normalizeHost(permission.host)
+        if (normalized.isBlank()) return
+        val cleaned = permission.copy(host = normalized, updatedAt = System.currentTimeMillis())
+        if (!cleaned.hasAnyCustomOverride) {
+            sitePermissionDao.deleteForHost(normalized)
+        } else {
+            sitePermissionDao.upsert(cleaned)
+        }
+    }
+
+    suspend fun resetSitePermission(host: String) {
+        val normalized = SwiftShieldEngine.normalizeHost(host)
+        if (normalized.isBlank()) return
+        sitePermissionDao.deleteForHost(normalized)
+    }
+
+    // --- Offline Reading List ---
+    suspend fun saveReadingListItem(item: ReadingListEntity) {
+        val existing = readingListDao.findByUrl(item.url)
+        if (existing != null) {
+            readingListDao.upsert(
+                item.copy(
+                    id = existing.id,
+                    isRead = false,
+                    savedAt = System.currentTimeMillis()
+                )
+            )
+        } else {
+            readingListDao.upsert(item.copy(savedAt = System.currentTimeMillis()))
+        }
+    }
+
+    suspend fun setReadingListRead(id: Long, isRead: Boolean) = readingListDao.setRead(id, isRead)
+    suspend fun deleteReadingListItem(id: Long) = readingListDao.deleteById(id)
+    suspend fun deleteReadingListByUrl(url: String) = readingListDao.deleteByUrl(url)
+    suspend fun clearReadReadingListItems() = readingListDao.clearReadItems()
 
     companion object {
         val BUILT_IN_SEARCH_ENGINES = listOf(

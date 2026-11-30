@@ -3,10 +3,13 @@ package com.example.ui.sheets
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -18,6 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -26,21 +30,28 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Article
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.BookmarkAdd
+import androidx.compose.material.icons.filled.BookmarkAdded
 import androidx.compose.material.icons.filled.BookmarkBorder
-import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Feedback
 import androidx.compose.material.icons.filled.FindInPage
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FolderOff
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Public
@@ -51,8 +62,11 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -62,7 +76,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -76,23 +92,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.foundation.border
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material.icons.filled.CreateNewFolder
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.FolderOff
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.BrowserPreferencesState
 import com.example.data.ImageLoadingPolicy
@@ -115,6 +123,8 @@ fun BrowserToolsSheet(
     activeTabGroup: TabGroup? = null,
     tabGroups: List<TabGroup> = emptyList(),
     isBookmarked: Boolean,
+    isSavedInReadingList: Boolean = false,
+    unreadReadingListCount: Int = 0,
     savedPasswordCount: Int,
     preferences: BrowserPreferencesState,
     onDismiss: () -> Unit,
@@ -126,6 +136,9 @@ fun BrowserToolsSheet(
     onPinToSpeedDial: () -> Unit,
     onToggleDesktopMode: () -> Unit,
     onOpenReaderView: () -> Unit,
+    onOpenReadingList: () -> Unit = {},
+    onSaveToReadingList: () -> Unit = {},
+    onOpenSitePermissions: () -> Unit = {},
     onOpenFindInPage: () -> Unit,
     onToggleForceDark: () -> Unit,
     onZoomChange: (Int) -> Unit,
@@ -158,11 +171,12 @@ fun BrowserToolsSheet(
                 .navigationBarsPadding(),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Live Page Summary Banner or compact Fevro Browser identity header on Start Page
+            // 1. Site Summary Header Card (matching reference Menu top card)
             if (tab.isStartPage) {
                 Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -175,8 +189,8 @@ fun BrowserToolsSheet(
                             contentDescription = "Fevro Browser icon",
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
-                                .size(34.dp)
-                                .clip(RoundedCornerShape(10.dp))
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(11.dp))
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
@@ -186,15 +200,27 @@ fun BrowserToolsSheet(
                             Text(
                                 text = if (tab.isIncognito) "Private Session" else "Fast • Private • Minimal",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = ShieldEmerald
+                            )
+                        }
+                        IconButton(
+                            onClick = { onDismiss(); onOpenSettings(SettingsSection.APPEARANCE) },
+                            modifier = Modifier.size(38.dp).testTag("menu_header_settings")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Settings,
+                                contentDescription = "Open Settings",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     }
                 }
             } else {
                 Surface(
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(18.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -205,12 +231,12 @@ fun BrowserToolsSheet(
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .size(36.dp)
+                                .size(38.dp)
                                 .clip(RoundedCornerShape(11.dp))
                                 .background(MaterialTheme.colorScheme.primaryContainer)
                         ) {
                             Text(
-                                text = tab.title.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "W",
+                                text = tab.displayHost.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "W",
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                 color = MaterialTheme.colorScheme.onPrimaryContainer
                             )
@@ -218,48 +244,63 @@ fun BrowserToolsSheet(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = tab.title.ifBlank { tab.displayHost },
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                Icon(
-                                    imageVector = if (tab.isSecure) Icons.Filled.Lock else Icons.Filled.Public,
-                                    contentDescription = null,
-                                    tint = if (tab.isSecure) ShieldEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(12.dp)
-                                )
-                                Text(
-                                    text = buildString {
-                                        append(tab.displayHost)
-                                        tab.loadTimeMs?.let { append(" • ${it}ms") }
-                                    },
-                                    style = MonoCodeStyle,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
+                            Text(
+                                text = buildString {
+                                    append(tab.displayHost)
+                                    tab.loadTimeMs?.let { append(" • ${it}ms") }
+                                },
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                color = if (tab.isSecure) ShieldEmerald else WarningAmber,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                         if (tab.canGoForward) {
                             IconButton(
                                 onClick = { onDismiss(); onGoForward() },
-                                modifier = Modifier.size(38.dp).testTag("menu_forward_button")
+                                modifier = Modifier.size(36.dp).testTag("menu_forward_button")
                             ) {
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
                                     contentDescription = "Go forward",
                                     tint = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.size(20.dp)
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                        }
+                        // Emerald-outlined Site Permissions pill badge (matching reference card pill)
+                        Surface(
+                            onClick = onOpenSitePermissions,
+                            shape = RoundedCornerShape(50),
+                            color = ShieldEmerald.copy(alpha = 0.12f),
+                            border = BorderStroke(1.dp, ShieldEmerald.copy(alpha = 0.72f)),
+                            modifier = Modifier.testTag("menu_header_permissions_pill")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (tab.isSecure) Icons.Filled.Lock else Icons.Filled.Public,
+                                    contentDescription = "Site permissions",
+                                    tint = ShieldEmerald,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "Site",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = ShieldEmerald
                                 )
                             }
                         }
                         IconButton(
                             onClick = { onDismiss(); onGoHome() },
-                            modifier = Modifier.size(38.dp).testTag("menu_home_button")
+                            modifier = Modifier.size(36.dp).testTag("menu_home_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Home,
@@ -272,7 +313,7 @@ fun BrowserToolsSheet(
                 }
             }
 
-            // Quick Action Row
+            // 2. Quick Action Grid (2 x 4 tiles with clearer names matching reference Menu)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -285,7 +326,7 @@ fun BrowserToolsSheet(
                 )
                 ToolTile(
                     icon = Icons.Filled.VisibilityOff,
-                    label = "Incognito",
+                    label = "Private",
                     modifier = Modifier.weight(1f).testTag("menu_incognito"),
                     onClick = { onDismiss(); onNewIncognitoTab() }
                 )
@@ -306,7 +347,6 @@ fun BrowserToolsSheet(
                 )
             }
 
-            // Power Browsing Toggles Row
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -321,7 +361,7 @@ fun BrowserToolsSheet(
                 )
                 ToolTile(
                     icon = Icons.Filled.Article,
-                    label = "Reading",
+                    label = "Reader",
                     highlighted = !tab.isStartPage && tab.isReaderEligible,
                     enabled = !tab.isStartPage,
                     modifier = Modifier.weight(1f).testTag("menu_reader_view"),
@@ -336,124 +376,182 @@ fun BrowserToolsSheet(
                 )
                 ToolTile(
                     icon = Icons.Filled.DarkMode,
-                    label = "Dark Web",
+                    label = "Force dark",
                     highlighted = preferences.forceDarkWebPages,
                     modifier = Modifier.weight(1f).testTag("menu_force_dark"),
                     onClick = onToggleForceDark
                 )
             }
 
-            // Safari AA-style Page Text Zoom Stepper + Slider (50% - 200%)
+            // 3. Plain Continuous Page Zoom Slider + Reset Button (zero tick dots, matching reference)
             if (!tab.isStartPage) {
                 Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                    shape = RoundedCornerShape(24.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.62f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier.padding(start = 6.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         IconButton(
                             onClick = { onZoomChange((tab.textZoomPercent - 10).coerceAtLeast(50)) },
                             enabled = tab.textZoomPercent > 50,
-                            modifier = Modifier.size(38.dp)
+                            modifier = Modifier.size(36.dp).testTag("menu_zoom_out_button")
                         ) {
                             Icon(Icons.Filled.Remove, contentDescription = "Zoom out", modifier = Modifier.size(18.dp))
                         }
                         Slider(
                             value = tab.textZoomPercent.toFloat(),
-                            onValueChange = { onZoomChange((it / 10f).roundToInt() * 10) },
+                            onValueChange = { onZoomChange((it / 5f).roundToInt() * 5) },
                             valueRange = 50f..200f,
-                            steps = 14,
-                            modifier = Modifier.weight(1f)
+                            colors = SliderDefaults.colors(
+                                thumbColor = MaterialTheme.colorScheme.primary,
+                                activeTrackColor = MaterialTheme.colorScheme.primary,
+                                inactiveTrackColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.22f),
+                                activeTickColor = Color.Transparent,
+                                inactiveTickColor = Color.Transparent
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("menu_zoom_slider")
                         )
-                        IconButton(
-                            onClick = { onZoomChange((tab.textZoomPercent + 10).coerceAtMost(200)) },
-                            enabled = tab.textZoomPercent < 200,
-                            modifier = Modifier.size(38.dp)
-                        ) {
-                            Icon(Icons.Filled.Add, contentDescription = "Zoom in", modifier = Modifier.size(18.dp))
-                        }
                         Text(
                             text = "${tab.textZoomPercent}%",
-                            style = MonoCodeStyle,
-                            modifier = Modifier.padding(end = 6.dp)
+                            style = MonoCodeStyle.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(start = 2.dp)
                         )
+                        TextButton(
+                            onClick = { onZoomChange(100) },
+                            enabled = tab.textZoomPercent != 100,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.testTag("menu_zoom_reset_button")
+                        ) {
+                            Text(
+                                text = "Reset",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
+                            )
+                        }
                     }
                 }
             }
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-            // Library & Utilities List
-            SheetMenuRow(Icons.Filled.Bookmark, "Bookmarks", onClick = { onOpenLibrary(LibraryTab.BOOKMARKS) })
-            SheetMenuRow(Icons.Filled.History, "History", onClick = { onOpenLibrary(LibraryTab.HISTORY) })
-            SheetMenuRow(Icons.Filled.Download, "Downloads", onClick = { onOpenLibrary(LibraryTab.DOWNLOADS) })
-            SheetMenuRow(
-                icon = Icons.Filled.Key,
-                label = "Password Vault",
-                subtitle = if (savedPasswordCount > 0) "$savedPasswordCount encrypted local login(s)" else "Local AES-256 encrypted passwords",
-                tag = "menu_password_vault",
-                onClick = onOpenPasswords
-            )
-            SheetMenuRow(
-                icon = Icons.Filled.Folder,
-                label = "Tab Category",
-                subtitle = activeTabGroup?.let { "In category: ${it.name}" } ?: "Organize this tab into a named category",
-                tag = "menu_tab_category",
-                onClick = { showCategoryPicker = true }
-            )
-
-            if (!tab.isStartPage) {
+            // 4. Grouped LIBRARY Section
+            MenuSectionLabel("LIBRARY")
+            Column(modifier = Modifier.fillMaxWidth()) {
+                SheetMenuRow(Icons.Filled.Bookmark, "Bookmarks", onClick = { onOpenLibrary(LibraryTab.BOOKMARKS) })
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                SheetMenuRow(Icons.Filled.History, "History", onClick = { onOpenLibrary(LibraryTab.HISTORY) })
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                SheetMenuRow(Icons.Filled.Download, "Downloads", onClick = { onOpenLibrary(LibraryTab.DOWNLOADS) })
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
                 SheetMenuRow(
-                    icon = Icons.Filled.Translate,
-                    label = "Translate Page",
-                    subtitle = "Translate this site to English",
-                    tag = "menu_translate_page",
-                    onClick = { onTranslatePage(); onDismiss() }
+                    icon = Icons.Filled.MenuBook,
+                    label = "Reading List",
+                    subtitle = if (unreadReadingListCount > 0) "$unreadReadingListCount unread offline page(s)" else "Saved pages for offline reading",
+                    badgeCount = unreadReadingListCount,
+                    tag = "menu_reading_list",
+                    onClick = onOpenReadingList
                 )
-                SheetMenuRow(Icons.Filled.PushPin, "Pin to Speed Dial", onClick = { onPinToSpeedDial(); onDismiss() })
-                SheetMenuRow(Icons.Filled.ContentCopy, "Copy Link Address", onClick = { onCopyUrl(); onDismiss() })
-                SheetMenuRow(Icons.Filled.Print, "Print / Save as PDF", onClick = onPrintPage)
-                SheetMenuRow(Icons.Filled.Code, "View Page Source", onClick = onViewSource)
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                SheetMenuRow(
+                    icon = Icons.Filled.Key,
+                    label = "Password Vault",
+                    subtitle = if (savedPasswordCount > 0) "$savedPasswordCount encrypted local login(s)" else null,
+                    tag = "menu_password_vault",
+                    onClick = onOpenPasswords
+                )
             }
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            // 5. Grouped TOOLS Section
+            MenuSectionLabel("TOOLS")
+            Column(modifier = Modifier.fillMaxWidth()) {
+                if (!tab.isStartPage) {
+                    SheetMenuRow(
+                        icon = if (isSavedInReadingList) Icons.Filled.BookmarkAdded else Icons.Filled.BookmarkAdd,
+                        label = if (isSavedInReadingList) "Update Offline Copy" else "Save to Reading List",
+                        subtitle = "Save clean snapshot for offline reading",
+                        tag = "menu_save_reading_list",
+                        onClick = { onSaveToReadingList(); onDismiss() }
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                    SheetMenuRow(
+                        icon = Icons.Filled.Tune,
+                        label = "Site Permissions",
+                        subtitle = "Camera, Mic, Location, JS, Cookies & Autoplay",
+                        tag = "menu_site_permissions",
+                        onClick = onOpenSitePermissions
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                    SheetMenuRow(
+                        icon = Icons.Filled.Translate,
+                        label = "Translate page",
+                        tag = "menu_translate_page",
+                        onClick = { onTranslatePage(); onDismiss() }
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                    SheetMenuRow(
+                        icon = Icons.Filled.PushPin,
+                        label = "Pin to Speed Dial",
+                        tag = "menu_pin_speed_dial",
+                        onClick = { onPinToSpeedDial(); onDismiss() }
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                }
 
-            SheetMenuRow(
-                icon = Icons.Filled.Settings,
-                label = "Customization & Settings",
-                subtitle = "Theme, Omnibox, Speed Engine, Filter Lists",
-                onClick = { onOpenSettings(SettingsSection.APPEARANCE) },
-                tag = "menu_settings"
-            )
-            SheetMenuRow(
-                icon = Icons.Filled.Feedback,
-                label = "Send Feedback",
-                subtitle = "Rate the browser or share a suggestion",
-                onClick = onOpenFeedback,
-                tag = "menu_feedback"
-            )
-
-            // DuckDuckGo-inspired Burn All Tabs & Browsing Data Button
-            OutlinedButton(
-                onClick = { showBurnConfirm = true },
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("menu_burn_data_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.LocalFireDepartment,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.size(18.dp)
+                SheetMenuRow(
+                    icon = Icons.Filled.Folder,
+                    label = "Tab Category",
+                    subtitle = activeTabGroup?.let { "In category: ${it.name}" } ?: "Organize this tab into a named category",
+                    tag = "menu_tab_category",
+                    onClick = { showCategoryPicker = true }
                 )
-                Spacer(Modifier.width(8.dp))
-                Text("Burn All Tabs & Data", color = MaterialTheme.colorScheme.error)
+                if (!tab.isStartPage) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                    SheetMenuRow(Icons.Filled.ContentCopy, "Copy Link Address", onClick = { onCopyUrl(); onDismiss() })
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                    SheetMenuRow(Icons.Filled.Print, "Print / Save as PDF", onClick = onPrintPage)
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                    SheetMenuRow(Icons.Filled.Code, "View Page Source", onClick = onViewSource)
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                SheetMenuRow(
+                    icon = Icons.Filled.Settings,
+                    label = "Customization & Settings",
+                    subtitle = "Theme, Omnibox, Speed Engine, Filter Lists",
+                    onClick = { onOpenSettings(SettingsSection.APPEARANCE) },
+                    tag = "menu_settings"
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                SheetMenuRow(
+                    icon = Icons.Filled.Feedback,
+                    label = "Send Feedback",
+                    subtitle = "Rate the browser or share a suggestion",
+                    onClick = onOpenFeedback,
+                    tag = "menu_feedback"
+                )
+                Spacer(Modifier.height(10.dp))
+                // Burn All Tabs & Browsing Data Button
+                OutlinedButton(
+                    onClick = { showBurnConfirm = true },
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("menu_burn_data_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.LocalFireDepartment,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("Burn All Tabs & Data", color = MaterialTheme.colorScheme.error)
+                }
             }
         }
     }
@@ -673,6 +771,7 @@ fun SwiftShieldPanelSheet(
     onToggleAnnoyances: (Boolean) -> Unit,
     onToggleTurboMode: (Boolean) -> Unit,
     onCycleImagePolicy: () -> Unit,
+    onOpenSitePermissions: () -> Unit = {},
     onClearSiteData: () -> Unit,
     onOpenFilterSettings: () -> Unit
 ) {
@@ -761,7 +860,7 @@ fun SwiftShieldPanelSheet(
                 }
             }
 
-            // Per-Site Protection Switch
+            // Per-Site Protection Switch + Site Permissions Launcher
             if (!tab.isStartPage) {
                 Surface(
                     shape = RoundedCornerShape(16.dp),
@@ -787,6 +886,58 @@ fun SwiftShieldPanelSheet(
                             checked = isSiteProtected,
                             onCheckedChange = { onToggleSiteProtection() },
                             modifier = Modifier.testTag("shield_site_toggle")
+                        )
+                    }
+                }
+
+                Surface(
+                    onClick = onOpenSitePermissions,
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("shield_open_site_permissions")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Tune,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Site Permissions",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                            )
+                            Text(
+                                text = "JavaScript, Popups, Cookies, Autoplay, Camera, Mic & Location",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Filled.ChevronRight,
+                            contentDescription = "Open Site Permissions",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
@@ -1108,10 +1259,24 @@ private fun ToolTile(
 }
 
 @Composable
+private fun MenuSectionLabel(title: String) {
+    Text(
+        text = title,
+        style = MaterialTheme.typography.labelSmall.copy(
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 1.1.sp
+        ),
+        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+        modifier = Modifier.padding(start = 6.dp, top = 4.dp)
+    )
+}
+
+@Composable
 private fun SheetMenuRow(
     icon: ImageVector,
     label: String,
     subtitle: String? = null,
+    badgeCount: Int = 0,
     tag: String? = null,
     onClick: () -> Unit
 ) {
@@ -1121,22 +1286,22 @@ private fun SheetMenuRow(
             .clip(RoundedCornerShape(14.dp))
             .then(if (tag != null) Modifier.testTag(tag) else Modifier)
             .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 10.dp),
+            .padding(horizontal = 6.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
-                .size(36.dp)
-                .clip(RoundedCornerShape(11.dp))
-                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.11f))
+                .size(34.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f))
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(19.dp)
+                tint = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.size(18.dp)
             )
         }
         Column(modifier = Modifier.weight(1f)) {
@@ -1151,6 +1316,19 @@ private fun SheetMenuRow(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        if (badgeCount > 0) {
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = MaterialTheme.colorScheme.primaryContainer
+            ) {
+                Text(
+                    text = "$badgeCount",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                 )
             }
         }

@@ -38,6 +38,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        viewModel.onAppForegrounded()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleIncomingIntent(intent)
@@ -51,11 +56,26 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
-        if (intent?.action == Intent.ACTION_VIEW) {
-            val incomingUrl = intent.dataString
-            if (!incomingUrl.isNullOrBlank()) {
-                viewModel.navigateActiveTab(incomingUrl)
+        val action = intent?.action ?: return
+        when (action) {
+            ACTION_SHORTCUT_NEW_TAB,
+            ACTION_SHORTCUT_INCOGNITO,
+            ACTION_SHORTCUT_READING_LIST -> {
+                viewModel.handleLauncherShortcut(action)
+            }
+            Intent.ACTION_VIEW -> {
+                val incomingUrl = intent.dataString
+                if (!incomingUrl.isNullOrBlank()) {
+                    viewModel.navigateActiveTab(incomingUrl)
+                }
             }
         }
     }
+
+    companion object {
+        const val ACTION_SHORTCUT_NEW_TAB = "com.example.action.SHORTCUT_NEW_TAB"
+        const val ACTION_SHORTCUT_INCOGNITO = "com.example.action.SHORTCUT_INCOGNITO"
+        const val ACTION_SHORTCUT_READING_LIST = "com.example.action.SHORTCUT_READING_LIST"
+    }
 }
+

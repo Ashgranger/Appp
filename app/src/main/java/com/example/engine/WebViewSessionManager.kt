@@ -15,7 +15,9 @@ import android.print.PrintManager
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.GeolocationPermissions
 import android.webkit.JavascriptInterface
+import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.SafeBrowsingResponse
 import android.webkit.SslErrorHandler
@@ -31,7 +33,11 @@ import android.webkit.WebViewClient
 import android.webkit.WebViewDatabase
 import com.example.data.BrowserPreferencesState
 import com.example.data.ImageLoadingPolicy
+import com.example.data.SitePermissionEntity
+import com.example.data.SitePermissionPolicy
 import com.example.viewmodel.ContextMenuPayload
+import com.example.viewmodel.PendingSitePermissionPrompt
+import com.example.viewmodel.SitePermissionKind
 import com.example.viewmodel.TabHistoryEntry
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
@@ -46,7 +52,8 @@ interface WebViewSessionListener {
     fun onPopupOrRedirectBlocked(tabId: String, url: String)
     fun onPageError(tabId: String, description: String)
     fun onSslCertificateError(tabId: String, url: String, reason: String)
-    fun onSafeBrowsingThreat(tabId: String, url: String, threatLabel: String)
+    fun onSafeBrowsingThreat(tabId: String, threat: SafeBrowsingThreatInfo)
+    fun onSitePermissionPromptRequested(prompt: PendingSitePermissionPrompt)
     fun onFindResult(tabId: String, activeMatchOrdinal: Int, numberOfMatches: Int)
     fun onScrollDirectionChanged(scrollingDown: Boolean)
     fun onContextMenuRequested(payload: ContextMenuPayload)
@@ -74,25 +81,84 @@ class WebViewSessionManager(
     private val currentHostByTab = ConcurrentHashMap<String, String>()
     private val earlyInjectedUrlByTab = ConcurrentHashMap<String, String>()
     private val incognitoVisitedHosts = ConcurrentHashMap.newKeySet<String>()
+    private val sitePermissionsByHost = ConcurrentHashMap<String, SitePermissionEntity>()
+    private val pendingSafeBrowsingResponses = ConcurrentHashMap<String, SafeBrowsingResponse>()
+    private val bypassedSafeBrowsingUrls = ConcurrentHashMap.newKeySet<String>()
+    private var pendingWebPermissionRequest: Pair<String, PermissionRequest>? = null
+    private var pendingGeolocationCallback: Triple<String, String, GeolocationPermissions.Callback>? = null
     private var prewarmedWebView: WebView? = null
 
     @Volatile
     private var currentPrefs: BrowserPreferencesState = BrowserPreferencesState()
 
+    fun updateSitePermissions(permissions: Map<String, SitePermissionEntity>) {
+        sitePermissionsByHost.clear()
+        sitePermissionsByHost.putAll(permissions)
+        pool.forEach { (tabId, webView) ->
+            val host = currentHostByTab[tabId] ?: SwiftShieldEngine.normalizeHost(webView.url.orEmpty())
+            applyHostPermissionsToWebView(webView, host, webView.tag == INCOGNITO_TAG)
+        }
+    }
+
     fun updatePreferences(prefs: BrowserPreferencesState) {
         currentPrefs = prefs
-        pool.values.forEach { webView ->
+        pool.forEach { (tabId, webView) ->
+            val isIncognito = webView.tag == INCOGNITO_TAG
             applySettingsToWebView(
                 webView = webView,
                 prefs = prefs,
-                isIncognito = webView.tag == INCOGNITO_TAG,
+                isIncognito = isIncognito,
                 isDesktopMode = (webView.getTag(DESKTOP_TAG_KEY) as? Boolean) ?: prefs.defaultDesktopMode,
                 textZoomPercent = (webView.getTag(ZOOM_TAG_KEY) as? Int) ?: prefs.defaultTextZoomPercent
             )
+            val host = currentHostByTab[tabId] ?: SwiftShieldEngine.normalizeHost(webView.url.orEmpty())
+            applyHostPermissionsToWebView(webView, host, isIncognito)
             webView.evaluateJavascript(
                 RenderingOptimizerScripts.buildForceDarkScript(prefs.forceDarkWebPages),
                 null
             )
+        }
+    }
+
+    fun resolveSafeBrowsingWarning(tabId: String, proceedAnyway: Boolean, targetUrl: String) {
+        val pending = pendingSafeBrowsingResponses.remove(tabId)
+        if (proceedAnyway) {
+            if (targetUrl.isNotBlank()) {
+                bypassedSafeBrowsingUrls.add(targetUrl)
+            }
+            if (pending != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                runCatching { pending.proceed(true) }
+            } else if (targetUrl.isNotBlank()) {
+                pool[tabId]?.loadUrl(targetUrl)
+            }
+        } else {
+            if (pending != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                runCatching { pending.backToSafety(true) }
+            } else {
+                pool[tabId]?.stopLoading()
+            }
+        }
+    }
+
+    fun resolvePendingSitePermission(promptId: String, allow: Boolean) {
+        val webReq = pendingWebPermissionRequest
+        if (webReq != null && webReq.first == promptId) {
+            pendingWebPermissionRequest = null
+            runCatching {
+                if (allow) {
+                    webReq.second.grant(webReq.second.resources)
+                } else {
+                    webReq.second.deny()
+                }
+            }
+            return
+        }
+        val geoReq = pendingGeolocationCallback
+        if (geoReq != null && geoReq.first == promptId) {
+            pendingGeolocationCallback = null
+            runCatching {
+                geoReq.third.invoke(geoReq.second, allow, false)
+            }
         }
     }
 
@@ -144,9 +210,17 @@ class WebViewSessionManager(
 
     fun loadUrl(tabId: String, url: String, isIncognito: Boolean, isDesktopMode: Boolean, textZoomPercent: Int) {
         val webView = getOrCreateWebView(tabId, isIncognito, isDesktopMode, textZoomPercent)
-        syncCookiePolicyForActiveTab(isIncognito)
+        if (currentPrefs.safeBrowsingWarningsEnabled && url !in bypassedSafeBrowsingUrls) {
+            val localThreat = SafeBrowsingGuard.evaluateUrl(url)
+            if (localThreat != null) {
+                webView.stopLoading()
+                listener.onSafeBrowsingThreat(tabId, localThreat)
+                return
+            }
+        }
         val normalizedHost = SwiftShieldEngine.normalizeHost(url)
         currentHostByTab[tabId] = normalizedHost
+        applyHostPermissionsToWebView(webView, normalizedHost, isIncognito)
         if (isIncognito && normalizedHost.isNotBlank()) {
             incognitoVisitedHosts.add(normalizedHost)
         }
@@ -154,9 +228,44 @@ class WebViewSessionManager(
         webView.loadUrl(url)
     }
 
-    fun syncCookiePolicyForActiveTab(isIncognito: Boolean) {
+    fun syncCookiePolicyForActiveTab(isIncognito: Boolean, host: String? = null) {
         runCatching {
-            CookieManager.getInstance().setAcceptCookie(!isIncognito)
+            val cookieOverride = host?.let { sitePermissionsByHost[it]?.cookiesPolicy }
+            val accept = when {
+                isIncognito -> false
+                cookieOverride == SitePermissionPolicy.BLOCK -> false
+                cookieOverride == SitePermissionPolicy.ALLOW -> true
+                else -> true
+            }
+            CookieManager.getInstance().setAcceptCookie(accept)
+        }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun applyHostPermissionsToWebView(webView: WebView, host: String, isIncognito: Boolean) {
+        val perm = if (host.isNotBlank()) sitePermissionsByHost[host] else null
+        val s = webView.settings
+        s.javaScriptEnabled = when (perm?.javascriptPolicy) {
+            SitePermissionPolicy.ALLOW -> true
+            SitePermissionPolicy.BLOCK -> false
+            else -> currentPrefs.javaScriptEnabled
+        }
+        s.mediaPlaybackRequiresUserGesture = when (perm?.autoplayPolicy) {
+            SitePermissionPolicy.ALLOW -> false
+            SitePermissionPolicy.BLOCK -> true
+            else -> false
+        }
+        val geoEnabled = perm?.locationPolicy != SitePermissionPolicy.BLOCK
+        s.setGeolocationEnabled(geoEnabled)
+        syncCookiePolicyForActiveTab(isIncognito, host)
+        val allowThirdParty = when {
+            isIncognito -> false
+            perm?.cookiesPolicy == SitePermissionPolicy.BLOCK -> false
+            perm?.cookiesPolicy == SitePermissionPolicy.ALLOW -> true
+            else -> !currentPrefs.blockThirdPartyCookies
+        }
+        runCatching {
+            CookieManager.getInstance().setAcceptThirdPartyCookies(webView, allowThirdParty)
         }
     }
 
@@ -332,6 +441,7 @@ class WebViewSessionManager(
         currentHostByTab.remove(tabId)
         earlyInjectedUrlByTab.remove(tabId)
         pageStartTimestamps.remove(tabId)
+        pendingSafeBrowsingResponses.remove(tabId)
         pool.remove(tabId)?.let { wv ->
             val wasIncognito = wv.tag == INCOGNITO_TAG
             (wv.parent as? ViewGroup)?.removeView(wv)
@@ -473,7 +583,7 @@ class WebViewSessionManager(
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            s.safeBrowsingEnabled = true
+            s.safeBrowsingEnabled = prefs.safeBrowsingWarningsEnabled
         }
 
         CookieManager.getInstance().setAcceptCookie(!isIncognito)
@@ -607,9 +717,14 @@ class WebViewSessionManager(
                 resultMsg: android.os.Message?
             ): Boolean {
                 val pageHost = currentHostByTab[tabId]
-                val blockPopups = currentPrefs.shieldEnabledGlobally &&
-                    currentPrefs.blockPopupsAndRedirects &&
-                    shieldEngine.isSiteProtected(pageHost)
+                val popupOverride = pageHost?.let { sitePermissionsByHost[it]?.popupsPolicy }
+                val blockPopups = when (popupOverride) {
+                    SitePermissionPolicy.ALLOW -> false
+                    SitePermissionPolicy.BLOCK -> true
+                    else -> currentPrefs.shieldEnabledGlobally &&
+                        currentPrefs.blockPopupsAndRedirects &&
+                        shieldEngine.isSiteProtected(pageHost)
+                }
 
                 // Always block background / non-user-gesture scripted popups when popup blocker is active
                 if (blockPopups && !isUserGesture) {
@@ -637,6 +752,78 @@ class WebViewSessionManager(
                 return false
             }
 
+            override fun onPermissionRequest(request: PermissionRequest?) {
+                val req = request ?: return
+                val host = SwiftShieldEngine.normalizeHost(req.origin?.toString() ?: webView.url.orEmpty())
+                val sitePerm = sitePermissionsByHost[host]
+                val resources = req.resources.toSet()
+                val wantsCamera = PermissionRequest.RESOURCE_VIDEO_CAPTURE in resources
+                val wantsMic = PermissionRequest.RESOURCE_AUDIO_CAPTURE in resources
+
+                val kinds = buildList {
+                    if (wantsCamera) add(SitePermissionKind.CAMERA)
+                    if (wantsMic) add(SitePermissionKind.MICROPHONE)
+                }
+
+                if (kinds.isEmpty()) {
+                    // Non-hardware resources (e.g., EME/protected media)
+                    if (resources.contains(PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID)) {
+                        req.grant(arrayOf(PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID))
+                    } else {
+                        req.deny()
+                    }
+                    return
+                }
+
+                val anyBlocked = (wantsCamera && sitePerm?.cameraPolicy == SitePermissionPolicy.BLOCK) ||
+                    (wantsMic && sitePerm?.microphonePolicy == SitePermissionPolicy.BLOCK)
+                if (anyBlocked) {
+                    req.deny()
+                    return
+                }
+
+                val allAllowed = (!wantsCamera || sitePerm?.cameraPolicy == SitePermissionPolicy.ALLOW) &&
+                    (!wantsMic || sitePerm?.microphonePolicy == SitePermissionPolicy.ALLOW)
+                if (allAllowed) {
+                    req.grant(req.resources)
+                    return
+                }
+
+                val promptId = java.util.UUID.randomUUID().toString()
+                pendingWebPermissionRequest = promptId to req
+                listener.onSitePermissionPromptRequested(
+                    PendingSitePermissionPrompt(
+                        id = promptId,
+                        host = host.ifBlank { "This website" },
+                        requestedKinds = kinds
+                    )
+                )
+            }
+
+            override fun onGeolocationPermissionsShowPrompt(
+                origin: String?,
+                callback: GeolocationPermissions.Callback?
+            ) {
+                val cb = callback ?: return
+                val safeOrigin = origin.orEmpty()
+                val host = SwiftShieldEngine.normalizeHost(safeOrigin.ifBlank { webView.url.orEmpty() })
+                when (sitePermissionsByHost[host]?.locationPolicy) {
+                    SitePermissionPolicy.BLOCK -> cb.invoke(safeOrigin, false, false)
+                    SitePermissionPolicy.ALLOW -> cb.invoke(safeOrigin, true, false)
+                    else -> {
+                        val promptId = java.util.UUID.randomUUID().toString()
+                        pendingGeolocationCallback = Triple(promptId, safeOrigin, cb)
+                        listener.onSitePermissionPromptRequested(
+                            PendingSitePermissionPrompt(
+                                id = promptId,
+                                host = host.ifBlank { "This website" },
+                                requestedKinds = listOf(SitePermissionKind.LOCATION)
+                            )
+                        )
+                    }
+                }
+            }
+
             override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
                 if (view != null && callback != null) {
                     listener.onFullscreenShow(view, callback)
@@ -659,13 +846,27 @@ class WebViewSessionManager(
                 }
 
                 if (request.isForMainFrame) {
-                    val pageHost = currentHostByTab[tabId]
-                    if (isIncognito) {
-                        val destHost = SwiftShieldEngine.normalizeHost(rawUrl)
-                        if (destHost.isNotBlank()) incognitoVisitedHosts.add(destHost)
+                    if (currentPrefs.safeBrowsingWarningsEnabled && rawUrl !in bypassedSafeBrowsingUrls) {
+                        val localThreat = SafeBrowsingGuard.evaluateUrl(rawUrl)
+                        if (localThreat != null) {
+                            view?.stopLoading()
+                            listener.onSafeBrowsingThreat(tabId, localThreat)
+                            return true
+                        }
                     }
-                    // Block popunder / ad-redirect hijacks on protected sites
-                    if (shieldEngine.isPopupOrAdRedirect(rawUrl, pageHost)) {
+
+                    val pageHost = currentHostByTab[tabId]
+                    val destHost = SwiftShieldEngine.normalizeHost(rawUrl)
+                    if (view != null && destHost.isNotBlank()) {
+                        applyHostPermissionsToWebView(view, destHost, isIncognito)
+                    }
+                    if (isIncognito && destHost.isNotBlank()) {
+                        incognitoVisitedHosts.add(destHost)
+                    }
+                    // Block popunder / ad-redirect hijacks on protected sites (respecting per-site popup override)
+                    val popupOverride = pageHost?.let { sitePermissionsByHost[it]?.popupsPolicy }
+                    val shouldCheckPopups = popupOverride != SitePermissionPolicy.ALLOW
+                    if (shouldCheckPopups && shieldEngine.isPopupOrAdRedirect(rawUrl, pageHost)) {
                         listener.onPopupOrRedirectBlocked(tabId, rawUrl)
                         return true
                     }
@@ -709,7 +910,11 @@ class WebViewSessionManager(
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 if (!url.isNullOrBlank()) {
-                    currentHostByTab[tabId] = SwiftShieldEngine.normalizeHost(url)
+                    val normalized = SwiftShieldEngine.normalizeHost(url)
+                    currentHostByTab[tabId] = normalized
+                    if (view != null) {
+                        applyHostPermissionsToWebView(view, normalized, isIncognito)
+                    }
                     earlyInjectedUrlByTab.remove(tabId)
                     pageStartTimestamps[tabId] = SystemClock.elapsedRealtime()
                     listener.onPageStarted(tabId, url)
@@ -797,22 +1002,19 @@ class WebViewSessionManager(
                 threatType: Int,
                 callback: SafeBrowsingResponse?
             ) {
-                // Enforce Google Safe Browsing warning interstitial and threat reporting
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                    callback?.showInterstitial(true)
-                }
-                val threatLabel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                    when (threatType) {
-                        SAFE_BROWSING_THREAT_PHISHING -> "Deceptive / Phishing Site"
-                        SAFE_BROWSING_THREAT_MALWARE -> "Malware Threat"
-                        SAFE_BROWSING_THREAT_UNWANTED_SOFTWARE -> "Unwanted Software"
-                        SAFE_BROWSING_THREAT_BILLING -> "Potentially Harmful Billing Site"
-                        else -> "Unsafe Website"
+                val targetUrl = request?.url?.toString().orEmpty()
+                if (!currentPrefs.safeBrowsingWarningsEnabled || targetUrl in bypassedSafeBrowsingUrls) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                        callback?.proceed(false)
                     }
-                } else {
-                    "Unsafe Website"
+                    return
                 }
-                listener.onSafeBrowsingThreat(tabId, request?.url?.toString().orEmpty(), threatLabel)
+                // Hold the SafeBrowsingResponse so Fevro's full-screen warning screen controls Back to Safety vs Advanced Proceed
+                if (callback != null) {
+                    pendingSafeBrowsingResponses[tabId] = callback
+                }
+                val threat = SafeBrowsingGuard.fromWebViewThreat(targetUrl, threatType)
+                listener.onSafeBrowsingThreat(tabId, threat)
             }
 
             override fun onRenderProcessGone(

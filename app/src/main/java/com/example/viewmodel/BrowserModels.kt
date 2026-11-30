@@ -9,11 +9,14 @@ import com.example.data.FeedbackEntry
 import com.example.data.FilterRuleEntity
 import com.example.data.FilterSubscriptionEntity
 import com.example.data.HistoryEntity
+import com.example.data.ReadingListEntity
 import com.example.data.SavedCredential
 import com.example.data.ShieldAllowlistEntity
+import com.example.data.SitePermissionEntity
 import com.example.data.TabLayoutMode
 import com.example.engine.NewsArticle
 import com.example.engine.NewsCategory
+import com.example.engine.ReaderTtsUiState
 import java.util.UUID
 
 data class SearchEngine(
@@ -70,7 +73,12 @@ data class TabSession(
     val errorDescription: String = "",
     val isSecurityBlocked: Boolean = false,
     val securityBlockTitle: String = "",
+    val isSafeBrowsingWarning: Boolean = false,
+    val safeBrowsingThreatBadge: String = "",
+    val safeBrowsingUrl: String = "",
     val isReaderEligible: Boolean = false,
+    val parentTabId: String? = null,
+    val isPopupReturnDismissed: Boolean = false,
     val thumbnail: Bitmap? = null
 ) {
     val isStartPage: Boolean
@@ -167,11 +175,24 @@ data class PendingCredentialPrompt(
     val isUpdate: Boolean
 )
 
+enum class SitePermissionKind(val label: String) {
+    CAMERA("Camera"),
+    MICROPHONE("Microphone"),
+    LOCATION("Location")
+}
+
+data class PendingSitePermissionPrompt(
+    val id: String,
+    val host: String,
+    val requestedKinds: List<SitePermissionKind>
+)
+
 enum class ActiveOverlay {
     NONE,
     OMNIBOX_SEARCH,
     TAB_SWITCHER,
     READER_VIEW,
+    READING_LIST,
     VIEW_SOURCE,
     LIBRARY,
     PASSWORDS,
@@ -182,6 +203,7 @@ enum class ActiveBottomSheet {
     NONE,
     TOOLS_MENU,
     SHIELD_PANEL,
+    SITE_PERMISSIONS,
     CONTEXT_MENU,
     TAB_HISTORY,
     SAVE_PASSWORD,
@@ -215,6 +237,9 @@ data class BrowserUiState(
     val filterSubscriptions: List<FilterSubscriptionEntity> = emptyList(),
     val userCustomFilterRules: List<FilterRuleEntity> = emptyList(),
     val allowlistedHosts: List<ShieldAllowlistEntity> = emptyList(),
+    val sitePermissionsByHost: Map<String, SitePermissionEntity> = emptyMap(),
+    val pendingSitePermissionPrompt: PendingSitePermissionPrompt? = null,
+    val readingList: List<ReadingListEntity> = emptyList(),
     val searchEngines: List<SearchEngine> = emptyList(),
     // Encrypted Local Password Manager & Feedback
     val savedCredentials: List<SavedCredential> = emptyList(),
@@ -235,12 +260,15 @@ data class BrowserUiState(
     val findInPage: FindInPageState = FindInPageState(),
     val readerArticle: ReaderArticle? = null,
     val isExtractingReader: Boolean = false,
+    val activeReaderFromOffline: Boolean = false,
+    val readerTtsState: ReaderTtsUiState = ReaderTtsUiState(),
     val pageSourceCode: String = "",
     val isExtractingSource: Boolean = false,
     val contextMenuPayload: ContextMenuPayload? = null,
     val tabHistoryEntries: List<TabHistoryEntry> = emptyList(),
-    // Tab Switcher Multi-Select & Segments
+    // Tab Switcher Multi-Select, Search & Segments
     val tabSwitcherIncognitoSegment: Boolean = false,
+    val tabSearchQuery: String = "",
     val activeTabGroupFilterId: String? = null,
     val isTabMultiSelectMode: Boolean = false,
     val selectedTabIds: Set<String> = emptySet(),
@@ -255,13 +283,22 @@ data class BrowserUiState(
     val newsArticles: List<NewsArticle> = emptyList(),
     val isLoadingNews: Boolean = false,
     val newsError: String? = null,
+    // Smooth tab transition direction (-1 = back/left, +1 = forward/right, 0 = zoom/fade)
+    val tabTransitionDirection: Int = 0,
     // Snackbar / Undo messages
     val snackbarMessage: String? = null,
     val canUndoClosedTabs: Boolean = false,
     val canUndoDismissedMostVisited: Boolean = false
 ) {
+    val unreadReadingListCount: Int
+        get() = readingList.count { !it.isRead }
     val activeTab: TabSession?
         get() = tabs.firstOrNull { it.id == activeTabId } ?: tabs.firstOrNull()
+
+    val activeParentTab: TabSession?
+        get() = activeTab?.parentTabId?.let { pid ->
+            if (pid == activeTab?.id) null else tabs.firstOrNull { it.id == pid }
+        }
 
     val activeTabGroup: TabGroup?
         get() = activeTab?.groupId?.let { gid -> tabGroups.firstOrNull { it.id == gid } }

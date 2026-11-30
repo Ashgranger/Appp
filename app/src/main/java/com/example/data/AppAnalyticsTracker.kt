@@ -40,11 +40,12 @@ data class AppUsageMetrics(
 
 /**
  * Tracks privacy-safe browser app usage & downloads:
- * - Global installs (`first_open`) and Daily Active Users (`session_start` / `browser_daily_active`)
- *   via Firebase Analytics with zero sign-in required.
+ * - Global installs (`first_open`), Daily Active Users (`session_start` / `browser_daily_active`),
+ *   and anonymized usage events (`page_visit`, `browser_search`, `tab_opened`, `tab_switched`,
+ *   `feature_used`, `ads_blocked_milestone`, `browser_download`) via Firebase Analytics with zero sign-in.
  * - Local on-device stats (daily sessions, streak, 7-day chart, APK/file downloads, vault activity)
  *   for the in-app Usage & App Insights screen.
- * - Strictly excludes Incognito browsing and never logs URLs, hostnames, filenames, or credentials.
+ * - Strictly excludes Incognito browsing and never logs URLs, hostnames, search terms, filenames, or credentials.
  */
 class AppAnalyticsTracker(context: Context) {
 
@@ -62,8 +63,12 @@ class AppAnalyticsTracker(context: Context) {
     private val _metricsFlow = MutableStateFlow(loadMetrics(System.currentTimeMillis()))
     val metricsFlow: StateFlow<AppUsageMetrics> = _metricsFlow.asStateFlow()
 
+    private var lastOpenLoggedAtMillis: Long = 0L
+    private var pendingBlockedMilestoneCount: Long = 0L
+
     @Synchronized
     fun recordAppOpen(nowMillis: Long = System.currentTimeMillis()) {
+        lastOpenLoggedAtMillis = nowMillis
         val firstInstalled = prefs.getLong(KEY_FIRST_INSTALLED_AT, 0L).let { existing ->
             if (existing > 0L) existing else nowMillis
         }
@@ -92,12 +97,75 @@ class AppAnalyticsTracker(context: Context) {
         _metricsFlow.value = loadMetrics(nowMillis)
     }
 
+    /**
+     * Called when MainActivity returns to foreground so warm-process return sessions and
+     * next-day Daily Active Users are accurately recorded in Firebase Analytics.
+     */
+    @Synchronized
+    fun recordForegroundResume(nowMillis: Long = System.currentTimeMillis()) {
+        val elapsedSinceLastOpen = nowMillis - lastOpenLoggedAtMillis
+        val todayKey = formatDateKey(nowMillis)
+        val lastDauLogged = prefs.getString(KEY_LAST_DAU_DATE, "")
+        if (lastDauLogged != todayKey || elapsedSinceLastOpen >= FOREGROUND_SESSION_GAP_MS) {
+            recordAppOpen(nowMillis)
+        }
+    }
+
     @Synchronized
     fun recordPageVisit(isIncognito: Boolean) {
         if (isIncognito) return
         val next = prefs.getInt(KEY_PAGES_VISITED, 0) + 1
         prefs.edit().putInt(KEY_PAGES_VISITED, next).apply()
+        logFirebaseEvent(EVENT_PAGE_VISIT)
         _metricsFlow.value = loadMetrics(System.currentTimeMillis())
+    }
+
+    @Synchronized
+    fun recordSearch(engineId: String, isIncognito: Boolean) {
+        if (isIncognito) return
+        val params = Bundle().apply {
+            putString("engine", engineId.take(32))
+        }
+        logFirebaseEvent(EVENT_BROWSER_SEARCH, params)
+    }
+
+    @Synchronized
+    fun recordTabOpened(isIncognito: Boolean, isPopupChild: Boolean) {
+        val params = Bundle().apply {
+            putString("mode", if (isIncognito) "incognito" else "standard")
+            putString("source", if (isPopupChild) "popup_link" else "manual")
+        }
+        logFirebaseEvent(EVENT_TAB_OPENED, params)
+    }
+
+    @Synchronized
+    fun recordTabSwitched(source: String = "switcher") {
+        val params = Bundle().apply {
+            putString("source", source.take(32))
+        }
+        logFirebaseEvent(EVENT_TAB_SWITCHED, params)
+    }
+
+    @Synchronized
+    fun recordFeatureUsed(feature: String) {
+        val params = Bundle().apply {
+            putString("feature", feature.take(36))
+        }
+        logFirebaseEvent(EVENT_FEATURE_USED, params)
+    }
+
+    @Synchronized
+    fun recordAdsBlocked(increment: Long) {
+        if (increment <= 0L) return
+        pendingBlockedMilestoneCount += increment
+        if (pendingBlockedMilestoneCount >= ADS_BLOCKED_MILESTONE_BATCH) {
+            val reported = pendingBlockedMilestoneCount
+            pendingBlockedMilestoneCount = 0L
+            val params = Bundle().apply {
+                putLong("blocked_count", reported)
+            }
+            logFirebaseEvent(EVENT_ADS_BLOCKED_MILESTONE, params)
+        }
     }
 
     @Synchronized
@@ -260,7 +328,16 @@ class AppAnalyticsTracker(context: Context) {
         private const val KEY_PASSWORDS_SAVED = "passwords_saved"
         private const val KEY_AUTOFILL_USES = "autofill_uses"
 
+        private const val FOREGROUND_SESSION_GAP_MS = 60_000L
+        private const val ADS_BLOCKED_MILESTONE_BATCH = 10L
+
         private const val EVENT_DAILY_ACTIVE = "browser_daily_active"
+        private const val EVENT_PAGE_VISIT = "page_visit"
+        private const val EVENT_BROWSER_SEARCH = "browser_search"
+        private const val EVENT_TAB_OPENED = "tab_opened"
+        private const val EVENT_TAB_SWITCHED = "tab_switched"
+        private const val EVENT_FEATURE_USED = "feature_used"
+        private const val EVENT_ADS_BLOCKED_MILESTONE = "ads_blocked_milestone"
         private const val EVENT_BROWSER_DOWNLOAD = "browser_download"
         private const val EVENT_PASSWORD_SAVED = "password_saved"
         private const val EVENT_PASSWORD_AUTOFILLED = "password_autofilled"

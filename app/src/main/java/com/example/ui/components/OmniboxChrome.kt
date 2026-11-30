@@ -13,6 +13,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -84,7 +85,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
@@ -118,6 +121,7 @@ fun BrowserOmniboxBar(
     findInPage: FindInPageState,
     onOmniboxClick: () -> Unit,
     onShieldClick: () -> Unit,
+    onSiteInfoClick: () -> Unit = {},
     onReaderClick: () -> Unit,
     onBackClick: () -> Unit,
     onBackLongClick: () -> Unit,
@@ -129,9 +133,11 @@ fun BrowserOmniboxBar(
     onMenuClick: () -> Unit,
     onFindQueryChange: (String) -> Unit,
     onFindNext: (Boolean) -> Unit,
-    onCloseFind: () -> Unit
+    onCloseFind: () -> Unit,
+    onSwipeSwitchTab: (Int) -> Unit = {}
 ) {
     val isBottom = position == OmniboxPosition.BOTTOM
+    val swipeThresholdPx = with(LocalDensity.current) { 52.dp.toPx() }
 
     AnimatedVisibility(
         visible = visible || findInPage.isActive,
@@ -187,6 +193,25 @@ fun BrowserOmniboxBar(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp)
+                            .pointerInput(tab.id, tabCount) {
+                                if (tabCount <= 1) return@pointerInput
+                                var totalDrag = 0f
+                                var triggered = false
+                                detectHorizontalDragGestures(
+                                    onDragStart = {
+                                        totalDrag = 0f
+                                        triggered = false
+                                    },
+                                    onHorizontalDrag = { _, dragAmount ->
+                                        totalDrag += dragAmount
+                                        if (!triggered && kotlin.math.abs(totalDrag) >= swipeThresholdPx) {
+                                            triggered = true
+                                            // Swipe left -> next tab (+1), swipe right -> previous tab (-1)
+                                            onSwipeSwitchTab(if (totalDrag < 0f) 1 else -1)
+                                        }
+                                    }
+                                )
+                            }
                             .padding(horizontal = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(2.dp)
@@ -278,13 +303,28 @@ fun BrowserOmniboxBar(
                                         }
                                     }
 
-                                    // Compact HTTPS / Incognito indicator
-                                    if (tab.isIncognito || !tab.isSecure) {
+                                    // Tappable Lock / Site Permissions Button
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(28.dp)
+                                            .clip(CircleShape)
+                                            .clickable(onClick = onSiteInfoClick)
+                                            .testTag("omnibox_site_info_button")
+                                    ) {
                                         Icon(
-                                            imageVector = if (tab.isIncognito) Icons.Filled.VisibilityOff else Icons.Filled.Public,
-                                            contentDescription = "Connection status",
-                                            tint = if (tab.isIncognito) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(13.dp)
+                                            imageVector = when {
+                                                tab.isIncognito -> Icons.Filled.VisibilityOff
+                                                tab.isSecure -> Icons.Filled.Lock
+                                                else -> Icons.Filled.Public
+                                            },
+                                            contentDescription = "Site permissions and connection security",
+                                            tint = when {
+                                                tab.isIncognito -> MaterialTheme.colorScheme.primary
+                                                tab.isSecure -> ShieldEmerald
+                                                else -> WarningAmber
+                                            },
+                                            modifier = Modifier.size(14.dp)
                                         )
                                     }
 

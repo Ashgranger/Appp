@@ -87,3 +87,74 @@ data class CustomSearchEngineEntity(
     val name: String,
     val searchUrlTemplate: String
 )
+
+enum class SitePermissionPolicy(val label: String) {
+    DEFAULT("Default"),
+    ASK("Ask"),
+    ALLOW("Allow"),
+    BLOCK("Block");
+
+    companion object {
+        fun fromName(raw: String?, fallback: SitePermissionPolicy): SitePermissionPolicy {
+            return raw?.let { runCatching { valueOf(it) }.getOrNull() } ?: fallback
+        }
+    }
+}
+
+@Entity(tableName = "site_permissions")
+data class SitePermissionEntity(
+    @PrimaryKey val host: String,
+    val javascript: String = SitePermissionPolicy.DEFAULT.name,
+    val popups: String = SitePermissionPolicy.DEFAULT.name,
+    val cookies: String = SitePermissionPolicy.DEFAULT.name,
+    val autoplay: String = SitePermissionPolicy.DEFAULT.name,
+    val camera: String = SitePermissionPolicy.ASK.name,
+    val microphone: String = SitePermissionPolicy.ASK.name,
+    val location: String = SitePermissionPolicy.ASK.name,
+    val updatedAt: Long = System.currentTimeMillis()
+) {
+    val javascriptPolicy: SitePermissionPolicy
+        get() = SitePermissionPolicy.fromName(javascript, SitePermissionPolicy.DEFAULT)
+    val popupsPolicy: SitePermissionPolicy
+        get() = SitePermissionPolicy.fromName(popups, SitePermissionPolicy.DEFAULT)
+    val cookiesPolicy: SitePermissionPolicy
+        get() = SitePermissionPolicy.fromName(cookies, SitePermissionPolicy.DEFAULT)
+    val autoplayPolicy: SitePermissionPolicy
+        get() = SitePermissionPolicy.fromName(autoplay, SitePermissionPolicy.DEFAULT)
+    val cameraPolicy: SitePermissionPolicy
+        get() = SitePermissionPolicy.fromName(camera, SitePermissionPolicy.ASK)
+    val microphonePolicy: SitePermissionPolicy
+        get() = SitePermissionPolicy.fromName(microphone, SitePermissionPolicy.ASK)
+    val locationPolicy: SitePermissionPolicy
+        get() = SitePermissionPolicy.fromName(location, SitePermissionPolicy.ASK)
+
+    val hasAnyCustomOverride: Boolean
+        get() = javascriptPolicy != SitePermissionPolicy.DEFAULT ||
+            popupsPolicy != SitePermissionPolicy.DEFAULT ||
+            cookiesPolicy != SitePermissionPolicy.DEFAULT ||
+            autoplayPolicy != SitePermissionPolicy.DEFAULT ||
+            cameraPolicy != SitePermissionPolicy.ASK ||
+            microphonePolicy != SitePermissionPolicy.ASK ||
+            locationPolicy != SitePermissionPolicy.ASK
+}
+
+@Entity(
+    tableName = "reading_list",
+    indices = [Index(value = ["url"], unique = true)]
+)
+data class ReadingListEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val url: String,
+    val title: String,
+    val siteName: String = "",
+    val byline: String = "",
+    val publishedDate: String = "",
+    val leadImageUrl: String = "",
+    val excerpt: String = "",
+    val wordCount: Int = 0,
+    val readingMinutes: Int = 1,
+    val blocksJson: String = "[]",
+    val isRead: Boolean = false,
+    val savedAt: Long = System.currentTimeMillis()
+)
+
