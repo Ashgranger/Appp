@@ -234,6 +234,7 @@ fun FavoriteSiteIcon(
     title: String,
     url: String,
     size: Dp = 36.dp,
+    showOuterBubble: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val host = remember(url) {
@@ -246,11 +247,72 @@ fun FavoriteSiteIcon(
     val faviconUrl = remember(host) {
         if (host.isNotBlank()) "https://www.google.com/s2/favicons?domain=$host&sz=128" else null
     }
-    val outerCorner = (size * 0.30f).coerceIn(10.dp, 17.dp)
+    val outerCorner = (size * 0.28f).coerceIn(7.dp, 16.dp)
     val plateSize = (size * 0.76f).coerceAtLeast(22.dp)
     val plateCorner = (size * 0.21f).coerceIn(7.dp, 11.dp)
     val platePadding = (size * 0.10f).coerceIn(3.5.dp, 5.dp)
     val shape = RoundedCornerShape(outerCorner)
+
+    if (!showOuterBubble) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = modifier
+                .size(size)
+                .clip(shape)
+        ) {
+            if (faviconUrl != null) {
+                SubcomposeAsyncImage(
+                    model = ImageRequest.Builder(LocalContext.current)
+                        .data(faviconUrl)
+                        .crossfade(true)
+                        .build(),
+                    contentDescription = "$title icon",
+                    contentScale = ContentScale.Fit,
+                    loading = {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(identity.startColor.copy(alpha = 0.18f), shape)
+                        ) {
+                            FallbackSiteGlyph(identity = identity, initial = initial, iconSize = size)
+                        }
+                    },
+                    error = {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(identity.startColor.copy(alpha = 0.18f), shape)
+                        ) {
+                            FallbackSiteGlyph(identity = identity, initial = initial, iconSize = size)
+                        }
+                    },
+                    success = { state ->
+                        Image(
+                            painter = state.painter,
+                            contentDescription = "$title icon",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(shape)
+                        )
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(identity.startColor.copy(alpha = 0.18f), shape)
+                ) {
+                    FallbackSiteGlyph(identity = identity, initial = initial, iconSize = size)
+                }
+            }
+        }
+        return
+    }
 
     Box(
         contentAlignment = Alignment.Center,

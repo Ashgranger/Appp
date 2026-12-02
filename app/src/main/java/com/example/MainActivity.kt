@@ -2,7 +2,6 @@ package com.example
 
 import android.content.Intent
 import android.os.Bundle
-import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -35,7 +34,6 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val state by viewModel.uiState.collectAsStateWithLifecycle()
-            val hasPrivateTabOpen = state.incognitoTabs.isNotEmpty()
             val isIncognito = state.activeTab?.isIncognito == true ||
                 (state.activeOverlay == ActiveOverlay.TAB_SWITCHER && state.tabSwitcherIncognitoSegment)
             val configuration = LocalConfiguration.current
@@ -56,14 +54,6 @@ class MainActivity : ComponentActivity() {
 
             LaunchedEffect(selectedLanguage) {
                 AppLanguage.syncSystemAppLocale(this@MainActivity, selectedLanguage)
-            }
-
-            LaunchedEffect(hasPrivateTabOpen) {
-                if (hasPrivateTabOpen) {
-                    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                } else {
-                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                }
             }
 
             CompositionLocalProvider(

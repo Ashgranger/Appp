@@ -89,7 +89,6 @@ import com.example.ui.components.FeaturedNewsCard
 import com.example.ui.components.NewsCategoryStrip
 import com.example.ui.components.NewsErrorCard
 import com.example.ui.components.NewsLoadingPlaceholder
-import com.example.ui.components.NewsSectionHeader
 import com.example.localization.LocalAppStrings
 import com.example.ui.theme.MonoCodeStyle
 import com.example.ui.theme.ShieldEmerald
@@ -660,18 +659,11 @@ fun StartPageView(
 
                 // 5. Scroll-Down Live News Feed Section (optional via Start Page setting)
                 if (preferences.startPageShowNews) {
-                    item(key = "news_section_header") {
-                        NewsSectionHeader(
-                            isLoading = isLoadingNews,
-                            onRefresh = onRefreshNews,
-                            modifier = Modifier.padding(top = 8.dp)
-                        )
-                    }
-
                     item(key = "news_category_strip") {
                         NewsCategoryStrip(
                             selectedCategory = selectedNewsCategory,
-                            onSelectCategory = onSelectNewsCategory
+                            onSelectCategory = onSelectNewsCategory,
+                            modifier = Modifier.padding(top = 8.dp)
                         )
                     }
 
@@ -772,7 +764,6 @@ fun StartPageView(
                                 Text(
                                     text = "• Browsing history and live search suggestions stay paused.\n" +
                                         "• Cookies and site storage are isolated and wiped when your last private tab closes.\n" +
-                                        "• Screenshots and the recent apps preview are blocked while a Private tab is open.\n" +
                                         "• Logins entered in Private mode are never prompted to save.",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1057,30 +1048,21 @@ private fun MostVisitedTile(
 ) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
         modifier = modifier
-            .width(72.dp)
-            .clip(RoundedCornerShape(16.dp))
+            .width(58.dp)
+            .minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(12.dp))
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .padding(vertical = 4.dp, horizontal = 2.dp)
             .testTag("most_visited_${site.host}")
     ) {
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
-            tonalElevation = 1.dp,
-            shadowElevation = 0.5.dp,
-            modifier = Modifier.size(54.dp)
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                FavoriteSiteIcon(
-                    title = site.title,
-                    url = site.url,
-                    size = 34.dp
-                )
-            }
-        }
+        FavoriteSiteIcon(
+            title = site.title,
+            url = site.url,
+            size = 28.dp,
+            showOuterBubble = false
+        )
         Text(
             text = site.title,
             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
@@ -1101,96 +1083,70 @@ private fun SpeedDialTile(
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(
-            width = 1.dp,
-            brush = Brush.verticalGradient(
-                colors = listOf(
-                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.9f),
-                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-                )
-            )
-        ),
-        tonalElevation = 1.dp,
-        shadowElevation = 0.5.dp,
+    Column(
         modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
+            .minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(12.dp))
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-            .testTag("speed_dial_${bookmark.id}")
+            .padding(vertical = 6.dp, horizontal = 4.dp)
+            .testTag("speed_dial_${bookmark.id}"),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 9.dp, horizontal = 4.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(5.dp)
-        ) {
-            FavoriteSiteIcon(
-                title = bookmark.title,
-                url = bookmark.url,
-                size = 36.dp
-            )
-            Text(
-                text = bookmark.title,
-                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center
-            )
-        }
+        FavoriteSiteIcon(
+            title = bookmark.title,
+            url = bookmark.url,
+            size = 28.dp,
+            showOuterBubble = false
+        )
+        Text(
+            text = bookmark.title,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth()
+        )
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun AddFavoriteGridTile(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.48f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
-        modifier = modifier.testTag("speed_dial_add_grid_tile")
+    Column(
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(12.dp))
+            .combinedClickable(onClick = onClick)
+            .padding(vertical = 6.dp, horizontal = 4.dp)
+            .testTag("speed_dial_add_grid_tile"),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 9.dp, horizontal = 4.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(5.dp)
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.size(28.dp)
         ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(RoundedCornerShape(11.dp))
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
-                    .border(
-                        width = 1.dp,
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.28f),
-                        shape = RoundedCornerShape(11.dp)
-                    )
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Add,
-                    contentDescription = "Pin new favorite",
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-            Text(
-                text = "Add",
-                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center
+            Icon(
+                imageVector = Icons.Rounded.Add,
+                contentDescription = "Pin new favorite",
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp)
             )
         }
+        Text(
+            text = "Add",
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth()
+        )
     }
 }
 
