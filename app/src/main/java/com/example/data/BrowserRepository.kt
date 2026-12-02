@@ -330,6 +330,10 @@ class BrowserRepository(
         sitePermissionDao.deleteForHost(normalized)
     }
 
+    suspend fun clearAllSitePermissions() {
+        sitePermissionDao.clearAll()
+    }
+
     // --- Offline Reading List ---
     suspend fun saveReadingListItem(item: ReadingListEntity) {
         val existing = readingListDao.findByUrl(item.url)

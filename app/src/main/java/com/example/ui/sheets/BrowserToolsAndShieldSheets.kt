@@ -53,6 +53,7 @@ import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.PushPin
@@ -104,6 +105,7 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.BrowserPreferencesState
 import com.example.data.ImageLoadingPolicy
+import com.example.localization.LocalAppStrings
 import com.example.ui.theme.MonoCodeStyle
 import com.example.ui.theme.ShieldEmerald
 import com.example.ui.theme.WarningAmber
@@ -125,6 +127,7 @@ fun BrowserToolsSheet(
     isBookmarked: Boolean,
     isSavedInReadingList: Boolean = false,
     unreadReadingListCount: Int = 0,
+    activeDownloadCount: Int = 0,
     savedPasswordCount: Int,
     preferences: BrowserPreferencesState,
     onDismiss: () -> Unit,
@@ -151,12 +154,15 @@ fun BrowserToolsSheet(
     onPrintPage: () -> Unit,
     onViewSource: () -> Unit,
     onOpenLibrary: (LibraryTab) -> Unit,
+    onOpenDownloads: () -> Unit = {},
     onOpenPasswords: () -> Unit,
     onOpenFeedback: () -> Unit,
+    onOpenCustomization: () -> Unit = {},
     onOpenSettings: (SettingsSection) -> Unit
 ) {
     var showBurnConfirm by remember { mutableStateOf(false) }
     var showCategoryPicker by remember { mutableStateOf(false) }
+    val strings = LocalAppStrings.current
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -198,13 +204,13 @@ fun BrowserToolsSheet(
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
                             )
                             Text(
-                                text = if (tab.isIncognito) "Private Session" else "Fast • Private • Minimal",
+                                text = if (tab.isIncognito) strings.privateSession else strings.brandTagline,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = ShieldEmerald
                             )
                         }
                         IconButton(
-                            onClick = { onDismiss(); onOpenSettings(SettingsSection.APPEARANCE) },
+                            onClick = { onDismiss(); onOpenSettings(SettingsSection.GENERAL) },
                             modifier = Modifier.size(38.dp).testTag("menu_header_settings")
                         ) {
                             Icon(
@@ -292,7 +298,7 @@ fun BrowserToolsSheet(
                                     modifier = Modifier.size(14.dp)
                                 )
                                 Text(
-                                    text = "Site",
+                                    text = strings.sitePill,
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                     color = ShieldEmerald
                                 )
@@ -320,19 +326,19 @@ fun BrowserToolsSheet(
             ) {
                 ToolTile(
                     icon = Icons.Filled.Add,
-                    label = "New Tab",
+                    label = strings.newTab,
                     modifier = Modifier.weight(1f).testTag("menu_new_tab"),
                     onClick = { onDismiss(); onNewTab() }
                 )
                 ToolTile(
                     icon = Icons.Filled.VisibilityOff,
-                    label = "Private",
+                    label = strings.privateMode,
                     modifier = Modifier.weight(1f).testTag("menu_incognito"),
                     onClick = { onDismiss(); onNewIncognitoTab() }
                 )
                 ToolTile(
                     icon = if (isBookmarked) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
-                    label = if (isBookmarked) "Saved" else "Bookmark",
+                    label = if (isBookmarked) strings.saved else strings.bookmark,
                     highlighted = isBookmarked,
                     enabled = !tab.isStartPage,
                     modifier = Modifier.weight(1f).testTag("menu_bookmark"),
@@ -340,7 +346,7 @@ fun BrowserToolsSheet(
                 )
                 ToolTile(
                     icon = Icons.Filled.Share,
-                    label = "Share",
+                    label = strings.share,
                     enabled = !tab.isStartPage,
                     modifier = Modifier.weight(1f).testTag("menu_share"),
                     onClick = { onDismiss(); onShare() }
@@ -353,7 +359,7 @@ fun BrowserToolsSheet(
             ) {
                 ToolTile(
                     icon = Icons.Filled.DesktopWindows,
-                    label = "Desktop",
+                    label = strings.desktop,
                     highlighted = tab.isDesktopMode,
                     enabled = !tab.isStartPage,
                     modifier = Modifier.weight(1f).testTag("menu_desktop_mode"),
@@ -361,7 +367,7 @@ fun BrowserToolsSheet(
                 )
                 ToolTile(
                     icon = Icons.Filled.Article,
-                    label = "Reader",
+                    label = strings.reader,
                     highlighted = !tab.isStartPage && tab.isReaderEligible,
                     enabled = !tab.isStartPage,
                     modifier = Modifier.weight(1f).testTag("menu_reader_view"),
@@ -369,14 +375,14 @@ fun BrowserToolsSheet(
                 )
                 ToolTile(
                     icon = Icons.Filled.FindInPage,
-                    label = "Find",
+                    label = strings.find,
                     enabled = !tab.isStartPage,
                     modifier = Modifier.weight(1f).testTag("menu_find_in_page"),
                     onClick = onOpenFindInPage
                 )
                 ToolTile(
                     icon = Icons.Filled.DarkMode,
-                    label = "Force dark",
+                    label = strings.forceDark,
                     highlighted = preferences.forceDarkWebPages,
                     modifier = Modifier.weight(1f).testTag("menu_force_dark"),
                     onClick = onToggleForceDark
@@ -431,7 +437,7 @@ fun BrowserToolsSheet(
                             modifier = Modifier.testTag("menu_zoom_reset_button")
                         ) {
                             Text(
-                                text = "Reset",
+                                text = strings.reset,
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
                             )
                         }
@@ -440,18 +446,25 @@ fun BrowserToolsSheet(
             }
 
             // 4. Grouped LIBRARY Section
-            MenuSectionLabel("LIBRARY")
+            MenuSectionLabel(strings.sectionLibrary)
             Column(modifier = Modifier.fillMaxWidth()) {
-                SheetMenuRow(Icons.Filled.Bookmark, "Bookmarks", onClick = { onOpenLibrary(LibraryTab.BOOKMARKS) })
+                SheetMenuRow(Icons.Filled.Bookmark, strings.bookmarks, onClick = { onOpenLibrary(LibraryTab.BOOKMARKS) })
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
-                SheetMenuRow(Icons.Filled.History, "History", onClick = { onOpenLibrary(LibraryTab.HISTORY) })
+                SheetMenuRow(Icons.Filled.History, strings.history, onClick = { onOpenLibrary(LibraryTab.HISTORY) })
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
-                SheetMenuRow(Icons.Filled.Download, "Downloads", onClick = { onOpenLibrary(LibraryTab.DOWNLOADS) })
+                SheetMenuRow(
+                    icon = Icons.Filled.Download,
+                    label = strings.downloads,
+                    subtitle = if (activeDownloadCount > 0) "$activeDownloadCount active" else strings.downloadsSubtitle,
+                    badgeCount = activeDownloadCount,
+                    tag = "menu_downloads",
+                    onClick = onOpenDownloads
+                )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
                 SheetMenuRow(
                     icon = Icons.Filled.MenuBook,
-                    label = "Reading List",
-                    subtitle = if (unreadReadingListCount > 0) "$unreadReadingListCount unread offline page(s)" else "Saved pages for offline reading",
+                    label = strings.readingList,
+                    subtitle = if (unreadReadingListCount > 0) "$unreadReadingListCount • ${strings.readingListSubtitle}" else strings.readingListSubtitle,
                     badgeCount = unreadReadingListCount,
                     tag = "menu_reading_list",
                     onClick = onOpenReadingList
@@ -459,28 +472,28 @@ fun BrowserToolsSheet(
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
                 SheetMenuRow(
                     icon = Icons.Filled.Key,
-                    label = "Password Vault",
-                    subtitle = if (savedPasswordCount > 0) "$savedPasswordCount encrypted local login(s)" else null,
+                    label = strings.passwordVault,
+                    subtitle = if (savedPasswordCount > 0) "$savedPasswordCount" else null,
                     tag = "menu_password_vault",
                     onClick = onOpenPasswords
                 )
             }
 
             // 5. Grouped TOOLS Section
-            MenuSectionLabel("TOOLS")
+            MenuSectionLabel(strings.sectionTools)
             Column(modifier = Modifier.fillMaxWidth()) {
                 if (!tab.isStartPage) {
                     SheetMenuRow(
                         icon = if (isSavedInReadingList) Icons.Filled.BookmarkAdded else Icons.Filled.BookmarkAdd,
-                        label = if (isSavedInReadingList) "Update Offline Copy" else "Save to Reading List",
-                        subtitle = "Save clean snapshot for offline reading",
+                        label = if (isSavedInReadingList) strings.updateOfflineCopy else strings.saveToReadingList,
+                        subtitle = strings.readingListSubtitle,
                         tag = "menu_save_reading_list",
                         onClick = { onSaveToReadingList(); onDismiss() }
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
                     SheetMenuRow(
                         icon = Icons.Filled.Tune,
-                        label = "Site Permissions",
+                        label = strings.sitePermissions,
                         subtitle = "Camera, Mic, Location, JS, Cookies & Autoplay",
                         tag = "menu_site_permissions",
                         onClick = onOpenSitePermissions
@@ -488,14 +501,14 @@ fun BrowserToolsSheet(
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
                     SheetMenuRow(
                         icon = Icons.Filled.Translate,
-                        label = "Translate page",
+                        label = strings.translatePage,
                         tag = "menu_translate_page",
                         onClick = { onTranslatePage(); onDismiss() }
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
                     SheetMenuRow(
                         icon = Icons.Filled.PushPin,
-                        label = "Pin to Speed Dial",
+                        label = strings.pinToSpeedDial,
                         tag = "menu_pin_speed_dial",
                         onClick = { onPinToSpeedDial(); onDismiss() }
                     )
@@ -504,32 +517,39 @@ fun BrowserToolsSheet(
 
                 SheetMenuRow(
                     icon = Icons.Filled.Folder,
-                    label = "Tab Category",
-                    subtitle = activeTabGroup?.let { "In category: ${it.name}" } ?: "Organize this tab into a named category",
+                    label = strings.tabCategory,
+                    subtitle = activeTabGroup?.name,
                     tag = "menu_tab_category",
                     onClick = { showCategoryPicker = true }
                 )
                 if (!tab.isStartPage) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
-                    SheetMenuRow(Icons.Filled.ContentCopy, "Copy Link Address", onClick = { onCopyUrl(); onDismiss() })
+                    SheetMenuRow(Icons.Filled.ContentCopy, strings.copyLinkAddress, onClick = { onCopyUrl(); onDismiss() })
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
-                    SheetMenuRow(Icons.Filled.Print, "Print / Save as PDF", onClick = onPrintPage)
+                    SheetMenuRow(Icons.Filled.Print, strings.printOrPdf, onClick = onPrintPage)
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
-                    SheetMenuRow(Icons.Filled.Code, "View Page Source", onClick = onViewSource)
+                    SheetMenuRow(Icons.Filled.Code, strings.viewPageSource, onClick = onViewSource)
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
                 SheetMenuRow(
+                    icon = Icons.Filled.Palette,
+                    label = strings.customization,
+                    subtitle = strings.customizationSubtitle,
+                    onClick = onOpenCustomization,
+                    tag = "menu_customization"
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                SheetMenuRow(
                     icon = Icons.Filled.Settings,
-                    label = "Customization & Settings",
-                    subtitle = "Theme, Omnibox, Speed Engine, Filter Lists",
-                    onClick = { onOpenSettings(SettingsSection.APPEARANCE) },
+                    label = strings.settings,
+                    subtitle = strings.settingsSubtitle,
+                    onClick = { onOpenSettings(SettingsSection.GENERAL) },
                     tag = "menu_settings"
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
                 SheetMenuRow(
                     icon = Icons.Filled.Feedback,
-                    label = "Send Feedback",
-                    subtitle = "Rate the browser or share a suggestion",
+                    label = strings.sendFeedback,
                     onClick = onOpenFeedback,
                     tag = "menu_feedback"
                 )
@@ -550,7 +570,7 @@ fun BrowserToolsSheet(
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(Modifier.width(8.dp))
-                    Text("Burn All Tabs & Data", color = MaterialTheme.colorScheme.error)
+                    Text(strings.burnAllTabsAndData, color = MaterialTheme.colorScheme.error)
                 }
             }
         }
@@ -567,8 +587,8 @@ fun BrowserToolsSheet(
                     modifier = Modifier.size(32.dp)
                 )
             },
-            title = { Text("Burn Tabs & Data?") },
-            text = { Text("Closes all open tabs and permanently wipes browsing history, cookies, and web cache.") },
+            title = { Text(strings.burnDialogTitle) },
+            text = { Text(strings.burnDialogMessage) },
             confirmButton = {
                 Button(
                     onClick = {
@@ -577,10 +597,10 @@ fun BrowserToolsSheet(
                         onBurnSession()
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                ) { Text("Burn Now") }
+                ) { Text(strings.burnNow) }
             },
             dismissButton = {
-                TextButton(onClick = { showBurnConfirm = false }) { Text("Cancel") }
+                TextButton(onClick = { showBurnConfirm = false }) { Text(strings.cancel) }
             }
         )
     }

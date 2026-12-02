@@ -187,6 +187,15 @@ data class PendingSitePermissionPrompt(
     val requestedKinds: List<SitePermissionKind>
 )
 
+data class PendingDownloadConfirmation(
+    val url: String,
+    val suggestedFileName: String,
+    val userAgent: String?,
+    val contentDisposition: String?,
+    val mimeType: String?,
+    val isIncognito: Boolean
+)
+
 enum class ActiveOverlay {
     NONE,
     OMNIBOX_SEARCH,
@@ -195,7 +204,9 @@ enum class ActiveOverlay {
     READING_LIST,
     VIEW_SOURCE,
     LIBRARY,
+    DOWNLOADS,
     PASSWORDS,
+    CUSTOMIZATION,
     SETTINGS
 }
 
@@ -212,15 +223,22 @@ enum class ActiveBottomSheet {
 
 enum class LibraryTab {
     BOOKMARKS,
-    HISTORY,
-    DOWNLOADS
+    HISTORY
+}
+
+enum class CustomizationSection(val label: String) {
+    THEME("Theme & Colors"),
+    START_PAGE("Start Page"),
+    NAVIGATION("Bars & Gestures"),
+    READER("Reader Style")
 }
 
 enum class SettingsSection(val label: String) {
-    APPEARANCE("Appearance"),
-    LAYOUT("Layout & Tabs"),
-    SPEED("Speed & Engine"),
-    SHIELD("Shield & Privacy")
+    GENERAL("General"),
+    ENGINE("Speed & Engine"),
+    SHIELD("Shield & Privacy"),
+    DOWNLOADS("Downloads"),
+    ADVANCED("Advanced")
 }
 
 data class BrowserUiState(
@@ -251,7 +269,9 @@ data class BrowserUiState(
     val activeOverlay: ActiveOverlay = ActiveOverlay.NONE,
     val activeSheet: ActiveBottomSheet = ActiveBottomSheet.NONE,
     val activeLibraryTab: LibraryTab = LibraryTab.BOOKMARKS,
-    val activeSettingsSection: SettingsSection = SettingsSection.APPEARANCE,
+    val activeCustomizationSection: CustomizationSection = CustomizationSection.THEME,
+    val activeSettingsSection: SettingsSection = SettingsSection.GENERAL,
+    val pendingDownloadConfirmation: PendingDownloadConfirmation? = null,
     val omniboxQuery: String = "",
     val omniboxSuggestions: List<OmniboxSuggestion> = emptyList(),
     val isLoadingRemoteSuggestions: Boolean = false,
@@ -285,6 +305,8 @@ data class BrowserUiState(
     val newsError: String? = null,
     // Smooth tab transition direction (-1 = back/left, +1 = forward/right, 0 = zoom/fade)
     val tabTransitionDirection: Int = 0,
+    // System Default Browser status
+    val isDefaultBrowser: Boolean = false,
     // Snackbar / Undo messages
     val snackbarMessage: String? = null,
     val canUndoClosedTabs: Boolean = false,

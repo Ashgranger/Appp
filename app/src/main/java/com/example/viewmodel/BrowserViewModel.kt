@@ -42,6 +42,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import com.example.localization.AppLanguage
+import com.example.util.DefaultBrowserHelper
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -99,6 +101,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
         // Record privacy-safe app session (Firebase Analytics DAU/installs + local insights)
         analyticsTracker.recordAppOpen()
+        refreshDefaultBrowserStatus()
 
         observeLocalStores()
         viewModelScope.launch {
@@ -160,6 +163,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 val prevShowNews = _uiState.value.preferences.startPageShowNews
                 shieldEngine.updatePreferences(prefs)
                 sessionManager.updatePreferences(prefs)
+                downloadEngine.updatePreferences(prefs)
                 _uiState.update { state ->
                     val nextState = state.copy(
                         preferences = prefs,
@@ -385,6 +389,40 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun onAppForegrounded() {
         analyticsTracker.recordForegroundResume()
+        refreshDefaultBrowserStatus()
+    }
+
+    fun refreshDefaultBrowserStatus() {
+        val isDefault = DefaultBrowserHelper.isDefaultBrowser(getApplication())
+        _uiState.update { state ->
+            if (state.isDefaultBrowser == isDefault) state else state.copy(isDefaultBrowser = isDefault)
+        }
+    }
+
+    fun onDefaultBrowserRequestResult() {
+        val wasDefault = _uiState.value.isDefaultBrowser
+        val isNowDefault = DefaultBrowserHelper.isDefaultBrowser(getApplication())
+        _uiState.update { it.copy(isDefaultBrowser = isNowDefault) }
+        if (isNowDefault && !wasDefault) {
+            analyticsTracker.recordFeatureUsed("default_browser_set")
+            showMessage("Fevro is now your default browser")
+        }
+    }
+
+    fun dismissDefaultBrowserPrompt() {
+        analyticsTracker.recordFeatureUsed("default_browser_dismissed")
+        updatePreferences { it.copy(defaultBrowserPromptDismissed = true) }
+    }
+
+    fun recordScreenView(screenName: String) {
+        analyticsTracker.recordScreenView(screenName)
+    }
+
+    fun setAppLanguage(language: AppLanguage) {
+        analyticsTracker.recordFeatureUsed("language_${language.tag}")
+        updatePreferences { it.copy(appLanguageTag = language.tag) }
+        val label = if (language == AppLanguage.SYSTEM) language.nativeName else "${language.nativeName} (${language.englishName})"
+        showMessage(label)
     }
 
     fun submitOmnibox(input: String, overrideEngineId: String? = null) {
@@ -1425,11 +1463,15 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     /** Chrome/Safari-inspired one-tap web page translator */
     fun translateActivePage() {
-        val tab = _uiState.value.activeTab ?: return
+        val state = _uiState.value
+        val tab = state.activeTab ?: return
         if (tab.isStartPage || !tab.url.startsWith("http")) return
-        val translatedUrl = "https://translate.google.com/translate?sl=auto&tl=en&u=${Uri.encode(tab.url)}"
+        val selectedLang = AppLanguage.fromTag(state.preferences.appLanguageTag)
+        val effectiveLang = AppLanguage.resolveEffective(selectedLang)
+        val targetCode = AppLanguage.translateTargetCode(selectedLang)
+        val translatedUrl = "https://translate.google.com/translate?sl=auto&tl=$targetCode&u=${Uri.encode(tab.url)}"
         navigateActiveTab(translatedUrl)
-        showMessage("Translating page to English")
+        showMessage("${effectiveLang.nativeName} • Translate")
     }
 
     /** Arc/Brave-inspired one-tap mode switch between Standard and Incognito right from Start Page */
@@ -1639,28 +1681,77 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 val isApk = isApkDownload(fileName, mimeType.orEmpty())
                 analyticsTracker.recordDownloadStarted(fileName, mimeType.orEmpty(), isApk)
                 showMessage("Downloading $fileName")
+            },
+            onPausedForWifi = { fileName ->
+                showMessage("Paused $fileName — waiting for Wi-Fi")
             }
         )
+    }
+
+    fun confirmPendingDownload() {
+        val pending = _uiState.value.pendingDownloadConfirmation ?: return
+        _uiState.update { it.copy(pendingDownloadConfirmation = null) }
+        downloadEngine.startDownload(
+            url = pending.url,
+            userAgent = pending.userAgent,
+            contentDisposition = pending.contentDisposition,
+            mimeType = pending.mimeType,
+            isIncognito = pending.isIncognito,
+            onStarted = { fileName ->
+                val isApk = isApkDownload(fileName, pending.mimeType.orEmpty())
+                analyticsTracker.recordDownloadStarted(fileName, pending.mimeType.orEmpty(), isApk)
+                showMessage("Downloading $fileName")
+            },
+            onPausedForWifi = { fileName ->
+                showMessage("Paused $fileName — waiting for Wi-Fi")
+            }
+        )
+    }
+
+    fun dismissPendingDownload() {
+        _uiState.update { it.copy(pendingDownloadConfirmation = null) }
     }
 
     fun pauseDownload(id: Long) {
         downloadEngine.pauseDownload(id)
     }
 
+    fun pauseAllDownloads() {
+        downloadEngine.pauseAllDownloads()
+        showMessage("Paused all active downloads")
+    }
+
     fun resumeDownload(id: Long) {
         downloadEngine.resumeDownload(id)
+    }
+
+    fun resumeAllDownloads() {
+        downloadEngine.resumeAllDownloads()
+        showMessage("Resumed paused downloads")
     }
 
     fun cancelDownload(id: Long) {
         downloadEngine.cancelDownload(id)
     }
 
-    fun deleteDownloadRecord(id: Long) {
-        downloadEngine.deleteDownload(id)
+    fun deleteDownloadRecord(id: Long, deleteLocalFile: Boolean = true) {
+        downloadEngine.deleteDownload(id, deleteLocalFile = deleteLocalFile)
+        showMessage(if (deleteLocalFile) "Deleted file and record" else "Removed from downloads list")
+    }
+
+    fun clearCompletedDownloads() {
+        downloadEngine.clearCompletedDownloads()
+        showMessage("Cleared completed download entries")
+    }
+
+    fun clearFailedDownloads() {
+        downloadEngine.clearFailedDownloads()
+        showMessage("Cleared failed and cancelled entries")
     }
 
     fun clearDownloadRecords() {
         downloadEngine.clearFinishedDownloads()
+        showMessage("Cleared finished downloads")
     }
 
     fun openDownloadedFile(activityContext: Context, item: com.example.data.DownloadEntity) {
@@ -1803,13 +1894,41 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun openSettings(section: SettingsSection = SettingsSection.APPEARANCE) {
+    fun openDownloads() {
+        analyticsTracker.recordFeatureUsed("downloads_manager")
+        _uiState.update {
+            it.copy(
+                activeOverlay = ActiveOverlay.DOWNLOADS,
+                activeSheet = ActiveBottomSheet.NONE,
+                isChromeVisible = true
+            )
+        }
+    }
+
+    fun openCustomization(section: CustomizationSection = CustomizationSection.THEME) {
+        analyticsTracker.recordFeatureUsed("customization")
+        _uiState.update {
+            it.copy(
+                activeOverlay = ActiveOverlay.CUSTOMIZATION,
+                activeSheet = ActiveBottomSheet.NONE,
+                activeCustomizationSection = section,
+                isChromeVisible = true
+            )
+        }
+    }
+
+    fun setCustomizationSection(section: CustomizationSection) {
+        _uiState.update { it.copy(activeCustomizationSection = section) }
+    }
+
+    fun openSettings(section: SettingsSection = SettingsSection.GENERAL) {
         analyticsTracker.recordFeatureUsed("settings")
         _uiState.update {
             it.copy(
                 activeOverlay = ActiveOverlay.SETTINGS,
                 activeSheet = ActiveBottomSheet.NONE,
-                activeSettingsSection = section
+                activeSettingsSection = section,
+                isChromeVisible = true
             )
         }
     }
@@ -1820,6 +1939,25 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun setLibraryTab(tab: LibraryTab) {
         _uiState.update { it.copy(activeLibraryTab = tab) }
+    }
+
+    fun resetAllSettingsToDefaults() {
+        viewModelScope.launch {
+            repository.preferencesStore.resetToDefaults()
+            showMessage("All settings reset to defaults")
+        }
+    }
+
+    fun resetAllSitePermissions() {
+        viewModelScope.launch(Dispatchers.IO) {
+            repository.clearAllSitePermissions()
+            showMessage("Cleared all per-site permission overrides")
+        }
+    }
+
+    fun clearCacheOnly() {
+        sessionManager.clearAllBrowserCacheAndCookies(clearCookies = false)
+        showMessage("Web cache cleared")
     }
 
     fun setBottomSheet(sheet: ActiveBottomSheet) {
@@ -2003,8 +2141,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         if (prefs.clearHistoryOnExit) {
             viewModelScope.launch(Dispatchers.IO) { repository.clearAllHistory() }
         }
-        if (prefs.clearCacheOnExit) {
-            sessionManager.clearAllBrowserCacheAndCookies(clearCookies = false)
+        if (prefs.clearCacheOnExit || prefs.clearCookiesOnExit) {
+            sessionManager.clearAllBrowserCacheAndCookies(clearCookies = prefs.clearCookiesOnExit)
         }
     }
 
@@ -2208,7 +2346,24 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         contentDisposition: String?,
         mimeType: String?
     ) {
-        val isIncognito = _uiState.value.activeTab?.isIncognito == true
+        val state = _uiState.value
+        val isIncognito = state.activeTab?.isIncognito == true
+        if (state.preferences.askBeforeDownloading) {
+            val guessed = android.webkit.URLUtil.guessFileName(url, contentDisposition, mimeType)
+            _uiState.update {
+                it.copy(
+                    pendingDownloadConfirmation = PendingDownloadConfirmation(
+                        url = url,
+                        suggestedFileName = guessed,
+                        userAgent = userAgent,
+                        contentDisposition = contentDisposition,
+                        mimeType = mimeType,
+                        isIncognito = isIncognito
+                    )
+                )
+            }
+            return
+        }
         downloadEngine.startDownload(
             url = url,
             userAgent = userAgent,
@@ -2219,6 +2374,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 val isApk = isApkDownload(fileName, mimeType.orEmpty())
                 analyticsTracker.recordDownloadStarted(fileName, mimeType.orEmpty(), isApk)
                 showMessage("Downloading $fileName")
+            },
+            onPausedForWifi = { fileName ->
+                showMessage("Paused $fileName — waiting for Wi-Fi")
             }
         )
     }

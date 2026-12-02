@@ -2,10 +2,13 @@ package com.example.engine
 
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Environment
 import android.webkit.CookieManager
 import android.webkit.URLUtil
 import androidx.core.content.FileProvider
+import com.example.data.BrowserPreferencesState
 import com.example.data.DownloadDao
 import com.example.data.DownloadEntity
 import com.example.data.DownloadStatus
@@ -14,6 +17,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -24,6 +28,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
@@ -31,9 +36,18 @@ data class ActiveDownloadTelemetry(
     val speedBytesPerSec: Long = 0L
 )
 
+private data class QueuedTransfer(
+    val id: Long,
+    val url: String,
+    val localPath: String,
+    val userAgent: String?,
+    val isIncognito: Boolean
+)
+
 /**
  * Robust, zero-permission OkHttp streaming download engine with true HTTP Range
- * Pause / Resume / Cancel / Retry support and live byte-level progress & speed telemetry.
+ * Pause / Resume / Cancel / Retry support, configurable max concurrent queue,
+ * Wi-Fi-only guard, auto-retry on transient errors, and live byte-level speed telemetry.
  */
 class SwiftDownloadEngine(
     private val context: Context,
@@ -43,6 +57,11 @@ class SwiftDownloadEngine(
     private val activeJobs = ConcurrentHashMap<Long, Job>()
     private val pausedByUser = ConcurrentHashMap.newKeySet<Long>()
     private val cancelledByUser = ConcurrentHashMap.newKeySet<Long>()
+    private val pendingQueue = ArrayDeque<QueuedTransfer>()
+    private val queueLock = Any()
+
+    @Volatile
+    private var currentPrefs: BrowserPreferencesState = BrowserPreferencesState()
 
     private val _liveSpeedById = MutableStateFlow<Map<Long, Long>>(emptyMap())
     val liveSpeedById: StateFlow<Map<Long, Long>> = _liveSpeedById.asStateFlow()
@@ -54,6 +73,19 @@ class SwiftDownloadEngine(
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
+    }
+
+    fun updatePreferences(prefs: BrowserPreferencesState) {
+        currentPrefs = prefs
+        pumpQueue()
+    }
+
+    private fun isOnUnmeteredOrWifi(): Boolean {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return true
+        val network = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
     }
 
     private fun downloadsDir(): File {
@@ -94,7 +126,8 @@ class SwiftDownloadEngine(
         contentDisposition: String? = null,
         mimeType: String? = null,
         isIncognito: Boolean = false,
-        onStarted: ((String) -> Unit)? = null
+        onStarted: ((String) -> Unit)? = null,
+        onPausedForWifi: ((String) -> Unit)? = null
     ) {
         scope.launch {
             val cleanUrl = url.trim()
@@ -105,38 +138,95 @@ class SwiftDownloadEngine(
             }
             val guessedName = URLUtil.guessFileName(cleanUrl, contentDisposition, mimeType)
             val targetFile = runCatching { allocateUniqueFile(guessedName) }.getOrNull() ?: return@launch
+
+            val wifiBlocked = currentPrefs.downloadWifiOnly && !isOnUnmeteredOrWifi()
+            val initialStatus = if (wifiBlocked) DownloadStatus.PAUSED.name else DownloadStatus.QUEUED.name
+            val initialMessage = if (wifiBlocked) "Waiting for Wi-Fi" else ""
+
             val entity = DownloadEntity(
                 fileName = targetFile.name,
                 url = cleanUrl,
                 mimeType = mimeType?.takeIf { it.isNotBlank() } ?: "application/octet-stream",
-                status = DownloadStatus.DOWNLOADING.name,
+                status = initialStatus,
                 bytesDownloaded = 0L,
                 totalBytes = -1L,
                 localPath = targetFile.absolutePath,
+                errorMessage = initialMessage,
                 timestamp = System.currentTimeMillis()
             )
             val id = downloadDao.insert(entity)
+
+            if (wifiBlocked) {
+                onPausedForWifi?.invoke(targetFile.name)
+                return@launch
+            }
+
             onStarted?.invoke(targetFile.name)
-            launchTransfer(
-                id = id,
-                url = cleanUrl,
-                localPath = targetFile.absolutePath,
-                userAgent = userAgent,
-                isIncognito = isIncognito
+            enqueueTransfer(
+                QueuedTransfer(
+                    id = id,
+                    url = cleanUrl,
+                    localPath = targetFile.absolutePath,
+                    userAgent = userAgent,
+                    isIncognito = isIncognito
+                )
             )
         }
     }
 
+    private fun enqueueTransfer(transfer: QueuedTransfer) {
+        val startImmediately = synchronized(queueLock) {
+            pendingQueue.removeAll { it.id == transfer.id }
+            val limit = currentPrefs.maxConcurrentDownloads.coerceIn(1, 5)
+            if (activeJobs.size < limit) {
+                true
+            } else {
+                pendingQueue.addLast(transfer)
+                false
+            }
+        }
+        if (startImmediately) {
+            launchTransfer(transfer)
+        } else {
+            scope.launch {
+                downloadDao.updateStatus(transfer.id, DownloadStatus.QUEUED.name, "Queued")
+            }
+        }
+    }
+
+    private fun pumpQueue() {
+        val toLaunch = mutableListOf<QueuedTransfer>()
+        synchronized(queueLock) {
+            val limit = currentPrefs.maxConcurrentDownloads.coerceIn(1, 5)
+            while (activeJobs.size + toLaunch.size < limit && pendingQueue.isNotEmpty()) {
+                toLaunch.add(pendingQueue.removeFirst())
+            }
+        }
+        toLaunch.forEach { launchTransfer(it) }
+    }
+
     fun pauseDownload(id: Long) {
         pausedByUser.add(id)
+        synchronized(queueLock) { pendingQueue.removeAll { it.id == id } }
         activeJobs.remove(id)?.cancel()
         clearSpeed(id)
         scope.launch {
             val current = downloadDao.getById(id) ?: return@launch
-            if (current.downloadStatus == DownloadStatus.DOWNLOADING) {
+            if (current.downloadStatus == DownloadStatus.DOWNLOADING || current.downloadStatus == DownloadStatus.QUEUED) {
                 downloadDao.updateStatus(id, DownloadStatus.PAUSED.name)
             }
         }
+        pumpQueue()
+    }
+
+    fun pauseAllDownloads() {
+        val activeIds = activeJobs.keys.toList()
+        val queuedIds = synchronized(queueLock) {
+            val ids = pendingQueue.map { it.id }
+            pendingQueue.clear()
+            ids
+        }
+        (activeIds + queuedIds).distinct().forEach { pauseDownload(it) }
     }
 
     fun resumeDownload(id: Long) {
@@ -145,19 +235,35 @@ class SwiftDownloadEngine(
         scope.launch {
             val current = downloadDao.getById(id) ?: return@launch
             if (current.downloadStatus == DownloadStatus.COMPLETED) return@launch
-            downloadDao.updateStatus(id, DownloadStatus.DOWNLOADING.name, "")
-            launchTransfer(
-                id = current.id,
-                url = current.url,
-                localPath = current.localPath,
-                userAgent = null
+            if (currentPrefs.downloadWifiOnly && !isOnUnmeteredOrWifi()) {
+                downloadDao.updateStatus(id, DownloadStatus.PAUSED.name, "Waiting for Wi-Fi")
+                return@launch
+            }
+            downloadDao.updateStatus(id, DownloadStatus.QUEUED.name, "")
+            enqueueTransfer(
+                QueuedTransfer(
+                    id = current.id,
+                    url = current.url,
+                    localPath = current.localPath,
+                    userAgent = null,
+                    isIncognito = false
+                )
             )
+        }
+    }
+
+    fun resumeAllDownloads() {
+        scope.launch {
+            val all = downloadDao.getAllOnce()
+            all.filter { it.downloadStatus == DownloadStatus.PAUSED || it.downloadStatus == DownloadStatus.FAILED }
+                .forEach { resumeDownload(it.id) }
         }
     }
 
     fun cancelDownload(id: Long) {
         cancelledByUser.add(id)
         pausedByUser.remove(id)
+        synchronized(queueLock) { pendingQueue.removeAll { it.id == id } }
         activeJobs.remove(id)?.cancel()
         clearSpeed(id)
         scope.launch {
@@ -171,49 +277,75 @@ class SwiftDownloadEngine(
                 errorMessage = "Cancelled"
             )
         }
+        pumpQueue()
     }
 
-    fun deleteDownload(id: Long) {
+    fun deleteDownload(id: Long, deleteLocalFile: Boolean = true) {
         cancelledByUser.add(id)
+        synchronized(queueLock) { pendingQueue.removeAll { it.id == id } }
         activeJobs.remove(id)?.cancel()
         clearSpeed(id)
         scope.launch {
             val current = downloadDao.getById(id)
-            if (current != null && current.localPath.isNotBlank()) {
+            if (deleteLocalFile && current != null && current.localPath.isNotBlank()) {
                 runCatching { File(current.localPath).delete() }
             }
             downloadDao.deleteById(id)
+        }
+        pumpQueue()
+    }
+
+    fun clearCompletedDownloads() {
+        scope.launch {
+            downloadDao.deleteByStatuses(listOf(DownloadStatus.COMPLETED.name))
+        }
+    }
+
+    fun clearFailedDownloads() {
+        scope.launch {
+            downloadDao.deleteByStatuses(
+                listOf(DownloadStatus.FAILED.name, DownloadStatus.CANCELLED.name)
+            )
         }
     }
 
     fun clearFinishedDownloads() {
         scope.launch {
-            downloadDao.clearAll()
+            downloadDao.deleteByStatuses(
+                listOf(
+                    DownloadStatus.COMPLETED.name,
+                    DownloadStatus.FAILED.name,
+                    DownloadStatus.CANCELLED.name
+                )
+            )
         }
     }
 
-    private fun launchTransfer(
-        id: Long,
-        url: String,
-        localPath: String,
-        userAgent: String?,
-        isIncognito: Boolean = false
-    ) {
+    private fun launchTransfer(transfer: QueuedTransfer, attempt: Int = 0) {
+        val id = transfer.id
         activeJobs[id]?.cancel()
         val job = scope.launch {
-            val file = File(localPath)
+            val file = File(transfer.localPath)
             val existingBytes = if (file.exists()) file.length() else 0L
 
             try {
-                // Never leak normal-session cookies into downloads triggered from Incognito tabs
-                val cookies = if (isIncognito) {
+                downloadDao.updateStatus(id, DownloadStatus.DOWNLOADING.name, "")
+                val cookies = if (transfer.isIncognito) {
                     null
                 } else {
-                    runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull()
+                    runCatching { CookieManager.getInstance().getCookie(transfer.url) }.getOrNull()
                 }
+                val resolvedUa = transfer.userAgent
+                    ?: WebViewSessionManager.resolveUserAgent(isDesktopMode = currentPrefs.defaultDesktopMode)
                 val reqBuilder = Request.Builder()
-                    .url(url)
-                    .header("User-Agent", userAgent ?: WebViewSessionManager.MOBILE_USER_AGENT)
+                    .url(transfer.url)
+                    .header("User-Agent", resolvedUa)
+                if (currentPrefs.sendDoNotTrack) {
+                    reqBuilder.header("DNT", "1")
+                }
+                if (currentPrefs.sendGlobalPrivacyControl) {
+                    reqBuilder.header("Sec-GPC", "1")
+                }
                 if (!cookies.isNullOrBlank()) {
                     reqBuilder.header("Cookie", cookies)
                 }
@@ -309,15 +441,31 @@ class SwiftDownloadEngine(
                     status = nextStatus
                 )
                 clearSpeed(id)
+            } catch (ioe: IOException) {
+                if (currentPrefs.autoRetryDownloads && attempt < 1 && id !in pausedByUser && id !in cancelledByUser) {
+                    clearSpeed(id)
+                    downloadDao.updateStatus(id, DownloadStatus.QUEUED.name, "Retrying...")
+                    delay(1500L)
+                    activeJobs.remove(id)
+                    launchTransfer(transfer, attempt = attempt + 1)
+                    return@launch
+                }
+                downloadDao.updateStatus(
+                    id = id,
+                    status = DownloadStatus.FAILED.name,
+                    errorMessage = ioe.localizedMessage?.take(120) ?: "Network error"
+                )
+                clearSpeed(id)
             } catch (e: Exception) {
                 downloadDao.updateStatus(
                     id = id,
                     status = DownloadStatus.FAILED.name,
-                    errorMessage = e.localizedMessage?.take(120) ?: "Network error"
+                    errorMessage = e.localizedMessage?.take(120) ?: "Download error"
                 )
                 clearSpeed(id)
             } finally {
                 activeJobs.remove(id)
+                pumpQueue()
             }
         }
         activeJobs[id] = job

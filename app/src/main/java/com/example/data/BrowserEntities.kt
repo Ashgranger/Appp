@@ -26,6 +26,7 @@ data class HistoryEntity(
 )
 
 enum class DownloadStatus {
+    QUEUED,
     DOWNLOADING,
     PAUSED,
     COMPLETED,

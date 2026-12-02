@@ -28,21 +28,24 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.TrendingUp
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -83,6 +86,7 @@ import com.example.ui.components.NewsCategoryStrip
 import com.example.ui.components.NewsErrorCard
 import com.example.ui.components.NewsLoadingPlaceholder
 import com.example.ui.components.NewsSectionHeader
+import com.example.localization.LocalAppStrings
 import com.example.ui.theme.MonoCodeStyle
 import com.example.ui.theme.ShieldEmerald
 import com.example.viewmodel.MostVisitedSite
@@ -111,6 +115,10 @@ fun StartPageView(
     onDeleteSpeedDial: (Long) -> Unit,
     onSelectNewsCategory: (NewsCategory) -> Unit,
     onRefreshNews: () -> Unit,
+    isDefaultBrowser: Boolean,
+    onRequestSetDefaultBrowser: () -> Unit,
+    onDismissDefaultBrowserPrompt: () -> Unit,
+    onOpenCustomization: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
     var showAddDialog by remember { mutableStateOf(false) }
@@ -118,6 +126,7 @@ fun StartPageView(
     var selectedMostVisited by remember { mutableStateOf<MostVisitedSite?>(null) }
     var selectedArticleForMenu by remember { mutableStateOf<NewsArticle?>(null) }
     var showBurnConfirm by remember { mutableStateOf(false) }
+    val strings = LocalAppStrings.current
 
     val clipboard = LocalClipboardManager.current
     val clipboardUrl = remember {
@@ -183,14 +192,14 @@ fun StartPageView(
                         ) {
                             ModePillItem(
                                 icon = Icons.Rounded.Explore,
-                                label = "Browse",
+                                label = strings.browseMode,
                                 selected = !isIncognito,
                                 onClick = { if (isIncognito) onSwitchMode(false) },
                                 tag = "start_mode_standard"
                             )
                             ModePillItem(
                                 icon = Icons.Rounded.VisibilityOff,
-                                label = "Private",
+                                label = strings.privateMode,
                                 selected = isIncognito,
                                 onClick = { if (!isIncognito) onSwitchMode(true) },
                                 tag = "start_mode_incognito"
@@ -223,6 +232,26 @@ fun StartPageView(
                         }
 
                         Surface(
+                            onClick = onOpenCustomization,
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .size(40.dp)
+                                .testTag("start_customize_button")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Palette,
+                                    contentDescription = "Customize browser",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                        }
+
+                        Surface(
                             onClick = onOpenSettings,
                             shape = CircleShape,
                             color = MaterialTheme.colorScheme.surface,
@@ -234,7 +263,7 @@ fun StartPageView(
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Tune,
+                                    imageVector = Icons.Rounded.Settings,
                                     contentDescription = "Browser settings",
                                     tint = MaterialTheme.colorScheme.onSurface,
                                     modifier = Modifier.size(19.dp)
@@ -290,7 +319,7 @@ fun StartPageView(
                             )
                         }
                         Text(
-                            text = "Search or enter website",
+                            text = strings.searchOrEnterWebsite,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -338,7 +367,7 @@ fun StartPageView(
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Open Copied Link",
+                                    text = strings.openCopiedLink,
                                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                     color = MaterialTheme.colorScheme.primary
                                 )
@@ -356,6 +385,92 @@ fun StartPageView(
             }
 
             if (!isIncognito) {
+                // Clean, dismissible "Set Fevro as Default Browser" card
+                if (!isDefaultBrowser && !preferences.defaultBrowserPromptDismissed) {
+                    item(key = "default_browser_prompt_card") {
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(
+                                1.dp,
+                                Brush.linearGradient(
+                                    colors = listOf(
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.42f),
+                                        ShieldEmerald.copy(alpha = 0.36f)
+                                    )
+                                )
+                            ),
+                            tonalElevation = 2.dp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("start_default_browser_card")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 12.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Image(
+                                    painter = painterResource(id = R.drawable.fevro_browser_icon),
+                                    contentDescription = "Fevro Browser",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(RoundedCornerShape(11.dp))
+                                )
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = strings.setDefaultBrowserTitle,
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = strings.setDefaultBrowserSubtitle,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Button(
+                                    onClick = onRequestSetDefaultBrowser,
+                                    shape = RoundedCornerShape(50),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("start_set_default_browser_button")
+                                ) {
+                                    Text(
+                                        text = strings.setButton,
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = onDismissDefaultBrowserPrompt,
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .size(34.dp)
+                                        .testTag("start_dismiss_default_browser_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "Dismiss default browser prompt",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // 3. Most Visited Sites Grid (collapses completely when empty)
                 if (preferences.startPageShowMostVisited && mostVisitedSites.isNotEmpty()) {
                     item(key = "most_visited_header") {
@@ -390,7 +505,7 @@ fun StartPageView(
                                     )
                                 }
                                 Text(
-                                    text = "Most Visited",
+                                    text = strings.mostVisited,
                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                     color = MaterialTheme.colorScheme.onBackground
                                 )
@@ -411,11 +526,11 @@ fun StartPageView(
                                     onClick = onRestoreDismissedMostVisited,
                                     modifier = Modifier.testTag("restore_most_visited_button")
                                 ) {
-                                    Text("Restore Hidden")
+                                    Text(strings.restoreHidden)
                                 }
                             } else {
                                 Text(
-                                    text = "Hold to pin",
+                                    text = strings.holdToPin,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -486,7 +601,7 @@ fun StartPageView(
                                 )
                             }
                             Text(
-                                text = "Pinned Favorites",
+                                text = strings.pinnedFavorites,
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                 color = MaterialTheme.colorScheme.onBackground
                             )
@@ -524,7 +639,7 @@ fun StartPageView(
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Text(
-                                    text = "Add Pin",
+                                    text = strings.addPin,
                                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                     color = MaterialTheme.colorScheme.onPrimaryContainer
                                 )
@@ -566,12 +681,12 @@ fun StartPageView(
                                     )
                                 }
                                 Text(
-                                    text = "No Pinned Favorites Yet",
+                                    text = strings.noPinnedFavoritesYet,
                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
-                                    text = "Pin your go-to websites here for instant one-tap launch.",
+                                    text = strings.pinFirstFavoriteHint,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     textAlign = TextAlign.Center
@@ -582,7 +697,7 @@ fun StartPageView(
                                 ) {
                                     Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text("Pin First Favorite")
+                                    Text(strings.pinFirstFavorite)
                                 }
                             }
                         }
@@ -721,7 +836,7 @@ fun StartPageView(
                                         modifier = Modifier.size(22.dp)
                                     )
                                     Text(
-                                        text = "Private Browsing Mode",
+                                        text = strings.privateBrowsingMode,
                                         style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
@@ -771,9 +886,9 @@ fun StartPageView(
                     modifier = Modifier.size(32.dp)
                 )
             },
-            title = { Text("Burn Tabs & Data?") },
+            title = { Text(strings.burnDialogTitle) },
             text = {
-                Text("Closes all open tabs and permanently wipes browsing history, cookies, and web cache.")
+                Text(strings.burnDialogMessage)
             },
             confirmButton = {
                 Button(
@@ -784,11 +899,11 @@ fun StartPageView(
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                     modifier = Modifier.testTag("confirm_burn_button")
                 ) {
-                    Text("Burn Now")
+                    Text(strings.burnNow)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showBurnConfirm = false }) { Text("Cancel") }
+                TextButton(onClick = { showBurnConfirm = false }) { Text(strings.cancel) }
             }
         )
     }

@@ -155,6 +155,17 @@ class AppAnalyticsTracker(context: Context) {
     }
 
     @Synchronized
+    fun recordScreenView(screenName: String) {
+        val cleanName = screenName.take(40)
+        if (cleanName.isBlank()) return
+        val params = Bundle().apply {
+            putString(FirebaseAnalytics.Param.SCREEN_NAME, cleanName)
+            putString(FirebaseAnalytics.Param.SCREEN_CLASS, "MainActivity")
+        }
+        logFirebaseEvent(FirebaseAnalytics.Event.SCREEN_VIEW, params)
+    }
+
+    @Synchronized
     fun recordAdsBlocked(increment: Long) {
         if (increment <= 0L) return
         pendingBlockedMilestoneCount += increment

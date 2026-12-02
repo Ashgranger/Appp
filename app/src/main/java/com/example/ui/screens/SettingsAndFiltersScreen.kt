@@ -1,10 +1,7 @@
 package com.example.ui.screens
 
-import android.os.Build
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,20 +17,28 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Feedback
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -51,6 +56,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -72,11 +78,10 @@ import com.example.data.FilterRuleEntity
 import com.example.data.FilterSubscriptionEntity
 import com.example.data.FilterUpdateCadence
 import com.example.data.ImageLoadingPolicy
-import com.example.data.OmniboxPosition
 import com.example.data.ShieldAllowlistEntity
-import com.example.data.TabLayoutMode
-import com.example.data.ThemeMode
-import com.example.ui.theme.AccentPreset
+import com.example.data.WebCacheMode
+import com.example.localization.AppLanguage
+import com.example.localization.LocalAppStrings
 import com.example.ui.theme.MonoCodeStyle
 import com.example.ui.theme.ShieldEmerald
 import com.example.viewmodel.SearchEngine
@@ -95,10 +100,12 @@ fun SettingsAndFiltersScreen(
     userCustomRules: List<FilterRuleEntity>,
     allowlistedHosts: List<ShieldAllowlistEntity>,
     isUpdatingFilters: Boolean,
-    activeRuleCount: Int,
-    savedPasswordCount: Int,
+    isDefaultBrowser: Boolean,
+    diagnostics: EngineDiagnosticsInfo,
     onSectionChange: (SettingsSection) -> Unit,
     onUpdatePreferences: ((BrowserPreferencesState) -> BrowserPreferencesState) -> Unit,
+    onSelectAppLanguage: (AppLanguage) -> Unit,
+    onRequestSetDefaultBrowser: () -> Unit,
     onSelectSearchEngine: (String) -> Unit,
     onAddCustomSearchEngine: (name: String, templateUrl: String) -> Unit,
     onDeleteCustomSearchEngine: (String) -> Unit,
@@ -109,16 +116,27 @@ fun SettingsAndFiltersScreen(
     onAddCustomBlockedDomain: (String) -> Unit,
     onRemoveCustomBlockedDomain: (String) -> Unit,
     onRemoveAllowlistedHost: (String) -> Unit,
-    onRestoreDismissedMostVisited: () -> Unit,
+    onOpenCustomization: () -> Unit,
+    onOpenDownloads: () -> Unit,
     onOpenPasswordVault: () -> Unit,
     onOpenFeedback: () -> Unit,
+    onClearCacheOnly: () -> Unit,
     onClearAllBrowsingData: () -> Unit,
+    onResetAllSitePermissions: () -> Unit,
+    onResetAllSettings: () -> Unit,
     onClose: () -> Unit
 ) {
+    val strings = LocalAppStrings.current
+    val selectedLanguage = remember(preferences.appLanguageTag) {
+        AppLanguage.fromTag(preferences.appLanguageTag)
+    }
+    var showLanguageDialog by remember { mutableStateOf(false) }
     var showAddEngineDialog by remember { mutableStateOf(false) }
     var showAddFilterSubDialog by remember { mutableStateOf(false) }
     var showAddBlockRuleDialog by remember { mutableStateOf(false) }
-    var homepageDraft by remember(preferences.customHomepageUrl) { mutableStateOf(preferences.customHomepageUrl) }
+    var showClearAllDataConfirm by remember { mutableStateOf(false) }
+    var showResetSitePermsConfirm by remember { mutableStateOf(false) }
+    var showResetAllSettingsConfirm by remember { mutableStateOf(false) }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -138,7 +156,12 @@ fun SettingsAndFiltersScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        IconButton(onClick = onClose, modifier = Modifier.testTag("settings_close_button")) {
+                        IconButton(
+                            onClick = onClose,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("settings_close_button")
+                        ) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Close settings")
                         }
                         Image(
@@ -149,15 +172,29 @@ fun SettingsAndFiltersScreen(
                                 .size(30.dp)
                                 .clip(RoundedCornerShape(9.dp))
                         )
-                        Column {
-                            Text("Fevro Browser", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Customization & Settings",
+                                text = strings.settings,
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                            )
+                            Text(
+                                text = strings.settingsSubtitle,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
+                        IconButton(
+                            onClick = onOpenCustomization,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("settings_jump_customization")
+                        ) {
+                            Icon(Icons.Filled.Palette, contentDescription = strings.customization)
+                        }
                     }
+
                     ScrollableTabRow(
                         selectedTabIndex = section.ordinal,
                         edgePadding = 12.dp
@@ -166,7 +203,7 @@ fun SettingsAndFiltersScreen(
                             Tab(
                                 selected = section == sec,
                                 onClick = { onSectionChange(sec) },
-                                text = { Text(sec.label) },
+                                text = { Text(strings.settingsTabLabel(sec)) },
                                 modifier = Modifier.testTag("settings_tab_${sec.name.lowercase()}")
                             )
                         }
@@ -175,518 +212,481 @@ fun SettingsAndFiltersScreen(
             }
         }
     ) { innerPadding ->
-        LazyColumn(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
                 .navigationBarsPadding(),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            contentAlignment = Alignment.TopCenter
         ) {
-            when (section) {
-                SettingsSection.APPEARANCE -> {
-                    item { SectionTitle("Theme Mode") }
-                    item {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            ThemeMode.entries.forEach { mode ->
-                                FilterChip(
-                                    selected = preferences.themeMode == mode,
-                                    onClick = { onUpdatePreferences { it.copy(themeMode = mode) } },
-                                    label = { Text(mode.label, style = MaterialTheme.typography.labelSmall) },
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                        }
-                    }
-
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 760.dp),
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                when (section) {
+                    SettingsSection.GENERAL -> {
+                        // App Language Picker Card
+                        item { SettingsSectionTitle(strings.appLanguageTitle) }
                         item {
-                            SettingSwitchRow(
-                                title = "Material You Dynamic Color",
-                                subtitle = "Adapt browser chrome to your Android wallpaper",
-                                checked = preferences.useDynamicColor,
-                                onCheckedChange = { v -> onUpdatePreferences { it.copy(useDynamicColor = v) } }
-                            )
-                        }
-                    }
-
-                    item { SectionTitle("Accent Palette") }
-                    item {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            AccentPreset.entries.forEach { preset ->
-                                val selected = preferences.accentPreset == preset && !preferences.useDynamicColor
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier
-                                        .size(44.dp)
-                                        .clip(CircleShape)
-                                        .background(preset.lightPrimary)
-                                        .then(
-                                            if (selected) Modifier.border(3.dp, MaterialTheme.colorScheme.onBackground, CircleShape)
-                                            else Modifier
-                                        )
-                                        .clickable {
-                                            onUpdatePreferences { it.copy(accentPreset = preset, useDynamicColor = false) }
-                                        }
-                                        .testTag("accent_${preset.name.lowercase()}")
-                                ) {
-                                    if (selected) {
-                                        Icon(Icons.Filled.Check, contentDescription = preset.displayName, tint = MaterialTheme.colorScheme.onPrimary)
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    item { SectionTitle("Start Page & Speed Dial") }
-                    item {
-                        SettingSwitchRow(
-                            title = "Show Most Visited Sites",
-                            subtitle = "Display your top visited sites above Pinned Favorites",
-                            checked = preferences.startPageShowMostVisited,
-                            onCheckedChange = { v -> onUpdatePreferences { it.copy(startPageShowMostVisited = v) } },
-                            tag = "setting_show_most_visited"
-                        )
-                    }
-                    item {
-                        SettingSwitchRow(
-                            title = "Show Start Page News",
-                            subtitle = "Display live curated news headlines below Pinned Favorites",
-                            checked = preferences.startPageShowNews,
-                            onCheckedChange = { v -> onUpdatePreferences { it.copy(startPageShowNews = v) } },
-                            tag = "setting_show_start_news"
-                        )
-                    }
-                    if (preferences.dismissedMostVisitedHosts.isNotEmpty()) {
-                        item {
-                            OutlinedButton(
-                                onClick = onRestoreDismissedMostVisited,
+                            Surface(
+                                onClick = { showLanguageDialog = true },
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .testTag("settings_restore_most_visited")
+                                    .testTag("settings_language_card")
                             ) {
-                                Text("Restore ${preferences.dismissedMostVisitedHosts.size} Dismissed Most Visited Site(s)")
-                            }
-                        }
-                    }
-                    item {
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("Speed Dial Columns: ${preferences.speedDialColumns}", style = MaterialTheme.typography.titleSmall)
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    listOf(3, 4, 5).forEach { cols ->
-                                        FilterChip(
-                                            selected = preferences.speedDialColumns == cols,
-                                            onClick = { onUpdatePreferences { it.copy(speedDialColumns = cols) } },
-                                            label = { Text("$cols Columns") }
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    item {
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("Custom Homepage URL (Optional)", style = MaterialTheme.typography.titleSmall)
                                 Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    OutlinedTextField(
-                                        value = homepageDraft,
-                                        onValueChange = { homepageDraft = it },
-                                        placeholder = { Text("Leave blank for Speed Dial") },
-                                        singleLine = true,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Button(onClick = { onUpdatePreferences { it.copy(customHomepageUrl = homepageDraft.trim()) } }) {
-                                        Text("Save")
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    item {
-                        OutlinedButton(
-                            onClick = onOpenFeedback,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("settings_feedback_button")
-                        ) {
-                            Icon(Icons.Filled.Feedback, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("Send Quick Feedback")
-                        }
-                    }
-                }
-
-                SettingsSection.LAYOUT -> {
-                    item { SectionTitle("Address Bar Position") }
-                    item {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OmniboxPosition.entries.forEach { pos ->
-                                SelectableOptionCard(
-                                    title = pos.label,
-                                    subtitle = if (pos == OmniboxPosition.BOTTOM) "Thumb-friendly bottom reach toolbar" else "Traditional top-anchored omnibox layout",
-                                    selected = preferences.omniboxPosition == pos,
-                                    onClick = { onUpdatePreferences { it.copy(omniboxPosition = pos) } },
-                                    tag = "omnibox_pos_${pos.name.lowercase()}"
-                                )
-                            }
-                        }
-                    }
-
-                    item { SectionTitle("Toolbar Behavior") }
-                    item {
-                        SettingSwitchRow(
-                            title = "Auto-Hide Toolbar on Scroll",
-                            subtitle = "Maximize reading viewport when scrolling down pages",
-                            checked = preferences.autoHideToolbarOnScroll,
-                            onCheckedChange = { v -> onUpdatePreferences { it.copy(autoHideToolbarOnScroll = v) } }
-                        )
-                    }
-
-                    item { SectionTitle("Default Tab Switcher View") }
-                    item {
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                            TabLayoutMode.entries.forEach { mode ->
-                                FilterChip(
-                                    selected = preferences.tabLayoutMode == mode,
-                                    onClick = { onUpdatePreferences { it.copy(tabLayoutMode = mode) } },
-                                    label = { Text(mode.label) },
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                        }
-                    }
-                }
-
-                SettingsSection.SPEED -> {
-                    item { SectionTitle("Rendering Engine Optimization") }
-                    item {
-                        SettingSwitchRow(
-                            title = "Turbo Speed Mode",
-                            subtitle = "Strips heavy ad iframes, prioritizes core scripts, and tunes Chromium cache",
-                            checked = preferences.turboModeEnabled,
-                            onCheckedChange = { v -> onUpdatePreferences { it.copy(turboModeEnabled = v) } },
-                            tag = "setting_turbo_mode"
-                        )
-                    }
-                    item {
-                        SettingSwitchRow(
-                            title = "CSS & Layout Acceleration",
-                            subtitle = "Injects content-visibility: auto hints to speed up long-page painting",
-                            checked = preferences.cssPerfOptimizationEnabled,
-                            onCheckedChange = { v -> onUpdatePreferences { it.copy(cssPerfOptimizationEnabled = v) } }
-                        )
-                    }
-
-                    item { SectionTitle("Image Loading Policy") }
-                    item {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            ImageLoadingPolicy.entries.forEach { policy ->
-                                SelectableOptionCard(
-                                    title = policy.label,
-                                    subtitle = policy.subtitle,
-                                    selected = preferences.imageLoadingPolicy == policy,
-                                    onClick = { onUpdatePreferences { it.copy(imageLoadingPolicy = policy) } }
-                                )
-                            }
-                        }
-                    }
-
-                    item { SectionTitle("JavaScript, Zoom & Display") }
-                    item {
-                        SettingSwitchRow(
-                            title = "Enable JavaScript",
-                            subtitle = "Disable for extreme speed and strict static reading",
-                            checked = preferences.javaScriptEnabled,
-                            onCheckedChange = { v -> onUpdatePreferences { it.copy(javaScriptEnabled = v) } }
-                        )
-                    }
-                    item {
-                        SettingSwitchRow(
-                            title = "Force Dark Web Pages",
-                            subtitle = "Apply smart dark rendering on bright websites at night",
-                            checked = preferences.forceDarkWebPages,
-                            onCheckedChange = { v -> onUpdatePreferences { it.copy(forceDarkWebPages = v) } }
-                        )
-                    }
-                    item {
-                        SettingSwitchRow(
-                            title = "Request Desktop Sites by Default",
-                            subtitle = "Open new tabs with full desktop viewport and User-Agent",
-                            checked = preferences.defaultDesktopMode,
-                            onCheckedChange = { v -> onUpdatePreferences { it.copy(defaultDesktopMode = v) } }
-                        )
-                    }
-                    item {
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text("Default Page Text Zoom", style = MaterialTheme.typography.titleSmall)
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Text("${preferences.defaultTextZoomPercent}%", style = MonoCodeStyle)
-                                        TextButton(
-                                            onClick = { onUpdatePreferences { it.copy(defaultTextZoomPercent = 100) } },
-                                            enabled = preferences.defaultTextZoomPercent != 100,
-                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                            modifier = Modifier.testTag("settings_zoom_reset_button")
-                                        ) {
-                                            Text("Reset", style = MaterialTheme.typography.labelMedium)
-                                        }
-                                    }
-                                }
-                                Slider(
-                                    value = preferences.defaultTextZoomPercent.toFloat(),
-                                    onValueChange = { v ->
-                                        onUpdatePreferences { it.copy(defaultTextZoomPercent = (v / 5f).roundToInt() * 5) }
-                                    },
-                                    valueRange = 50f..200f,
-                                    colors = SliderDefaults.colors(
-                                        thumbColor = MaterialTheme.colorScheme.primary,
-                                        activeTrackColor = MaterialTheme.colorScheme.primary,
-                                        inactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant,
-                                        activeTickColor = Color.Transparent,
-                                        inactiveTickColor = Color.Transparent
-                                    ),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .testTag("settings_zoom_slider")
-                                )
-                            }
-                        }
-                    }
-                }
-
-                SettingsSection.SHIELD -> {
-                    item { SectionTitle("SwiftShield Ad & Tracker Blocker") }
-                    item {
-                        SettingSwitchRow(
-                            title = "Enable SwiftShield Globally",
-                            subtitle = "$activeRuleCount active host blocking rules in memory",
-                            checked = preferences.shieldEnabledGlobally,
-                            onCheckedChange = { v -> onUpdatePreferences { it.copy(shieldEnabledGlobally = v) } },
-                            tag = "setting_shield_global"
-                        )
-                    }
-                    item {
-                        SettingSwitchRow(
-                            title = "Cosmetic Ad Hiding & Slot Collapse",
-                            subtitle = "Hide leftover ad containers, sponsored cards, and collapse empty gaps dynamically",
-                            checked = preferences.cosmeticBlockingEnabled,
-                            onCheckedChange = { v -> onUpdatePreferences { it.copy(cosmeticBlockingEnabled = v) } },
-                            tag = "setting_cosmetic_blocking"
-                        )
-                    }
-                    item {
-                        SettingSwitchRow(
-                            title = "Strip URL Tracking Parameters",
-                            subtitle = "Automatically clean utm_*, fbclid, gclid, and referral tags from links",
-                            checked = preferences.stripTrackingParamsEnabled,
-                            onCheckedChange = { v -> onUpdatePreferences { it.copy(stripTrackingParamsEnabled = v) } },
-                            tag = "setting_strip_tracking_params"
-                        )
-                    }
-                    item {
-                        SettingSwitchRow(
-                            title = "Block Popups & Ad Redirects",
-                            subtitle = "Stop background popunder windows and malicious click-hijack redirects",
-                            checked = preferences.blockPopupsAndRedirects,
-                            onCheckedChange = { v -> onUpdatePreferences { it.copy(blockPopupsAndRedirects = v) } },
-                            tag = "setting_block_popups"
-                        )
-                    }
-                    item {
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("Blocking Categories", style = MaterialTheme.typography.titleSmall)
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        .padding(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
-                                    FilterChip(
-                                        selected = preferences.blockAds,
-                                        onClick = { onUpdatePreferences { it.copy(blockAds = !it.blockAds) } },
-                                        label = { Text("Ads") }
+                                    Icon(
+                                        imageVector = Icons.Filled.Language,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary
                                     )
-                                    FilterChip(
-                                        selected = preferences.blockTrackers,
-                                        onClick = { onUpdatePreferences { it.copy(blockTrackers = !it.blockTrackers) } },
-                                        label = { Text("Trackers") }
-                                    )
-                                    FilterChip(
-                                        selected = preferences.blockSocial,
-                                        onClick = { onUpdatePreferences { it.copy(blockSocial = !it.blockSocial) } },
-                                        label = { Text("Social") }
-                                    )
-                                    FilterChip(
-                                        selected = preferences.blockAnnoyances,
-                                        onClick = { onUpdatePreferences { it.copy(blockAnnoyances = !it.blockAnnoyances) } },
-                                        label = { Text("Banners") }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = if (selectedLanguage == AppLanguage.SYSTEM) {
+                                                strings.systemDefaultLabel
+                                            } else {
+                                                selectedLanguage.nativeName
+                                            },
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                                        )
+                                        Text(
+                                            text = strings.appLanguageSubtitle,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = MaterialTheme.colorScheme.primaryContainer
+                                    ) {
+                                        Text(
+                                            text = if (selectedLanguage == AppLanguage.SYSTEM) {
+                                                "AUTO"
+                                            } else {
+                                                selectedLanguage.tag.uppercase()
+                                            },
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = Icons.Filled.ChevronRight,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                             }
                         }
-                    }
 
-                    // Auto-Updating Filter Subscriptions
-                    item {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            SectionTitle("Filter List Subscriptions")
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                OutlinedButton(
-                                    onClick = { showAddFilterSubDialog = true },
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        // Default Browser Setting Card
+                        item { SettingsSectionTitle(strings.defaultBrowserSection) }
+                        item {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = if (isDefaultBrowser) {
+                                    ShieldEmerald.copy(alpha = 0.10f)
+                                } else {
+                                    MaterialTheme.colorScheme.surface
+                                },
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isDefaultBrowser) {
+                                        ShieldEmerald.copy(alpha = 0.45f)
+                                    } else {
+                                        MaterialTheme.colorScheme.outlineVariant
+                                    }
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("settings_default_browser_card")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isDefaultBrowser) Icons.Filled.Check else Icons.Filled.Public,
+                                        contentDescription = null,
+                                        tint = if (isDefaultBrowser) ShieldEmerald else MaterialTheme.colorScheme.primary
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = if (isDefaultBrowser) {
+                                                strings.isDefaultBrowserTitle
+                                            } else {
+                                                strings.setDefaultBrowserTitle
+                                            },
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                                        )
+                                        Text(
+                                            text = if (isDefaultBrowser) {
+                                                strings.isDefaultBrowserSubtitle
+                                            } else {
+                                                strings.setDefaultBrowserSubtitle
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    if (isDefaultBrowser) {
+                                        OutlinedButton(
+                                            onClick = onRequestSetDefaultBrowser,
+                                            modifier = Modifier.testTag("settings_change_default_browser_button")
+                                        ) {
+                                            Text(strings.manage)
+                                        }
+                                    } else {
+                                        Button(
+                                            onClick = onRequestSetDefaultBrowser,
+                                            modifier = Modifier.testTag("settings_set_default_browser_button")
+                                        ) {
+                                            Text(strings.setDefaultAction)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Search Engines
+                        item {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                SettingsSectionTitle(strings.searchEngineSection)
+                                TextButton(
+                                    onClick = { showAddEngineDialog = true },
+                                    modifier = Modifier.testTag("add_custom_search_engine_button")
                                 ) {
                                     Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Add URL", style = MaterialTheme.typography.labelMedium)
-                                }
-                                Button(
-                                    onClick = onUpdateFilterListsNow,
-                                    enabled = !isUpdatingFilters,
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                                    modifier = Modifier.testTag("update_filters_now_button")
-                                ) {
-                                    if (isUpdatingFilters) {
-                                        CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
-                                    } else {
-                                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    }
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Update Now", style = MaterialTheme.typography.labelMedium)
+                                    Text(strings.addCustom)
                                 }
                             }
                         }
-                    }
-
-                    item {
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            val dateFmt = remember { SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()) }
-                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                filterSubscriptions.forEachIndexed { idx, sub ->
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(sub.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                            Text(
-                                                text = "${sub.ruleCount} rules • Updated ${if (sub.lastUpdatedAt > 0) dateFmt.format(Date(sub.lastUpdatedAt)) else "Pending"}",
-                                                style = MonoCodeStyle,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                        if (!sub.isBuiltIn) {
-                                            IconButton(onClick = { onDeleteCustomFilterSubscription(sub.id) }) {
-                                                Icon(Icons.Filled.Delete, contentDescription = "Delete custom filter list")
+                        item {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(8.dp)) {
+                                    searchEngines.forEach { engine ->
+                                        val isSelected = preferences.defaultSearchEngineId == engine.id
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .clickable { onSelectSearchEngine(engine.id) }
+                                                .padding(horizontal = 10.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    engine.name,
+                                                    style = MaterialTheme.typography.titleSmall.copy(
+                                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                                    ),
+                                                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                                )
+                                                Text(
+                                                    engine.searchUrlTemplate,
+                                                    style = MonoCodeStyle,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            if (isSelected) {
+                                                Icon(Icons.Filled.Check, contentDescription = "Selected", tint = ShieldEmerald)
+                                            }
+                                            if (engine.isCustom) {
+                                                IconButton(onClick = { onDeleteCustomSearchEngine(engine.id) }) {
+                                                    Icon(Icons.Filled.Delete, contentDescription = "Delete custom search engine")
+                                                }
                                             }
                                         }
-                                        Switch(
-                                            checked = sub.isEnabled,
-                                            onCheckedChange = { onToggleFilterSubscription(sub.id, it) }
-                                        )
-                                    }
-                                    if (idx < filterSubscriptions.lastIndex) {
-                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                                     }
                                 }
                             }
                         }
-                    }
+                        item {
+                            SettingSwitchRow(
+                                title = strings.liveSearchSuggestions,
+                                subtitle = "Real-time autocomplete from your selected search engine (paused in Incognito)",
+                                checked = preferences.searchSuggestionsEnabled,
+                                onCheckedChange = { v -> onUpdatePreferences { it.copy(searchSuggestionsEnabled = v) } },
+                                tag = "setting_live_search_suggestions"
+                            )
+                        }
 
-                    item {
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("Automatic List Update Cadence", style = MaterialTheme.typography.titleSmall)
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    FilterUpdateCadence.entries.forEach { cadence ->
-                                        FilterChip(
-                                            selected = preferences.filterUpdateCadence == cadence,
-                                            onClick = { onUpdatePreferences { it.copy(filterUpdateCadence = cadence) } },
-                                            label = { Text(cadence.label) }
-                                        )
-                                    }
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
+                        // Browsing Defaults
+                        item { SettingsSectionTitle(strings.browsingDefaultsSection) }
+                        item {
+                            SettingSwitchRow(
+                                title = strings.requestDesktopByDefault,
+                                subtitle = "Open new tabs with full desktop viewport and User-Agent",
+                                checked = preferences.defaultDesktopMode,
+                                onCheckedChange = { v -> onUpdatePreferences { it.copy(defaultDesktopMode = v) } },
+                                tag = "setting_default_desktop"
+                            )
+                        }
+                        item {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Text("Auto-update on Wi-Fi only", style = MaterialTheme.typography.bodyMedium)
-                                    Switch(
-                                        checked = preferences.filterUpdateWifiOnly,
-                                        onCheckedChange = { v -> onUpdatePreferences { it.copy(filterUpdateWifiOnly = v) } }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(strings.defaultPageTextZoom, style = MaterialTheme.typography.titleSmall)
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Text("${preferences.defaultTextZoomPercent}%", style = MonoCodeStyle)
+                                            TextButton(
+                                                onClick = { onUpdatePreferences { it.copy(defaultTextZoomPercent = 100) } },
+                                                enabled = preferences.defaultTextZoomPercent != 100,
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                                modifier = Modifier.testTag("settings_zoom_reset_button")
+                                            ) {
+                                                Text(strings.reset, style = MaterialTheme.typography.labelMedium)
+                                            }
+                                        }
+                                    }
+                                    Slider(
+                                        value = preferences.defaultTextZoomPercent.toFloat(),
+                                        onValueChange = { v ->
+                                            onUpdatePreferences { it.copy(defaultTextZoomPercent = (v / 5f).roundToInt() * 5) }
+                                        },
+                                        valueRange = 50f..200f,
+                                        colors = SliderDefaults.colors(
+                                            thumbColor = MaterialTheme.colorScheme.primary,
+                                            activeTrackColor = MaterialTheme.colorScheme.primary,
+                                            inactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant,
+                                            activeTickColor = Color.Transparent,
+                                            inactiveTickColor = Color.Transparent
+                                        ),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("settings_zoom_slider")
                                     )
                                 }
                             }
                         }
-                    }
 
-                    // Custom User Rules & Site Allowlist
-                    item {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            SectionTitle("Custom Block Rules (${userCustomRules.size})")
-                            TextButton(onClick = { showAddBlockRuleDialog = true }) {
-                                Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Text("Add Domain")
+                        // Local Encrypted Password Manager
+                        item { SettingsSectionTitle("Local Encrypted Password Manager") }
+                        item {
+                            SettingSwitchRow(
+                                title = "Enable Password Manager & Auto-Fill",
+                                subtitle = "Encrypted locally with AES-256-GCM (never leaves device)",
+                                checked = preferences.passwordManagerEnabled,
+                                onCheckedChange = { v -> onUpdatePreferences { it.copy(passwordManagerEnabled = v) } },
+                                tag = "setting_password_manager_enabled"
+                            )
+                        }
+                        item {
+                            SettingSwitchRow(
+                                title = "Offer to Save Passwords",
+                                subtitle = "Prompt to save login credentials when signing into HTTPS sites",
+                                checked = preferences.autoPromptSavePasswords,
+                                onCheckedChange = { v -> onUpdatePreferences { it.copy(autoPromptSavePasswords = v) } },
+                                tag = "setting_auto_prompt_passwords"
+                            )
+                        }
+                        item {
+                            Button(
+                                onClick = onOpenPasswordVault,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("settings_open_password_vault")
+                            ) {
+                                Icon(Icons.Filled.Key, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Open Password Vault (${diagnostics.savedPasswordsCount} saved)")
+                            }
+                        }
+
+                        // Cross-link to Customization + Feedback
+                        item {
+                            Surface(
+                                onClick = onOpenCustomization,
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("settings_open_customization_card")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Icon(Icons.Filled.Palette, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Themes, Start Page & Layout?", style = MaterialTheme.typography.titleSmall)
+                                        Text(
+                                            "Open Customization for Accent Colors, Omnibox Position & Reader Style",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        item {
+                            OutlinedButton(
+                                onClick = onOpenFeedback,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("settings_feedback_button")
+                            ) {
+                                Icon(Icons.Filled.Feedback, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Send Quick Feedback")
                             }
                         }
                     }
-                    if (userCustomRules.isNotEmpty()) {
+
+                    SettingsSection.ENGINE -> {
+                        item { SettingsSectionTitle("Rendering Engine Optimization") }
+                        item {
+                            SettingSwitchRow(
+                                title = "Turbo Speed Mode",
+                                subtitle = "Strips heavy ad iframes, prioritizes core scripts, and optimizes page loading",
+                                checked = preferences.turboModeEnabled,
+                                onCheckedChange = { v -> onUpdatePreferences { it.copy(turboModeEnabled = v) } },
+                                tag = "setting_turbo_mode"
+                            )
+                        }
+                        item {
+                            SettingSwitchRow(
+                                title = "CSS & Layout Acceleration",
+                                subtitle = "Injects content-visibility: auto hints to accelerate long-page painting",
+                                checked = preferences.cssPerfOptimizationEnabled,
+                                onCheckedChange = { v -> onUpdatePreferences { it.copy(cssPerfOptimizationEnabled = v) } },
+                                tag = "setting_css_perf"
+                            )
+                        }
+                        item {
+                            SettingSwitchRow(
+                                title = "Block Automatic Media Playback",
+                                subtitle = "Require tap gesture before videos or audio can start playing",
+                                checked = preferences.requireUserGestureForMedia,
+                                onCheckedChange = { v -> onUpdatePreferences { it.copy(requireUserGestureForMedia = v) } },
+                                tag = "setting_block_autoplay"
+                            )
+                        }
+
+                        item { SettingsSectionTitle("Image Loading Policy") }
+                        item {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                ImageLoadingPolicy.entries.forEach { policy ->
+                                    SelectableOptionCard(
+                                        title = policy.label,
+                                        subtitle = policy.subtitle,
+                                        selected = preferences.imageLoadingPolicy == policy,
+                                        onClick = { onUpdatePreferences { it.copy(imageLoadingPolicy = policy) } },
+                                        tag = "setting_img_${policy.name.lowercase()}"
+                                    )
+                                }
+                            }
+                        }
+
+                        item { SettingsSectionTitle("HTTP & WebView Cache Policy") }
+                        item {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                WebCacheMode.entries.forEach { mode ->
+                                    SelectableOptionCard(
+                                        title = mode.label,
+                                        subtitle = mode.subtitle,
+                                        selected = preferences.webCacheMode == mode,
+                                        onClick = { onUpdatePreferences { it.copy(webCacheMode = mode) } },
+                                        tag = "setting_cache_${mode.name.lowercase()}"
+                                    )
+                                }
+                            }
+                        }
+                        item {
+                            OutlinedButton(
+                                onClick = onClearCacheOnly,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("settings_clear_cache_only")
+                            ) {
+                                Icon(Icons.Filled.DeleteSweep, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Clear Web Cache Only (Keep Logins)")
+                            }
+                        }
+                    }
+
+                    SettingsSection.SHIELD -> {
+                        item { SettingsSectionTitle("SwiftShield Ad & Tracker Blocker") }
+                        item {
+                            SettingSwitchRow(
+                                title = "Enable SwiftShield Globally",
+                                subtitle = "${diagnostics.activeFilterRules} active host blocking rules in memory",
+                                checked = preferences.shieldEnabledGlobally,
+                                onCheckedChange = { v -> onUpdatePreferences { it.copy(shieldEnabledGlobally = v) } },
+                                tag = "setting_shield_global"
+                            )
+                        }
+                        item {
+                            SettingSwitchRow(
+                                title = "Cosmetic Ad Hiding & Slot Collapse",
+                                subtitle = "Hide leftover ad containers, sponsored cards, and collapse empty gaps",
+                                checked = preferences.cosmeticBlockingEnabled,
+                                onCheckedChange = { v -> onUpdatePreferences { it.copy(cosmeticBlockingEnabled = v) } },
+                                tag = "setting_cosmetic_blocking"
+                            )
+                        }
+                        item {
+                            SettingSwitchRow(
+                                title = "Strip URL Tracking Parameters",
+                                subtitle = "Clean utm_*, fbclid, gclid, and referral tags from navigated links",
+                                checked = preferences.stripTrackingParamsEnabled,
+                                onCheckedChange = { v -> onUpdatePreferences { it.copy(stripTrackingParamsEnabled = v) } },
+                                tag = "setting_strip_tracking_params"
+                            )
+                        }
+                        item {
+                            SettingSwitchRow(
+                                title = "Block Popups & Ad Redirects",
+                                subtitle = "Stop background popunder windows and click-hijack redirects",
+                                checked = preferences.blockPopupsAndRedirects,
+                                onCheckedChange = { v -> onUpdatePreferences { it.copy(blockPopupsAndRedirects = v) } },
+                                tag = "setting_block_popups"
+                            )
+                        }
                         item {
                             Surface(
                                 shape = RoundedCornerShape(16.dp),
@@ -694,206 +694,404 @@ fun SettingsAndFiltersScreen(
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Column(modifier = Modifier.padding(10.dp)) {
-                                    userCustomRules.forEach { rule ->
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text(rule.domain, style = MonoCodeStyle, modifier = Modifier.weight(1f))
-                                            IconButton(onClick = { onRemoveCustomBlockedDomain(rule.domain) }) {
-                                                Icon(Icons.Filled.Delete, contentDescription = "Remove rule")
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    if (allowlistedHosts.isNotEmpty()) {
-                        item { SectionTitle("Paused Sites (Allowlist)") }
-                        item {
-                            Surface(
-                                shape = RoundedCornerShape(16.dp),
-                                color = MaterialTheme.colorScheme.surface,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(modifier = Modifier.padding(10.dp)) {
-                                    allowlistedHosts.forEach { entry ->
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text(entry.host, style = MonoCodeStyle, modifier = Modifier.weight(1f))
-                                            IconButton(onClick = { onRemoveAllowlistedHost(entry.host) }) {
-                                                Icon(Icons.Filled.Delete, contentDescription = "Re-enable shield for site")
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // Search Engines
-                    item {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            SectionTitle("Search Engine")
-                            TextButton(
-                                onClick = { showAddEngineDialog = true },
-                                modifier = Modifier.testTag("add_custom_search_engine_button")
-                            ) {
-                                Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Text("Add Custom")
-                            }
-                        }
-                    }
-                    item {
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.padding(8.dp)) {
-                                searchEngines.forEach { engine ->
-                                    val isSelected = preferences.defaultSearchEngineId == engine.id
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text("Blocking Categories", style = MaterialTheme.typography.titleSmall)
                                     Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .clickable { onSelectSearchEngine(engine.id) }
-                                            .padding(horizontal = 10.dp, vertical = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                engine.name,
-                                                style = MaterialTheme.typography.titleSmall.copy(
-                                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
-                                                ),
-                                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                        FilterChip(
+                                            selected = preferences.blockAds,
+                                            onClick = { onUpdatePreferences { it.copy(blockAds = !it.blockAds) } },
+                                            label = { Text("Ads") }
+                                        )
+                                        FilterChip(
+                                            selected = preferences.blockTrackers,
+                                            onClick = { onUpdatePreferences { it.copy(blockTrackers = !it.blockTrackers) } },
+                                            label = { Text("Trackers") }
+                                        )
+                                        FilterChip(
+                                            selected = preferences.blockSocial,
+                                            onClick = { onUpdatePreferences { it.copy(blockSocial = !it.blockSocial) } },
+                                            label = { Text("Social") }
+                                        )
+                                        FilterChip(
+                                            selected = preferences.blockAnnoyances,
+                                            onClick = { onUpdatePreferences { it.copy(blockAnnoyances = !it.blockAnnoyances) } },
+                                            label = { Text("Banners") }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Filter List Subscriptions
+                        item {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                SettingsSectionTitle("Filter Subscriptions")
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    OutlinedButton(
+                                        onClick = { showAddFilterSubDialog = true },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                    ) {
+                                        Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Add URL", style = MaterialTheme.typography.labelMedium)
+                                    }
+                                    Button(
+                                        onClick = onUpdateFilterListsNow,
+                                        enabled = !isUpdatingFilters,
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                        modifier = Modifier.testTag("update_filters_now_button")
+                                    ) {
+                                        if (isUpdatingFilters) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(15.dp),
+                                                strokeWidth = 2.dp,
+                                                color = MaterialTheme.colorScheme.onPrimary
                                             )
-                                            Text(engine.searchUrlTemplate, style = MonoCodeStyle, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        } else {
+                                            Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                                         }
-                                        if (isSelected) {
-                                            Icon(Icons.Filled.Check, contentDescription = "Selected", tint = ShieldEmerald)
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Update", style = MaterialTheme.typography.labelMedium)
+                                    }
+                                }
+                            }
+                        }
+                        item {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                val dateFmt = remember { SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()) }
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    filterSubscriptions.forEachIndexed { idx, sub ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    sub.name,
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = "${sub.ruleCount} rules • Updated ${if (sub.lastUpdatedAt > 0) dateFmt.format(Date(sub.lastUpdatedAt)) else "Pending"}",
+                                                    style = MonoCodeStyle,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            if (!sub.isBuiltIn) {
+                                                IconButton(onClick = { onDeleteCustomFilterSubscription(sub.id) }) {
+                                                    Icon(Icons.Filled.Delete, contentDescription = "Delete custom filter list")
+                                                }
+                                            }
+                                            Switch(
+                                                checked = sub.isEnabled,
+                                                onCheckedChange = { onToggleFilterSubscription(sub.id, it) }
+                                            )
                                         }
-                                        if (engine.isCustom) {
-                                            IconButton(onClick = { onDeleteCustomSearchEngine(engine.id) }) {
-                                                Icon(Icons.Filled.Delete, contentDescription = "Delete custom search engine")
+                                        if (idx < filterSubscriptions.lastIndex) {
+                                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        item {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text("Automatic List Update Cadence", style = MaterialTheme.typography.titleSmall)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        FilterUpdateCadence.entries.forEach { cadence ->
+                                            FilterChip(
+                                                selected = preferences.filterUpdateCadence == cadence,
+                                                onClick = { onUpdatePreferences { it.copy(filterUpdateCadence = cadence) } },
+                                                label = { Text(cadence.label) }
+                                            )
+                                        }
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text("Auto-update on Wi-Fi only", style = MaterialTheme.typography.bodyMedium)
+                                        Switch(
+                                            checked = preferences.filterUpdateWifiOnly,
+                                            onCheckedChange = { v -> onUpdatePreferences { it.copy(filterUpdateWifiOnly = v) } }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Custom User Block Rules & Allowlist
+                        item {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                SettingsSectionTitle("Custom Block Rules (${userCustomRules.size})")
+                                TextButton(onClick = { showAddBlockRuleDialog = true }) {
+                                    Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Text("Add Domain")
+                                }
+                            }
+                        }
+                        if (userCustomRules.isNotEmpty()) {
+                            item {
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = MaterialTheme.colorScheme.surface,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(10.dp)) {
+                                        userCustomRules.forEach { rule ->
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(rule.domain, style = MonoCodeStyle, modifier = Modifier.weight(1f))
+                                                IconButton(onClick = { onRemoveCustomBlockedDomain(rule.domain) }) {
+                                                    Icon(Icons.Filled.Delete, contentDescription = "Remove rule")
+                                                }
                                             }
                                         }
                                     }
                                 }
                             }
                         }
-                    }
-                    item {
-                        SettingSwitchRow(
-                            title = "Live Search Suggestions",
-                            subtitle = "Show real-time autocomplete from your selected search engine (paused in Incognito)",
-                            checked = preferences.searchSuggestionsEnabled,
-                            onCheckedChange = { v -> onUpdatePreferences { it.copy(searchSuggestionsEnabled = v) } },
-                            tag = "setting_live_search_suggestions"
-                        )
-                    }
+                        if (allowlistedHosts.isNotEmpty()) {
+                            item { SettingsSectionTitle("Paused Sites (Allowlist)") }
+                            item {
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = MaterialTheme.colorScheme.surface,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(10.dp)) {
+                                        allowlistedHosts.forEach { entry ->
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(entry.host, style = MonoCodeStyle, modifier = Modifier.weight(1f))
+                                                IconButton(onClick = { onRemoveAllowlistedHost(entry.host) }) {
+                                                    Icon(Icons.Filled.Delete, contentDescription = "Re-enable shield for site")
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
 
-                    // Local Encrypted Password Manager
-                    item { SectionTitle("Local Encrypted Password Manager") }
-                    item {
-                        SettingSwitchRow(
-                            title = "Enable Password Manager & Auto-Fill",
-                            subtitle = "Encrypted on this device with AES-256-GCM (never leaves device)",
-                            checked = preferences.passwordManagerEnabled,
-                            onCheckedChange = { v -> onUpdatePreferences { it.copy(passwordManagerEnabled = v) } },
-                            tag = "setting_password_manager_enabled"
-                        )
-                    }
-                    item {
-                        SettingSwitchRow(
-                            title = "Offer to Save Passwords",
-                            subtitle = "Prompt to save login credentials when signing into sites",
-                            checked = preferences.autoPromptSavePasswords,
-                            onCheckedChange = { v -> onUpdatePreferences { it.copy(autoPromptSavePasswords = v) } },
-                            tag = "setting_auto_prompt_passwords"
-                        )
-                    }
-                    item {
-                        Button(
-                            onClick = onOpenPasswordVault,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("settings_open_password_vault")
-                        ) {
-                            Icon(Icons.Filled.Key, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("Open Password Vault ($savedPasswordCount saved)")
+                        // Privacy & Network Hardening
+                        item { SettingsSectionTitle("Privacy & Network Headers") }
+                        item {
+                            SettingSwitchRow(
+                                title = "Safe Browsing Warnings",
+                                subtitle = "Warn before visiting dangerous, phishing, or deceptive websites",
+                                checked = preferences.safeBrowsingWarningsEnabled,
+                                onCheckedChange = { v -> onUpdatePreferences { it.copy(safeBrowsingWarningsEnabled = v) } },
+                                tag = "setting_safe_browsing_warnings"
+                            )
+                        }
+                        item {
+                            SettingSwitchRow(
+                                title = "HTTPS-Only Mode",
+                                subtitle = "Automatically upgrade insecure HTTP links to encrypted HTTPS",
+                                checked = preferences.httpsOnlyMode,
+                                onCheckedChange = { v -> onUpdatePreferences { it.copy(httpsOnlyMode = v) } },
+                                tag = "setting_https_only"
+                            )
+                        }
+                        item {
+                            SettingSwitchRow(
+                                title = "Block Third-Party Cookies",
+                                subtitle = "Prevent cross-site tracking cookies across domains",
+                                checked = preferences.blockThirdPartyCookies,
+                                onCheckedChange = { v -> onUpdatePreferences { it.copy(blockThirdPartyCookies = v) } },
+                                tag = "setting_block_3p_cookies"
+                            )
+                        }
+                        item {
+                            SettingSwitchRow(
+                                title = "Send Do Not Track (DNT: 1)",
+                                subtitle = "Include DNT request header and navigator.doNotTrack signal",
+                                checked = preferences.sendDoNotTrack,
+                                onCheckedChange = { v -> onUpdatePreferences { it.copy(sendDoNotTrack = v) } },
+                                tag = "setting_send_dnt"
+                            )
+                        }
+                        item {
+                            SettingSwitchRow(
+                                title = "Send Global Privacy Control (Sec-GPC: 1)",
+                                subtitle = "Opt out of personal data sale/sharing via Sec-GPC header and DOM signal",
+                                checked = preferences.sendGlobalPrivacyControl,
+                                onCheckedChange = { v -> onUpdatePreferences { it.copy(sendGlobalPrivacyControl = v) } },
+                                tag = "setting_send_gpc"
+                            )
+                        }
+                        item { SettingsSectionTitle("Automatic Cleanup on Exit") }
+                        item {
+                            SettingSwitchRow(
+                                title = "Clear History on Exit",
+                                subtitle = "Automatically wipe local browsing history when leaving Fevro",
+                                checked = preferences.clearHistoryOnExit,
+                                onCheckedChange = { v -> onUpdatePreferences { it.copy(clearHistoryOnExit = v) } }
+                            )
+                        }
+                        item {
+                            SettingSwitchRow(
+                                title = "Clear Cache on Exit",
+                                subtitle = "Automatically purge cached web files when closing the app",
+                                checked = preferences.clearCacheOnExit,
+                                onCheckedChange = { v -> onUpdatePreferences { it.copy(clearCacheOnExit = v) } }
+                            )
+                        }
+                        item {
+                            SettingSwitchRow(
+                                title = "Clear Cookies & Site Storage on Exit",
+                                subtitle = "Sign out of websites and clear cookies whenever you close Fevro",
+                                checked = preferences.clearCookiesOnExit,
+                                onCheckedChange = { v -> onUpdatePreferences { it.copy(clearCookiesOnExit = v) } },
+                                tag = "setting_clear_cookies_exit"
+                            )
+                        }
+                        item {
+                            OutlinedButton(
+                                onClick = { showClearAllDataConfirm = true },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("settings_clear_all_data")
+                            ) {
+                                Icon(Icons.Filled.DeleteSweep, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                                Spacer(Modifier.width(8.dp))
+                                Text("Clear All History, Cache & Cookies", color = MaterialTheme.colorScheme.error)
+                            }
                         }
                     }
 
-                    // Privacy Hardening
-                    item { SectionTitle("Privacy & Security") }
-                    item {
-                        SettingSwitchRow(
-                            title = "Safe Browsing Warnings",
-                            subtitle = "Warn before visiting dangerous, phishing, or deceptive websites",
-                            checked = preferences.safeBrowsingWarningsEnabled,
-                            onCheckedChange = { v -> onUpdatePreferences { it.copy(safeBrowsingWarningsEnabled = v) } },
-                            tag = "setting_safe_browsing_warnings"
-                        )
-                    }
-                    item {
-                        SettingSwitchRow(
-                            title = "HTTPS-Only Mode",
-                            subtitle = "Automatically upgrade insecure HTTP links to encrypted HTTPS",
-                            checked = preferences.httpsOnlyMode,
-                            onCheckedChange = { v -> onUpdatePreferences { it.copy(httpsOnlyMode = v) } }
-                        )
-                    }
-                    item {
-                        SettingSwitchRow(
-                            title = "Block Third-Party Cookies",
-                            subtitle = "Prevent cross-site tracking cookies across domains",
-                            checked = preferences.blockThirdPartyCookies,
-                            onCheckedChange = { v -> onUpdatePreferences { it.copy(blockThirdPartyCookies = v) } }
-                        )
-                    }
-                    item {
-                        SettingSwitchRow(
-                            title = "Clear History on Exit",
-                            subtitle = "Automatically wipe local browsing history when leaving the browser",
-                            checked = preferences.clearHistoryOnExit,
-                            onCheckedChange = { v -> onUpdatePreferences { it.copy(clearHistoryOnExit = v) } }
-                        )
-                    }
-                    item {
-                        SettingSwitchRow(
-                            title = "Clear Cache on Exit",
-                            subtitle = "Automatically purge web cache files when closing the app",
-                            checked = preferences.clearCacheOnExit,
-                            onCheckedChange = { v -> onUpdatePreferences { it.copy(clearCacheOnExit = v) } }
-                        )
-                    }
-                    item {
-                        OutlinedButton(
-                            onClick = onClearAllBrowsingData,
-                            modifier = Modifier.fillMaxWidth().testTag("settings_clear_all_data")
-                        ) {
-                            Icon(Icons.Filled.DeleteSweep, contentDescription = null, tint = MaterialTheme.colorScheme.error)
-                            Spacer(Modifier.width(8.dp))
-                            Text("Clear All History, Cache & Cookies", color = MaterialTheme.colorScheme.error)
+                    SettingsSection.DOWNLOADS -> {
+                        item { SettingsSectionTitle("Download Manager") }
+                        item {
+                            Button(
+                                onClick = onOpenDownloads,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("settings_open_downloads_manager")
+                            ) {
+                                Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Open Downloads Manager (${diagnostics.downloadsCount} files)")
+                            }
                         }
+
+                        item { SettingsSectionTitle("Transfer Rules & Queueing") }
+                        item {
+                            SettingSwitchRow(
+                                title = "Download on Wi-Fi Only",
+                                subtitle = "Pause new downloads automatically when connected on cellular data",
+                                checked = preferences.downloadWifiOnly,
+                                onCheckedChange = { v -> onUpdatePreferences { it.copy(downloadWifiOnly = v) } },
+                                tag = "setting_download_wifi_only"
+                            )
+                        }
+                        item {
+                            SettingSwitchRow(
+                                title = "Ask Before Downloading",
+                                subtitle = "Show file name, host, and type confirmation before starting webpage downloads",
+                                checked = preferences.askBeforeDownloading,
+                                onCheckedChange = { v -> onUpdatePreferences { it.copy(askBeforeDownloading = v) } },
+                                tag = "setting_ask_before_downloading"
+                            )
+                        }
+                        item {
+                            SettingSwitchRow(
+                                title = "Auto-Retry Failed Transfers",
+                                subtitle = "Automatically retry interrupted network downloads before marking failed",
+                                checked = preferences.autoRetryDownloads,
+                                onCheckedChange = { v -> onUpdatePreferences { it.copy(autoRetryDownloads = v) } },
+                                tag = "setting_auto_retry_downloads"
+                            )
+                        }
+                        item {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = "Max Concurrent Downloads: ${preferences.maxConcurrentDownloads}",
+                                        style = MaterialTheme.typography.titleSmall
+                                    )
+                                    Text(
+                                        text = "Additional files queue automatically and start as active slots complete.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        (1..5).forEach { count ->
+                                            FilterChip(
+                                                selected = preferences.maxConcurrentDownloads == count,
+                                                onClick = { onUpdatePreferences { it.copy(maxConcurrentDownloads = count) } },
+                                                label = { Text("$count") },
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .testTag("setting_max_concurrent_$count")
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    SettingsSection.ADVANCED -> {
+                        advancedSettingsSection(
+                            preferences = preferences,
+                            diagnostics = diagnostics,
+                            onUpdatePreferences = onUpdatePreferences,
+                            onRequestResetSitePermissions = { showResetSitePermsConfirm = true },
+                            onRequestResetAllSettings = { showResetAllSettingsConfirm = true }
+                        )
                     }
                 }
+                item { Spacer(Modifier.height(24.dp)) }
             }
-            item { Spacer(Modifier.height(24.dp)) }
         }
     }
 
@@ -982,87 +1180,156 @@ fun SettingsAndFiltersScreen(
             dismissButton = { TextButton(onClick = { showAddBlockRuleDialog = false }) { Text("Cancel") } }
         )
     }
-}
 
-@Composable
-private fun SectionTitle(title: String) {
-    Text(
-        text = title,
-        style = MaterialTheme.typography.titleMedium,
-        color = MaterialTheme.colorScheme.primary
-    )
-}
+    if (showClearAllDataConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearAllDataConfirm = false },
+            title = { Text("Clear All Browsing Data?") },
+            text = { Text("This permanently deletes local browsing history, web cache, and site cookies.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showClearAllDataConfirm = false
+                        onClearAllBrowsingData()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) { Text("Clear Now") }
+            },
+            dismissButton = { TextButton(onClick = { showClearAllDataConfirm = false }) { Text("Cancel") } }
+        )
+    }
 
-@Composable
-private fun SettingSwitchRow(
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-    tag: String? = null
-) {
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { onCheckedChange(!checked) }
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleSmall)
-                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    if (showResetSitePermsConfirm) {
+        AlertDialog(
+            onDismissRequest = { showResetSitePermsConfirm = false },
+            title = { Text("Reset All Site Permissions?") },
+            text = { Text("Clears all per-site Camera, Microphone, Location, JavaScript, Cookie, and Autoplay overrides.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showResetSitePermsConfirm = false
+                        onResetAllSitePermissions()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) { Text("Reset Permissions") }
+            },
+            dismissButton = { TextButton(onClick = { showResetSitePermsConfirm = false }) { Text("Cancel") } }
+        )
+    }
+
+    if (showResetAllSettingsConfirm) {
+        AlertDialog(
+            onDismissRequest = { showResetAllSettingsConfirm = false },
+            title = { Text("Reset All Settings?") },
+            text = { Text("Restores all browser settings and customization preferences to their defaults. Your bookmarks, passwords, reading list, and downloads are kept.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showResetAllSettingsConfirm = false
+                        onResetAllSettings()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) { Text("Reset Defaults") }
+            },
+            dismissButton = { TextButton(onClick = { showResetAllSettingsConfirm = false }) { Text(strings.cancel) } }
+        )
+    }
+
+    if (showLanguageDialog) {
+        AlertDialog(
+            onDismissRequest = { showLanguageDialog = false },
+            icon = {
+                Icon(
+                    imageVector = Icons.Filled.Language,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            },
+            title = { Text(strings.chooseLanguageTitle) },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    AppLanguage.entries.forEach { lang ->
+                        val isSelected = selectedLanguage == lang
+                        Surface(
+                            onClick = {
+                                onSelectAppLanguage(lang)
+                                showLanguageDialog = false
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (isSelected) {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+                            },
+                            border = if (isSelected) {
+                                BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary)
+                            } else {
+                                BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("language_option_${lang.tag}")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (lang == AppLanguage.SYSTEM) strings.systemDefaultLabel else lang.nativeName,
+                                        style = MaterialTheme.typography.titleSmall.copy(
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                        ),
+                                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = lang.englishName,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (lang.isRtl) {
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = MaterialTheme.colorScheme.secondaryContainer
+                                    ) {
+                                        Text(
+                                            text = "RTL",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                                if (isSelected) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Check,
+                                        contentDescription = "Selected",
+                                        tint = ShieldEmerald,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { showLanguageDialog = false },
+                    modifier = Modifier.testTag("language_dialog_close")
+                ) {
+                    Text(strings.close)
+                }
             }
-            Spacer(Modifier.width(10.dp))
-            Switch(
-                checked = checked,
-                onCheckedChange = onCheckedChange,
-                modifier = if (tag != null) Modifier.testTag(tag) else Modifier
-            )
-        }
+        )
     }
 }
-
-@Composable
-private fun SelectableOptionCard(
-    title: String,
-    subtitle: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-    tag: String? = null
-) {
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(16.dp),
-        color = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f) else MaterialTheme.colorScheme.surface,
-        border = BorderStroke(
-            width = if (selected) 1.5.dp else 1.dp,
-            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
-        ),
-        modifier = Modifier
-            .fillMaxWidth()
-            .then(if (tag != null) Modifier.testTag(tag) else Modifier)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleSmall)
-                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            if (selected) {
-                Icon(Icons.Filled.Check, contentDescription = "Selected", tint = MaterialTheme.colorScheme.primary)
-            }
-        }
-    }
-}
-
-

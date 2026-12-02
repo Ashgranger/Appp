@@ -60,6 +60,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.ReadingListEntity
+import com.example.localization.LocalAppStrings
 import com.example.ui.theme.ShieldEmerald
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -83,6 +84,7 @@ fun ReadingListScreen(
     onClearReadItems: () -> Unit,
     onClose: () -> Unit
 ) {
+    val strings = LocalAppStrings.current
     var filter by remember { mutableStateOf(ReadingListFilter.ALL) }
     var searchQuery by remember { mutableStateOf("") }
 
@@ -131,7 +133,7 @@ fun ReadingListScreen(
                         }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Reading List",
+                                text = strings.readingList,
                                 style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
                             )
                             Text(

@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.localization.AppLanguage
 import com.example.ui.theme.AccentPreset
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -64,8 +65,21 @@ enum class ReaderLineSpacing(val label: String, val multiplier: Float) {
     RELAXED("Relaxed", 1.92f)
 }
 
+enum class WebCacheMode(val label: String, val subtitle: String) {
+    DEFAULT("Balanced (Default)", "Follow site cache headers for best speed & freshness"),
+    PREFER_CACHE("Prefer Cached", "Reuse cached assets aggressively to save mobile data"),
+    NO_CACHE("Always Fresh (No Cache)", "Fetch directly from network on every load")
+}
+
+enum class MixedContentPolicy(val label: String, val subtitle: String) {
+    NEVER_ALLOW("Strict Block (Recommended)", "Block all insecure HTTP subresources on HTTPS pages"),
+    COMPATIBILITY("Compatibility Mode", "Allow passive HTTP images while blocking insecure scripts"),
+    ALWAYS_ALLOW("Allow Mixed Content", "Permissive mode for legacy intranet or older sites")
+}
+
 data class BrowserPreferencesState(
-    // Appearance
+    // Appearance & Customization
+    val appLanguageTag: String = AppLanguage.SYSTEM.tag,
     val themeMode: ThemeMode = ThemeMode.AMOLED,
     val useDynamicColor: Boolean = false,
     val accentPreset: AccentPreset = AccentPreset.COBALT,
@@ -73,19 +87,22 @@ data class BrowserPreferencesState(
     val startPageShowStats: Boolean = true,
     val startPageShowMostVisited: Boolean = true,
     val startPageShowNews: Boolean = true,
+    val defaultBrowserPromptDismissed: Boolean = false,
     val dismissedMostVisitedHosts: Set<String> = emptySet(),
     val speedDialColumns: Int = 4,
     val customHomepageUrl: String = "",
-    // Layout & Navigation
+    // Layout & Navigation Customization
     val omniboxPosition: OmniboxPosition = OmniboxPosition.BOTTOM,
     val autoHideToolbarOnScroll: Boolean = true,
     val swipeTabsEnabled: Boolean = true,
     val swipeNavigateEnabled: Boolean = true,
+    val pullToRefreshEnabled: Boolean = true,
     val tabLayoutMode: TabLayoutMode = TabLayoutMode.GRID,
     // Speed & Rendering Engine
     val turboModeEnabled: Boolean = true,
     val imageLoadingPolicy: ImageLoadingPolicy = ImageLoadingPolicy.LAZY_OPTIMIZED,
     val cssPerfOptimizationEnabled: Boolean = true,
+    val webCacheMode: WebCacheMode = WebCacheMode.DEFAULT,
     val javaScriptEnabled: Boolean = true,
     val defaultTextZoomPercent: Int = 100,
     val forceDarkWebPages: Boolean = false,
@@ -101,17 +118,34 @@ data class BrowserPreferencesState(
     val blockAnnoyances: Boolean = true,
     val filterUpdateCadence: FilterUpdateCadence = FilterUpdateCadence.DAILY,
     val filterUpdateWifiOnly: Boolean = false,
-    // Privacy & Search
+    // Privacy, Headers & Search
     val safeBrowsingWarningsEnabled: Boolean = true,
     val httpsOnlyMode: Boolean = false,
     val blockThirdPartyCookies: Boolean = true,
+    val sendDoNotTrack: Boolean = true,
+    val sendGlobalPrivacyControl: Boolean = true,
     val clearHistoryOnExit: Boolean = false,
     val clearCacheOnExit: Boolean = false,
+    val clearCookiesOnExit: Boolean = false,
     val defaultSearchEngineId: String = "google",
     val searchSuggestionsEnabled: Boolean = true,
     // Local Encrypted Password Manager
     val passwordManagerEnabled: Boolean = true,
     val autoPromptSavePasswords: Boolean = true,
+    // Downloads Preferences
+    val downloadWifiOnly: Boolean = false,
+    val maxConcurrentDownloads: Int = 3,
+    val autoRetryDownloads: Boolean = true,
+    val askBeforeDownloading: Boolean = false,
+    // Advanced WebView & Developer Controls
+    val domStorageEnabled: Boolean = true,
+    val allowGeolocationGlobally: Boolean = true,
+    val requireUserGestureForMedia: Boolean = false,
+    val mixedContentPolicy: MixedContentPolicy = MixedContentPolicy.NEVER_ALLOW,
+    val openLinksInExternalApps: Boolean = false,
+    val supportPinchZoom: Boolean = true,
+    val forceEnableZoom: Boolean = false,
+    val webViewDebuggingEnabled: Boolean = false,
     // Reader Defaults
     val readerFontSizeSp: Int = 18,
     val readerPaperTheme: ReaderPaperTheme = ReaderPaperTheme.LIGHT,
@@ -124,6 +158,7 @@ data class BrowserPreferencesState(
 class BrowserPreferencesStore(private val context: Context) {
 
     private object Keys {
+        val APP_LANGUAGE_TAG = stringPreferencesKey("app_language_tag")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val USE_DYNAMIC_COLOR = booleanPreferencesKey("use_dynamic_color")
         val ACCENT_PRESET = stringPreferencesKey("accent_preset")
@@ -131,6 +166,7 @@ class BrowserPreferencesStore(private val context: Context) {
         val START_SHOW_STATS = booleanPreferencesKey("start_show_stats")
         val START_SHOW_MOST_VISITED = booleanPreferencesKey("start_show_most_visited")
         val START_SHOW_NEWS = booleanPreferencesKey("start_show_news")
+        val DEFAULT_BROWSER_PROMPT_DISMISSED = booleanPreferencesKey("default_browser_prompt_dismissed")
         val DISMISSED_MOST_VISITED_HOSTS = stringSetPreferencesKey("dismissed_most_visited_hosts")
         val SPEED_DIAL_COLUMNS = intPreferencesKey("speed_dial_columns")
         val CUSTOM_HOMEPAGE = stringPreferencesKey("custom_homepage")
@@ -139,11 +175,13 @@ class BrowserPreferencesStore(private val context: Context) {
         val AUTO_HIDE_TOOLBAR = booleanPreferencesKey("auto_hide_toolbar")
         val SWIPE_TABS = booleanPreferencesKey("swipe_tabs")
         val SWIPE_NAVIGATE = booleanPreferencesKey("swipe_navigate")
+        val PULL_TO_REFRESH = booleanPreferencesKey("pull_to_refresh")
         val TAB_LAYOUT_MODE = stringPreferencesKey("tab_layout_mode")
 
         val TURBO_MODE = booleanPreferencesKey("turbo_mode")
         val IMAGE_POLICY = stringPreferencesKey("image_policy")
         val CSS_PERF_OPT = booleanPreferencesKey("css_perf_opt")
+        val WEB_CACHE_MODE = stringPreferencesKey("web_cache_mode")
         val JS_ENABLED = booleanPreferencesKey("js_enabled")
         val TEXT_ZOOM = intPreferencesKey("text_zoom")
         val FORCE_DARK = booleanPreferencesKey("force_dark")
@@ -163,12 +201,29 @@ class BrowserPreferencesStore(private val context: Context) {
         val SAFE_BROWSING_WARNINGS = booleanPreferencesKey("safe_browsing_warnings")
         val HTTPS_ONLY = booleanPreferencesKey("https_only")
         val BLOCK_3P_COOKIES = booleanPreferencesKey("block_3p_cookies")
+        val SEND_DNT = booleanPreferencesKey("send_dnt")
+        val SEND_GPC = booleanPreferencesKey("send_gpc")
         val CLEAR_HISTORY_EXIT = booleanPreferencesKey("clear_history_exit")
         val CLEAR_CACHE_EXIT = booleanPreferencesKey("clear_cache_exit")
+        val CLEAR_COOKIES_EXIT = booleanPreferencesKey("clear_cookies_exit")
         val DEFAULT_SEARCH_ENGINE = stringPreferencesKey("default_search_engine")
         val SEARCH_SUGGESTIONS_ENABLED = booleanPreferencesKey("search_suggestions_enabled")
         val PASSWORD_MANAGER_ENABLED = booleanPreferencesKey("password_manager_enabled")
         val AUTO_PROMPT_SAVE_PASSWORDS = booleanPreferencesKey("auto_prompt_save_passwords")
+
+        val DOWNLOAD_WIFI_ONLY = booleanPreferencesKey("download_wifi_only")
+        val MAX_CONCURRENT_DOWNLOADS = intPreferencesKey("max_concurrent_downloads")
+        val AUTO_RETRY_DOWNLOADS = booleanPreferencesKey("auto_retry_downloads")
+        val ASK_BEFORE_DOWNLOADING = booleanPreferencesKey("ask_before_downloading")
+
+        val DOM_STORAGE_ENABLED = booleanPreferencesKey("dom_storage_enabled")
+        val ALLOW_GEOLOCATION_GLOBALLY = booleanPreferencesKey("allow_geolocation_globally")
+        val REQUIRE_USER_GESTURE_MEDIA = booleanPreferencesKey("require_user_gesture_media")
+        val MIXED_CONTENT_POLICY = stringPreferencesKey("mixed_content_policy")
+        val OPEN_LINKS_EXTERNAL_APPS = booleanPreferencesKey("open_links_external_apps")
+        val SUPPORT_PINCH_ZOOM = booleanPreferencesKey("support_pinch_zoom")
+        val FORCE_ENABLE_ZOOM = booleanPreferencesKey("force_enable_zoom")
+        val WEBVIEW_DEBUGGING_ENABLED = booleanPreferencesKey("webview_debugging_enabled")
 
         val READER_FONT_SIZE = intPreferencesKey("reader_font_size")
         val READER_PAPER = stringPreferencesKey("reader_paper")
@@ -177,108 +232,80 @@ class BrowserPreferencesStore(private val context: Context) {
         val TOTAL_BLOCKED = longPreferencesKey("total_blocked")
     }
 
-    val preferencesFlow: Flow<BrowserPreferencesState> = context.browserDataStore.data.map { p ->
-        BrowserPreferencesState(
-            themeMode = p[Keys.THEME_MODE]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() } ?: ThemeMode.AMOLED,
-            useDynamicColor = p[Keys.USE_DYNAMIC_COLOR] ?: false,
-            accentPreset = p[Keys.ACCENT_PRESET]?.let { runCatching { AccentPreset.valueOf(it) }.getOrNull() } ?: AccentPreset.COBALT,
-            startPageShowHero = p[Keys.START_SHOW_HERO] ?: true,
-            startPageShowStats = p[Keys.START_SHOW_STATS] ?: true,
-            startPageShowMostVisited = p[Keys.START_SHOW_MOST_VISITED] ?: true,
-            startPageShowNews = p[Keys.START_SHOW_NEWS] ?: true,
-            dismissedMostVisitedHosts = p[Keys.DISMISSED_MOST_VISITED_HOSTS] ?: emptySet(),
-            speedDialColumns = (p[Keys.SPEED_DIAL_COLUMNS] ?: 4).coerceIn(3, 5),
-            customHomepageUrl = p[Keys.CUSTOM_HOMEPAGE] ?: "",
-            omniboxPosition = p[Keys.OMNIBOX_POSITION]?.let { runCatching { OmniboxPosition.valueOf(it) }.getOrNull() } ?: OmniboxPosition.BOTTOM,
-            autoHideToolbarOnScroll = p[Keys.AUTO_HIDE_TOOLBAR] ?: true,
-            swipeTabsEnabled = p[Keys.SWIPE_TABS] ?: true,
-            swipeNavigateEnabled = p[Keys.SWIPE_NAVIGATE] ?: true,
-            tabLayoutMode = p[Keys.TAB_LAYOUT_MODE]?.let { runCatching { TabLayoutMode.valueOf(it) }.getOrNull() } ?: TabLayoutMode.GRID,
-            turboModeEnabled = p[Keys.TURBO_MODE] ?: true,
-            imageLoadingPolicy = p[Keys.IMAGE_POLICY]?.let { runCatching { ImageLoadingPolicy.valueOf(it) }.getOrNull() } ?: ImageLoadingPolicy.LAZY_OPTIMIZED,
-            cssPerfOptimizationEnabled = p[Keys.CSS_PERF_OPT] ?: true,
-            javaScriptEnabled = p[Keys.JS_ENABLED] ?: true,
-            defaultTextZoomPercent = (p[Keys.TEXT_ZOOM] ?: 100).coerceIn(50, 200),
-            forceDarkWebPages = p[Keys.FORCE_DARK] ?: false,
-            defaultDesktopMode = p[Keys.DEFAULT_DESKTOP] ?: false,
-            shieldEnabledGlobally = p[Keys.SHIELD_GLOBAL] ?: true,
-            cosmeticBlockingEnabled = p[Keys.COSMETIC_BLOCK] ?: true,
-            stripTrackingParamsEnabled = p[Keys.STRIP_TRACKING_PARAMS] ?: true,
-            blockPopupsAndRedirects = p[Keys.BLOCK_POPUPS_REDIRECTS] ?: true,
-            blockAds = p[Keys.BLOCK_ADS] ?: true,
-            blockTrackers = p[Keys.BLOCK_TRACKERS] ?: true,
-            blockSocial = p[Keys.BLOCK_SOCIAL] ?: false,
-            blockAnnoyances = p[Keys.BLOCK_ANNOYANCES] ?: true,
-            filterUpdateCadence = p[Keys.FILTER_CADENCE]?.let { runCatching { FilterUpdateCadence.valueOf(it) }.getOrNull() } ?: FilterUpdateCadence.DAILY,
-            filterUpdateWifiOnly = p[Keys.FILTER_WIFI_ONLY] ?: false,
-            safeBrowsingWarningsEnabled = p[Keys.SAFE_BROWSING_WARNINGS] ?: true,
-            httpsOnlyMode = p[Keys.HTTPS_ONLY] ?: false,
-            blockThirdPartyCookies = p[Keys.BLOCK_3P_COOKIES] ?: true,
-            clearHistoryOnExit = p[Keys.CLEAR_HISTORY_EXIT] ?: false,
-            clearCacheOnExit = p[Keys.CLEAR_CACHE_EXIT] ?: false,
-            defaultSearchEngineId = p[Keys.DEFAULT_SEARCH_ENGINE] ?: "google",
-            searchSuggestionsEnabled = p[Keys.SEARCH_SUGGESTIONS_ENABLED] ?: true,
-            passwordManagerEnabled = p[Keys.PASSWORD_MANAGER_ENABLED] ?: true,
-            autoPromptSavePasswords = p[Keys.AUTO_PROMPT_SAVE_PASSWORDS] ?: true,
-            readerFontSizeSp = (p[Keys.READER_FONT_SIZE] ?: 18).coerceIn(14, 24),
-            readerPaperTheme = p[Keys.READER_PAPER]?.let { runCatching { ReaderPaperTheme.valueOf(it) }.getOrNull() } ?: ReaderPaperTheme.LIGHT,
-            readerFontChoice = p[Keys.READER_FONT_CHOICE]?.let { runCatching { ReaderFontChoice.valueOf(it) }.getOrNull() } ?: ReaderFontChoice.SERIF,
-            readerLineSpacing = p[Keys.READER_LINE_SPACING]?.let { runCatching { ReaderLineSpacing.valueOf(it) }.getOrNull() } ?: ReaderLineSpacing.BALANCED,
-            totalTrackersBlocked = p[Keys.TOTAL_BLOCKED] ?: 0L
-        )
-    }
+    private fun readState(p: Preferences): BrowserPreferencesState = BrowserPreferencesState(
+        appLanguageTag = AppLanguage.fromTag(p[Keys.APP_LANGUAGE_TAG]).tag,
+        themeMode = p[Keys.THEME_MODE]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() } ?: ThemeMode.AMOLED,
+        useDynamicColor = p[Keys.USE_DYNAMIC_COLOR] ?: false,
+        accentPreset = p[Keys.ACCENT_PRESET]?.let { runCatching { AccentPreset.valueOf(it) }.getOrNull() } ?: AccentPreset.COBALT,
+        startPageShowHero = p[Keys.START_SHOW_HERO] ?: true,
+        startPageShowStats = p[Keys.START_SHOW_STATS] ?: true,
+        startPageShowMostVisited = p[Keys.START_SHOW_MOST_VISITED] ?: true,
+        startPageShowNews = p[Keys.START_SHOW_NEWS] ?: true,
+        defaultBrowserPromptDismissed = p[Keys.DEFAULT_BROWSER_PROMPT_DISMISSED] ?: false,
+        dismissedMostVisitedHosts = p[Keys.DISMISSED_MOST_VISITED_HOSTS] ?: emptySet(),
+        speedDialColumns = (p[Keys.SPEED_DIAL_COLUMNS] ?: 4).coerceIn(3, 5),
+        customHomepageUrl = p[Keys.CUSTOM_HOMEPAGE] ?: "",
+        omniboxPosition = p[Keys.OMNIBOX_POSITION]?.let { runCatching { OmniboxPosition.valueOf(it) }.getOrNull() } ?: OmniboxPosition.BOTTOM,
+        autoHideToolbarOnScroll = p[Keys.AUTO_HIDE_TOOLBAR] ?: true,
+        swipeTabsEnabled = p[Keys.SWIPE_TABS] ?: true,
+        swipeNavigateEnabled = p[Keys.SWIPE_NAVIGATE] ?: true,
+        pullToRefreshEnabled = p[Keys.PULL_TO_REFRESH] ?: true,
+        tabLayoutMode = p[Keys.TAB_LAYOUT_MODE]?.let { runCatching { TabLayoutMode.valueOf(it) }.getOrNull() } ?: TabLayoutMode.GRID,
+        turboModeEnabled = p[Keys.TURBO_MODE] ?: true,
+        imageLoadingPolicy = p[Keys.IMAGE_POLICY]?.let { runCatching { ImageLoadingPolicy.valueOf(it) }.getOrNull() } ?: ImageLoadingPolicy.LAZY_OPTIMIZED,
+        cssPerfOptimizationEnabled = p[Keys.CSS_PERF_OPT] ?: true,
+        webCacheMode = p[Keys.WEB_CACHE_MODE]?.let { runCatching { WebCacheMode.valueOf(it) }.getOrNull() } ?: WebCacheMode.DEFAULT,
+        javaScriptEnabled = p[Keys.JS_ENABLED] ?: true,
+        defaultTextZoomPercent = (p[Keys.TEXT_ZOOM] ?: 100).coerceIn(50, 200),
+        forceDarkWebPages = p[Keys.FORCE_DARK] ?: false,
+        defaultDesktopMode = p[Keys.DEFAULT_DESKTOP] ?: false,
+        shieldEnabledGlobally = p[Keys.SHIELD_GLOBAL] ?: true,
+        cosmeticBlockingEnabled = p[Keys.COSMETIC_BLOCK] ?: true,
+        stripTrackingParamsEnabled = p[Keys.STRIP_TRACKING_PARAMS] ?: true,
+        blockPopupsAndRedirects = p[Keys.BLOCK_POPUPS_REDIRECTS] ?: true,
+        blockAds = p[Keys.BLOCK_ADS] ?: true,
+        blockTrackers = p[Keys.BLOCK_TRACKERS] ?: true,
+        blockSocial = p[Keys.BLOCK_SOCIAL] ?: false,
+        blockAnnoyances = p[Keys.BLOCK_ANNOYANCES] ?: true,
+        filterUpdateCadence = p[Keys.FILTER_CADENCE]?.let { runCatching { FilterUpdateCadence.valueOf(it) }.getOrNull() } ?: FilterUpdateCadence.DAILY,
+        filterUpdateWifiOnly = p[Keys.FILTER_WIFI_ONLY] ?: false,
+        safeBrowsingWarningsEnabled = p[Keys.SAFE_BROWSING_WARNINGS] ?: true,
+        httpsOnlyMode = p[Keys.HTTPS_ONLY] ?: false,
+        blockThirdPartyCookies = p[Keys.BLOCK_3P_COOKIES] ?: true,
+        sendDoNotTrack = p[Keys.SEND_DNT] ?: true,
+        sendGlobalPrivacyControl = p[Keys.SEND_GPC] ?: true,
+        clearHistoryOnExit = p[Keys.CLEAR_HISTORY_EXIT] ?: false,
+        clearCacheOnExit = p[Keys.CLEAR_CACHE_EXIT] ?: false,
+        clearCookiesOnExit = p[Keys.CLEAR_COOKIES_EXIT] ?: false,
+        defaultSearchEngineId = p[Keys.DEFAULT_SEARCH_ENGINE] ?: "google",
+        searchSuggestionsEnabled = p[Keys.SEARCH_SUGGESTIONS_ENABLED] ?: true,
+        passwordManagerEnabled = p[Keys.PASSWORD_MANAGER_ENABLED] ?: true,
+        autoPromptSavePasswords = p[Keys.AUTO_PROMPT_SAVE_PASSWORDS] ?: true,
+        downloadWifiOnly = p[Keys.DOWNLOAD_WIFI_ONLY] ?: false,
+        maxConcurrentDownloads = (p[Keys.MAX_CONCURRENT_DOWNLOADS] ?: 3).coerceIn(1, 5),
+        autoRetryDownloads = p[Keys.AUTO_RETRY_DOWNLOADS] ?: true,
+        askBeforeDownloading = p[Keys.ASK_BEFORE_DOWNLOADING] ?: false,
+        domStorageEnabled = p[Keys.DOM_STORAGE_ENABLED] ?: true,
+        allowGeolocationGlobally = p[Keys.ALLOW_GEOLOCATION_GLOBALLY] ?: true,
+        requireUserGestureForMedia = p[Keys.REQUIRE_USER_GESTURE_MEDIA] ?: false,
+        mixedContentPolicy = p[Keys.MIXED_CONTENT_POLICY]?.let { runCatching { MixedContentPolicy.valueOf(it) }.getOrNull() } ?: MixedContentPolicy.NEVER_ALLOW,
+        openLinksInExternalApps = p[Keys.OPEN_LINKS_EXTERNAL_APPS] ?: false,
+        supportPinchZoom = p[Keys.SUPPORT_PINCH_ZOOM] ?: true,
+        forceEnableZoom = p[Keys.FORCE_ENABLE_ZOOM] ?: false,
+        webViewDebuggingEnabled = p[Keys.WEBVIEW_DEBUGGING_ENABLED] ?: false,
+        readerFontSizeSp = (p[Keys.READER_FONT_SIZE] ?: 18).coerceIn(14, 24),
+        readerPaperTheme = p[Keys.READER_PAPER]?.let { runCatching { ReaderPaperTheme.valueOf(it) }.getOrNull() } ?: ReaderPaperTheme.LIGHT,
+        readerFontChoice = p[Keys.READER_FONT_CHOICE]?.let { runCatching { ReaderFontChoice.valueOf(it) }.getOrNull() } ?: ReaderFontChoice.SERIF,
+        readerLineSpacing = p[Keys.READER_LINE_SPACING]?.let { runCatching { ReaderLineSpacing.valueOf(it) }.getOrNull() } ?: ReaderLineSpacing.BALANCED,
+        totalTrackersBlocked = p[Keys.TOTAL_BLOCKED] ?: 0L
+    )
+
+    val preferencesFlow: Flow<BrowserPreferencesState> = context.browserDataStore.data.map(::readState)
 
     suspend fun update(block: (BrowserPreferencesState) -> BrowserPreferencesState) {
         context.browserDataStore.edit { p ->
-            val current = BrowserPreferencesState(
-                themeMode = p[Keys.THEME_MODE]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() } ?: ThemeMode.AMOLED,
-                useDynamicColor = p[Keys.USE_DYNAMIC_COLOR] ?: false,
-                accentPreset = p[Keys.ACCENT_PRESET]?.let { runCatching { AccentPreset.valueOf(it) }.getOrNull() } ?: AccentPreset.COBALT,
-                startPageShowHero = p[Keys.START_SHOW_HERO] ?: true,
-                startPageShowStats = p[Keys.START_SHOW_STATS] ?: true,
-                startPageShowMostVisited = p[Keys.START_SHOW_MOST_VISITED] ?: true,
-                startPageShowNews = p[Keys.START_SHOW_NEWS] ?: true,
-                dismissedMostVisitedHosts = p[Keys.DISMISSED_MOST_VISITED_HOSTS] ?: emptySet(),
-                speedDialColumns = (p[Keys.SPEED_DIAL_COLUMNS] ?: 4).coerceIn(3, 5),
-                customHomepageUrl = p[Keys.CUSTOM_HOMEPAGE] ?: "",
-                omniboxPosition = p[Keys.OMNIBOX_POSITION]?.let { runCatching { OmniboxPosition.valueOf(it) }.getOrNull() } ?: OmniboxPosition.BOTTOM,
-                autoHideToolbarOnScroll = p[Keys.AUTO_HIDE_TOOLBAR] ?: true,
-                swipeTabsEnabled = p[Keys.SWIPE_TABS] ?: true,
-                swipeNavigateEnabled = p[Keys.SWIPE_NAVIGATE] ?: true,
-                tabLayoutMode = p[Keys.TAB_LAYOUT_MODE]?.let { runCatching { TabLayoutMode.valueOf(it) }.getOrNull() } ?: TabLayoutMode.GRID,
-                turboModeEnabled = p[Keys.TURBO_MODE] ?: true,
-                imageLoadingPolicy = p[Keys.IMAGE_POLICY]?.let { runCatching { ImageLoadingPolicy.valueOf(it) }.getOrNull() } ?: ImageLoadingPolicy.LAZY_OPTIMIZED,
-                cssPerfOptimizationEnabled = p[Keys.CSS_PERF_OPT] ?: true,
-                javaScriptEnabled = p[Keys.JS_ENABLED] ?: true,
-                defaultTextZoomPercent = (p[Keys.TEXT_ZOOM] ?: 100).coerceIn(50, 200),
-                forceDarkWebPages = p[Keys.FORCE_DARK] ?: false,
-                defaultDesktopMode = p[Keys.DEFAULT_DESKTOP] ?: false,
-                shieldEnabledGlobally = p[Keys.SHIELD_GLOBAL] ?: true,
-                cosmeticBlockingEnabled = p[Keys.COSMETIC_BLOCK] ?: true,
-                stripTrackingParamsEnabled = p[Keys.STRIP_TRACKING_PARAMS] ?: true,
-                blockPopupsAndRedirects = p[Keys.BLOCK_POPUPS_REDIRECTS] ?: true,
-                blockAds = p[Keys.BLOCK_ADS] ?: true,
-                blockTrackers = p[Keys.BLOCK_TRACKERS] ?: true,
-                blockSocial = p[Keys.BLOCK_SOCIAL] ?: false,
-                blockAnnoyances = p[Keys.BLOCK_ANNOYANCES] ?: true,
-                filterUpdateCadence = p[Keys.FILTER_CADENCE]?.let { runCatching { FilterUpdateCadence.valueOf(it) }.getOrNull() } ?: FilterUpdateCadence.DAILY,
-                filterUpdateWifiOnly = p[Keys.FILTER_WIFI_ONLY] ?: false,
-                safeBrowsingWarningsEnabled = p[Keys.SAFE_BROWSING_WARNINGS] ?: true,
-                httpsOnlyMode = p[Keys.HTTPS_ONLY] ?: false,
-                blockThirdPartyCookies = p[Keys.BLOCK_3P_COOKIES] ?: true,
-                clearHistoryOnExit = p[Keys.CLEAR_HISTORY_EXIT] ?: false,
-                clearCacheOnExit = p[Keys.CLEAR_CACHE_EXIT] ?: false,
-                defaultSearchEngineId = p[Keys.DEFAULT_SEARCH_ENGINE] ?: "google",
-                searchSuggestionsEnabled = p[Keys.SEARCH_SUGGESTIONS_ENABLED] ?: true,
-                passwordManagerEnabled = p[Keys.PASSWORD_MANAGER_ENABLED] ?: true,
-                autoPromptSavePasswords = p[Keys.AUTO_PROMPT_SAVE_PASSWORDS] ?: true,
-                readerFontSizeSp = (p[Keys.READER_FONT_SIZE] ?: 18).coerceIn(14, 24),
-                readerPaperTheme = p[Keys.READER_PAPER]?.let { runCatching { ReaderPaperTheme.valueOf(it) }.getOrNull() } ?: ReaderPaperTheme.LIGHT,
-                readerFontChoice = p[Keys.READER_FONT_CHOICE]?.let { runCatching { ReaderFontChoice.valueOf(it) }.getOrNull() } ?: ReaderFontChoice.SERIF,
-                readerLineSpacing = p[Keys.READER_LINE_SPACING]?.let { runCatching { ReaderLineSpacing.valueOf(it) }.getOrNull() } ?: ReaderLineSpacing.BALANCED,
-                totalTrackersBlocked = p[Keys.TOTAL_BLOCKED] ?: 0L
-            )
-            val updated = block(current)
+            val updated = block(readState(p))
+            p[Keys.APP_LANGUAGE_TAG] = AppLanguage.fromTag(updated.appLanguageTag).tag
             p[Keys.THEME_MODE] = updated.themeMode.name
             p[Keys.USE_DYNAMIC_COLOR] = updated.useDynamicColor
             p[Keys.ACCENT_PRESET] = updated.accentPreset.name
@@ -286,6 +313,7 @@ class BrowserPreferencesStore(private val context: Context) {
             p[Keys.START_SHOW_STATS] = updated.startPageShowStats
             p[Keys.START_SHOW_MOST_VISITED] = updated.startPageShowMostVisited
             p[Keys.START_SHOW_NEWS] = updated.startPageShowNews
+            p[Keys.DEFAULT_BROWSER_PROMPT_DISMISSED] = updated.defaultBrowserPromptDismissed
             p[Keys.DISMISSED_MOST_VISITED_HOSTS] = updated.dismissedMostVisitedHosts
             p[Keys.SPEED_DIAL_COLUMNS] = updated.speedDialColumns.coerceIn(3, 5)
             p[Keys.CUSTOM_HOMEPAGE] = updated.customHomepageUrl
@@ -293,10 +321,12 @@ class BrowserPreferencesStore(private val context: Context) {
             p[Keys.AUTO_HIDE_TOOLBAR] = updated.autoHideToolbarOnScroll
             p[Keys.SWIPE_TABS] = updated.swipeTabsEnabled
             p[Keys.SWIPE_NAVIGATE] = updated.swipeNavigateEnabled
+            p[Keys.PULL_TO_REFRESH] = updated.pullToRefreshEnabled
             p[Keys.TAB_LAYOUT_MODE] = updated.tabLayoutMode.name
             p[Keys.TURBO_MODE] = updated.turboModeEnabled
             p[Keys.IMAGE_POLICY] = updated.imageLoadingPolicy.name
             p[Keys.CSS_PERF_OPT] = updated.cssPerfOptimizationEnabled
+            p[Keys.WEB_CACHE_MODE] = updated.webCacheMode.name
             p[Keys.JS_ENABLED] = updated.javaScriptEnabled
             p[Keys.TEXT_ZOOM] = updated.defaultTextZoomPercent.coerceIn(50, 200)
             p[Keys.FORCE_DARK] = updated.forceDarkWebPages
@@ -314,17 +344,40 @@ class BrowserPreferencesStore(private val context: Context) {
             p[Keys.SAFE_BROWSING_WARNINGS] = updated.safeBrowsingWarningsEnabled
             p[Keys.HTTPS_ONLY] = updated.httpsOnlyMode
             p[Keys.BLOCK_3P_COOKIES] = updated.blockThirdPartyCookies
+            p[Keys.SEND_DNT] = updated.sendDoNotTrack
+            p[Keys.SEND_GPC] = updated.sendGlobalPrivacyControl
             p[Keys.CLEAR_HISTORY_EXIT] = updated.clearHistoryOnExit
             p[Keys.CLEAR_CACHE_EXIT] = updated.clearCacheOnExit
+            p[Keys.CLEAR_COOKIES_EXIT] = updated.clearCookiesOnExit
             p[Keys.DEFAULT_SEARCH_ENGINE] = updated.defaultSearchEngineId
             p[Keys.SEARCH_SUGGESTIONS_ENABLED] = updated.searchSuggestionsEnabled
             p[Keys.PASSWORD_MANAGER_ENABLED] = updated.passwordManagerEnabled
             p[Keys.AUTO_PROMPT_SAVE_PASSWORDS] = updated.autoPromptSavePasswords
+            p[Keys.DOWNLOAD_WIFI_ONLY] = updated.downloadWifiOnly
+            p[Keys.MAX_CONCURRENT_DOWNLOADS] = updated.maxConcurrentDownloads.coerceIn(1, 5)
+            p[Keys.AUTO_RETRY_DOWNLOADS] = updated.autoRetryDownloads
+            p[Keys.ASK_BEFORE_DOWNLOADING] = updated.askBeforeDownloading
+            p[Keys.DOM_STORAGE_ENABLED] = updated.domStorageEnabled
+            p[Keys.ALLOW_GEOLOCATION_GLOBALLY] = updated.allowGeolocationGlobally
+            p[Keys.REQUIRE_USER_GESTURE_MEDIA] = updated.requireUserGestureForMedia
+            p[Keys.MIXED_CONTENT_POLICY] = updated.mixedContentPolicy.name
+            p[Keys.OPEN_LINKS_EXTERNAL_APPS] = updated.openLinksInExternalApps
+            p[Keys.SUPPORT_PINCH_ZOOM] = updated.supportPinchZoom
+            p[Keys.FORCE_ENABLE_ZOOM] = updated.forceEnableZoom
+            p[Keys.WEBVIEW_DEBUGGING_ENABLED] = updated.webViewDebuggingEnabled
             p[Keys.READER_FONT_SIZE] = updated.readerFontSizeSp.coerceIn(14, 24)
             p[Keys.READER_PAPER] = updated.readerPaperTheme.name
             p[Keys.READER_FONT_CHOICE] = updated.readerFontChoice.name
             p[Keys.READER_LINE_SPACING] = updated.readerLineSpacing.name
             p[Keys.TOTAL_BLOCKED] = updated.totalTrackersBlocked
+        }
+    }
+
+    suspend fun resetToDefaults() {
+        context.browserDataStore.edit { p ->
+            val lifetimeBlocked = p[Keys.TOTAL_BLOCKED] ?: 0L
+            p.clear()
+            p[Keys.TOTAL_BLOCKED] = lifetimeBlocked
         }
     }
 

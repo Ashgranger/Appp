@@ -3,6 +3,7 @@ package com.example.ui
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.provider.Settings
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
@@ -47,6 +48,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.GppBad
@@ -55,6 +57,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -94,12 +97,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.DownloadStatus
 import com.example.data.ImageLoadingPolicy
 import com.example.data.OmniboxPosition
 import com.example.data.SitePermissionEntity
 import com.example.engine.SwiftShieldEngine
+import com.example.localization.LocalAppStrings
 import com.example.ui.components.BrowserOmniboxBar
 import com.example.ui.components.OmniboxSearchOverlay
+import com.example.ui.screens.CustomizationScreen
+import com.example.ui.screens.DownloadsScreen
+import com.example.ui.screens.EngineDiagnosticsInfo
 import com.example.ui.screens.LibraryAndDownloadsScreen
 import com.example.ui.screens.PasswordVaultScreen
 import com.example.ui.screens.ReaderViewOverlay
@@ -118,9 +126,11 @@ import com.example.ui.sheets.SitePermissionsSheet
 import com.example.ui.sheets.SwiftShieldPanelSheet
 import com.example.ui.sheets.TabHistoryBottomSheet
 import com.example.ui.theme.MonoCodeStyle
+import com.example.util.DefaultBrowserHelper
 import com.example.viewmodel.ActiveBottomSheet
 import com.example.viewmodel.ActiveOverlay
 import com.example.viewmodel.BrowserViewModel
+import com.example.viewmodel.CustomizationSection
 import com.example.viewmodel.LibraryTab
 import com.example.viewmodel.SettingsSection
 import com.example.viewmodel.SitePermissionKind
@@ -133,6 +143,7 @@ fun BrowserRootScreen(viewModel: BrowserViewModel) {
     val fullscreenPair by viewModel.fullscreenCustomView.collectAsStateWithLifecycle()
     val activeTab = state.activeTab ?: return
     val context = LocalContext.current
+    val strings = LocalAppStrings.current
     val clipboard = LocalClipboardManager.current
     val snackbarHostState = remember { SnackbarHostState() }
     var pendingRememberSitePermission by remember { mutableStateOf(false) }
@@ -145,6 +156,43 @@ fun BrowserRootScreen(viewModel: BrowserViewModel) {
             allow = granted,
             rememberChoice = pendingRememberSitePermission
         )
+    }
+
+    val defaultBrowserLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        viewModel.onDefaultBrowserRequestResult()
+    }
+
+    fun requestSetDefaultBrowser() {
+        val intent = DefaultBrowserHelper.createRequestDefaultBrowserIntent(context)
+        val launched = runCatching {
+            defaultBrowserLauncher.launch(intent)
+        }.isSuccess
+        if (!launched) {
+            runCatching {
+                defaultBrowserLauncher.launch(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS))
+            }.onFailure {
+                viewModel.showMessage("Open system Settings > Default apps to set Fevro as default")
+            }
+        }
+    }
+
+    val currentScreenName = when (state.activeOverlay) {
+        ActiveOverlay.NONE -> if (activeTab.isStartPage) "start_page" else "web_browser"
+        ActiveOverlay.OMNIBOX_SEARCH -> "omnibox_search"
+        ActiveOverlay.TAB_SWITCHER -> "tab_switcher"
+        ActiveOverlay.READER_VIEW -> "reader_view"
+        ActiveOverlay.READING_LIST -> "reading_list"
+        ActiveOverlay.VIEW_SOURCE -> "view_source"
+        ActiveOverlay.LIBRARY -> "library"
+        ActiveOverlay.DOWNLOADS -> "downloads"
+        ActiveOverlay.PASSWORDS -> "password_vault"
+        ActiveOverlay.CUSTOMIZATION -> "customization"
+        ActiveOverlay.SETTINGS -> "settings"
+    }
+    LaunchedEffect(currentScreenName) {
+        viewModel.recordScreenView(currentScreenName)
     }
 
     // Snackbar with optional Undo closed tabs or Undo dismissed Most Visited action
@@ -345,7 +393,11 @@ fun BrowserRootScreen(viewModel: BrowserViewModel) {
                                 onDeleteSpeedDial = { viewModel.deleteBookmark(it) },
                                 onSelectNewsCategory = { viewModel.selectNewsCategory(it) },
                                 onRefreshNews = { viewModel.refreshNewsFeed(forceRefresh = true) },
-                                onOpenSettings = { viewModel.openSettings(SettingsSection.APPEARANCE) }
+                                isDefaultBrowser = state.isDefaultBrowser,
+                                onRequestSetDefaultBrowser = { requestSetDefaultBrowser() },
+                                onDismissDefaultBrowserPrompt = { viewModel.dismissDefaultBrowserPrompt() },
+                                onOpenCustomization = { viewModel.openCustomization(CustomizationSection.START_PAGE) },
+                                onOpenSettings = { viewModel.openSettings(SettingsSection.GENERAL) }
                             )
                         }
                         activeTab.hasError && activeTab.isSafeBrowsingWarning -> {
@@ -370,11 +422,7 @@ fun BrowserRootScreen(viewModel: BrowserViewModel) {
                         }
                         else -> {
                             val activeWebView = viewModel.getWebViewForTab(activeTab)
-                            PullToRefreshBox(
-                                isRefreshing = activeTab.isLoading && activeTab.progress < 75,
-                                onRefresh = { viewModel.reloadOrStop() },
-                                modifier = Modifier.fillMaxSize()
-                            ) {
+                            val webViewContent: @Composable () -> Unit = {
                                 AndroidView(
                                     factory = { ctx ->
                                         FrameLayout(ctx).apply {
@@ -401,6 +449,17 @@ fun BrowserRootScreen(viewModel: BrowserViewModel) {
                                         .fillMaxSize()
                                         .testTag("webview_host")
                                 )
+                            }
+                            if (state.preferences.pullToRefreshEnabled) {
+                                PullToRefreshBox(
+                                    isRefreshing = activeTab.isLoading && activeTab.progress < 75,
+                                    onRefresh = { viewModel.reloadOrStop() },
+                                    modifier = Modifier.fillMaxSize()
+                                ) {
+                                    webViewContent()
+                                }
+                            } else {
+                                webViewContent()
                             }
 
                             // Contextual Local Encrypted Password Auto-Fill Floating Bar
@@ -583,8 +642,6 @@ fun BrowserRootScreen(viewModel: BrowserViewModel) {
                     activeTab = state.activeLibraryTab,
                     bookmarks = state.bookmarks,
                     history = state.history,
-                    downloads = state.downloads,
-                    downloadSpeedsById = state.downloadSpeedsById,
                     onTabChange = { viewModel.setLibraryTab(it) },
                     onOpenUrl = { viewModel.navigateActiveTab(it) },
                     onAddBookmark = { title, url, folder, dial ->
@@ -594,14 +651,30 @@ fun BrowserRootScreen(viewModel: BrowserViewModel) {
                     onDeleteBookmark = { viewModel.deleteBookmark(it) },
                     onDeleteHistoryItem = { viewModel.deleteHistoryItem(it) },
                     onClearBrowsingData = { h, c, ck, since -> viewModel.clearBrowsingData(h, c, ck, since) },
+                    onClose = { viewModel.setOverlay(ActiveOverlay.NONE) }
+                )
+            }
+            ActiveOverlay.DOWNLOADS -> {
+                DownloadsScreen(
+                    downloads = state.downloads,
+                    speedsById = state.downloadSpeedsById,
+                    wifiOnlyEnabled = state.preferences.downloadWifiOnly,
                     onStartManualDownload = { url -> viewModel.startManualDownload(url) },
                     onPauseDownload = { viewModel.pauseDownload(it) },
+                    onPauseAllDownloads = { viewModel.pauseAllDownloads() },
                     onResumeDownload = { viewModel.resumeDownload(it) },
+                    onResumeAllDownloads = { viewModel.resumeAllDownloads() },
                     onCancelDownload = { viewModel.cancelDownload(it) },
-                    onDeleteDownload = { viewModel.deleteDownloadRecord(it) },
-                    onClearDownloads = { viewModel.clearDownloadRecords() },
-                    onOpenDownloadedFile = { viewModel.openDownloadedFile(context, it) },
-                    onShareDownloadedFile = { viewModel.shareDownloadedFile(context, it) },
+                    onDeleteDownload = { id, deleteLocalFile ->
+                        viewModel.deleteDownloadRecord(id, deleteLocalFile)
+                    },
+                    onClearCompletedDownloads = { viewModel.clearCompletedDownloads() },
+                    onClearFailedDownloads = { viewModel.clearFailedDownloads() },
+                    onOpenFile = { viewModel.openDownloadedFile(context, it) },
+                    onShareFile = { viewModel.shareDownloadedFile(context, it) },
+                    onOpenSourceUrl = { viewModel.navigateActiveTab(it) },
+                    onOpenDownloadSettings = { viewModel.openSettings(SettingsSection.DOWNLOADS) },
+                    onShowMessage = { viewModel.showMessage(it) },
                     onClose = { viewModel.setOverlay(ActiveOverlay.NONE) }
                 )
             }
@@ -620,6 +693,17 @@ fun BrowserRootScreen(viewModel: BrowserViewModel) {
                     onClose = { viewModel.setOverlay(ActiveOverlay.NONE) }
                 )
             }
+            ActiveOverlay.CUSTOMIZATION -> {
+                CustomizationScreen(
+                    section = state.activeCustomizationSection,
+                    preferences = state.preferences,
+                    onSectionChange = { viewModel.setCustomizationSection(it) },
+                    onUpdatePreferences = { viewModel.updatePreferences(it) },
+                    onRestoreDismissedMostVisited = { viewModel.restoreAllDismissedMostVisited() },
+                    onOpenSettings = { viewModel.openSettings(SettingsSection.GENERAL) },
+                    onClose = { viewModel.setOverlay(ActiveOverlay.NONE) }
+                )
+            }
             ActiveOverlay.SETTINGS -> {
                 SettingsAndFiltersScreen(
                     section = state.activeSettingsSection,
@@ -629,10 +713,20 @@ fun BrowserRootScreen(viewModel: BrowserViewModel) {
                     userCustomRules = state.userCustomFilterRules,
                     allowlistedHosts = state.allowlistedHosts,
                     isUpdatingFilters = state.isUpdatingFilterLists,
-                    activeRuleCount = state.activeRuleCount,
-                    savedPasswordCount = state.savedCredentials.size,
+                    isDefaultBrowser = state.isDefaultBrowser,
+                    diagnostics = EngineDiagnosticsInfo(
+                        openTabsCount = state.tabs.size,
+                        activeFilterRules = state.activeRuleCount,
+                        sitePermissionOverridesCount = state.sitePermissionsByHost.size,
+                        downloadsCount = state.downloads.size,
+                        readingListCount = state.readingList.size,
+                        savedPasswordsCount = state.savedCredentials.size,
+                        lifetimeTrackersBlocked = state.preferences.totalTrackersBlocked
+                    ),
                     onSectionChange = { viewModel.setSettingsSection(it) },
                     onUpdatePreferences = { viewModel.updatePreferences(it) },
+                    onSelectAppLanguage = { viewModel.setAppLanguage(it) },
+                    onRequestSetDefaultBrowser = { requestSetDefaultBrowser() },
                     onSelectSearchEngine = { viewModel.selectDefaultSearchEngine(it) },
                     onAddCustomSearchEngine = { name, tpl -> viewModel.addCustomSearchEngine(name, tpl) },
                     onDeleteCustomSearchEngine = { viewModel.deleteCustomSearchEngine(it) },
@@ -643,10 +737,14 @@ fun BrowserRootScreen(viewModel: BrowserViewModel) {
                     onAddCustomBlockedDomain = { viewModel.addCustomBlockedDomain(it) },
                     onRemoveCustomBlockedDomain = { viewModel.removeCustomBlockedDomain(it) },
                     onRemoveAllowlistedHost = { viewModel.removeAllowlistedHost(it) },
-                    onRestoreDismissedMostVisited = { viewModel.restoreAllDismissedMostVisited() },
+                    onOpenCustomization = { viewModel.openCustomization() },
+                    onOpenDownloads = { viewModel.openDownloads() },
                     onOpenPasswordVault = { viewModel.openPasswordVault() },
                     onOpenFeedback = { viewModel.openFeedbackSheet() },
+                    onClearCacheOnly = { viewModel.clearCacheOnly() },
                     onClearAllBrowsingData = { viewModel.clearBrowsingData(true, true, true, 0L) },
+                    onResetAllSitePermissions = { viewModel.resetAllSitePermissions() },
+                    onResetAllSettings = { viewModel.resetAllSettingsToDefaults() },
                     onClose = { viewModel.setOverlay(ActiveOverlay.NONE) }
                 )
             }
@@ -659,6 +757,9 @@ fun BrowserRootScreen(viewModel: BrowserViewModel) {
             ActiveBottomSheet.TOOLS_MENU -> {
                 val isBookmarked = state.bookmarks.any { it.url == activeTab.url }
                 val isSavedInReadingList = !activeTab.isStartPage && state.readingList.any { it.url == activeTab.url }
+                val activeDownloadCount = state.downloads.count {
+                    it.downloadStatus == DownloadStatus.DOWNLOADING || it.downloadStatus == DownloadStatus.QUEUED
+                }
                 BrowserToolsSheet(
                     tab = activeTab,
                     activeTabGroup = state.activeTabGroup,
@@ -666,6 +767,7 @@ fun BrowserRootScreen(viewModel: BrowserViewModel) {
                     isBookmarked = isBookmarked,
                     isSavedInReadingList = isSavedInReadingList,
                     unreadReadingListCount = state.unreadReadingListCount,
+                    activeDownloadCount = activeDownloadCount,
                     savedPasswordCount = state.savedCredentials.size,
                     preferences = state.preferences,
                     onDismiss = { viewModel.setBottomSheet(ActiveBottomSheet.NONE) },
@@ -699,8 +801,10 @@ fun BrowserRootScreen(viewModel: BrowserViewModel) {
                     onPrintPage = { viewModel.printActivePage(context) },
                     onViewSource = { viewModel.openViewSource() },
                     onOpenLibrary = { viewModel.openLibrary(it) },
+                    onOpenDownloads = { viewModel.openDownloads() },
                     onOpenPasswords = { viewModel.openPasswordVault() },
                     onOpenFeedback = { viewModel.openFeedbackSheet() },
+                    onOpenCustomization = { viewModel.openCustomization() },
                     onOpenSettings = { viewModel.openSettings(it) }
                 )
             }
@@ -835,6 +939,65 @@ fun BrowserRootScreen(viewModel: BrowserViewModel) {
                 },
                 onBlock = { rememberChoice ->
                     viewModel.resolvePendingSitePermission(allow = false, rememberChoice = rememberChoice)
+                }
+            )
+        }
+
+        // Download Confirmation Dialog (when "Ask Before Downloading" is enabled)
+        state.pendingDownloadConfirmation?.let { pending ->
+            val sourceHost = SwiftShieldEngine.normalizeHost(pending.url)
+            val mime = pending.mimeType.orEmpty()
+            AlertDialog(
+                onDismissRequest = { viewModel.dismissPendingDownload() },
+                icon = {
+                    Icon(
+                        imageVector = Icons.Filled.Download,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                },
+                title = { Text(strings.downloadFileQuestion) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = pending.suggestedFileName,
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (sourceHost.isNotBlank()) {
+                            Text(
+                                text = "From: $sourceHost",
+                                style = MonoCodeStyle,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (mime.isNotBlank()) {
+                            Text(
+                                text = "Type: $mime",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = { viewModel.confirmPendingDownload() },
+                        modifier = Modifier.testTag("confirm_pending_download_button")
+                    ) {
+                        Text(strings.download)
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = { viewModel.dismissPendingDownload() },
+                        modifier = Modifier.testTag("cancel_pending_download_button")
+                    ) {
+                        Text(strings.cancel)
+                    }
                 }
             )
         }
@@ -1006,6 +1169,7 @@ private fun WebErrorCard(
                     maxLines = 2
                 )
                 Spacer(Modifier.height(6.dp))
+                val strings = LocalAppStrings.current
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (isSecurityBlocked) {
                         Button(
@@ -1014,18 +1178,18 @@ private fun WebErrorCard(
                         ) {
                             Icon(Icons.Filled.Home, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.size(6.dp))
-                            Text("Back to Safety")
+                            Text(strings.backToSafety)
                         }
                     } else {
                         OutlinedButton(onClick = onGoHome) {
                             Icon(Icons.Filled.Home, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.size(6.dp))
-                            Text("Start Page")
+                            Text(strings.startPage)
                         }
                         Button(onClick = onRetry, modifier = Modifier.testTag("error_retry_button")) {
                             Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.size(6.dp))
-                            Text("Retry")
+                            Text(strings.retry)
                         }
                     }
                 }
@@ -1140,6 +1304,7 @@ private fun SafeBrowsingWarningScreen(
                     )
                 }
 
+                val strings = LocalAppStrings.current
                 Button(
                     onClick = onBackToSafety,
                     colors = ButtonDefaults.buttonColors(
@@ -1154,7 +1319,7 @@ private fun SafeBrowsingWarningScreen(
                 ) {
                     Icon(Icons.Filled.Shield, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Back to Safety", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold))
+                    Text(strings.backToSafety, style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold))
                 }
 
                 TextButton(

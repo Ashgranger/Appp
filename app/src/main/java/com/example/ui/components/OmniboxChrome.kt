@@ -99,6 +99,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.OmniboxPosition
+import com.example.localization.LocalAppStrings
 import com.example.ui.theme.MonoCodeStyle
 import com.example.ui.theme.ShieldEmerald
 import com.example.ui.theme.WarningAmber
@@ -703,6 +704,7 @@ fun OmniboxSearchOverlay(
     onDismiss: () -> Unit
 ) {
     val focusRequester = remember { FocusRequester() }
+    val strings = LocalAppStrings.current
     val clipboard = LocalClipboardManager.current
     val clipboardText = remember { clipboard.getText()?.text?.trim().orEmpty() }
     var selectedEngineId by remember(activeSearchEngine.id) { mutableStateOf(activeSearchEngine.id) }
@@ -774,7 +776,7 @@ fun OmniboxSearchOverlay(
                                 decorationBox = { inner ->
                                     if (textFieldValue.text.isEmpty()) {
                                         Text(
-                                            text = "Search, type URL, or calculate (e.g. 24*15)...",
+                                            text = if (isIncognito) strings.privateSearchOrUrl else strings.searchOrEnterUrl,
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )

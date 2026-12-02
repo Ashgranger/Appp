@@ -31,10 +31,14 @@ import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.webkit.WebViewDatabase
+import android.content.Intent
 import com.example.data.BrowserPreferencesState
 import com.example.data.ImageLoadingPolicy
+import com.example.data.MixedContentPolicy
 import com.example.data.SitePermissionEntity
 import com.example.data.SitePermissionPolicy
+import com.example.data.WebCacheMode
+import com.example.localization.AppLanguage
 import com.example.viewmodel.ContextMenuPayload
 import com.example.viewmodel.PendingSitePermissionPrompt
 import com.example.viewmodel.SitePermissionKind
@@ -101,7 +105,11 @@ class WebViewSessionManager(
     }
 
     fun updatePreferences(prefs: BrowserPreferencesState) {
+        val prevDebug = currentPrefs.webViewDebuggingEnabled
         currentPrefs = prefs
+        if (prevDebug != prefs.webViewDebuggingEnabled || prefs.webViewDebuggingEnabled) {
+            runCatching { WebView.setWebContentsDebuggingEnabled(prefs.webViewDebuggingEnabled) }
+        }
         pool.forEach { (tabId, webView) ->
             val isIncognito = webView.tag == INCOGNITO_TAG
             applySettingsToWebView(
@@ -225,7 +233,24 @@ class WebViewSessionManager(
             incognitoVisitedHosts.add(normalizedHost)
         }
         pageStartTimestamps[tabId] = SystemClock.elapsedRealtime()
-        webView.loadUrl(url)
+        val headers = buildPrivacyRequestHeaders()
+        if (headers.isEmpty()) {
+            webView.loadUrl(url)
+        } else {
+            webView.loadUrl(url, headers)
+        }
+    }
+
+    private fun buildPrivacyRequestHeaders(): Map<String, String> {
+        val prefs = currentPrefs
+        val selectedLang = AppLanguage.fromTag(prefs.appLanguageTag)
+        return buildMap {
+            if (prefs.sendDoNotTrack) put("DNT", "1")
+            if (prefs.sendGlobalPrivacyControl) put("Sec-GPC", "1")
+            if (selectedLang != AppLanguage.SYSTEM) {
+                put("Accept-Language", AppLanguage.acceptLanguageHeader(selectedLang))
+            }
+        }
     }
 
     fun syncCookiePolicyForActiveTab(isIncognito: Boolean, host: String? = null) {
@@ -253,9 +278,9 @@ class WebViewSessionManager(
         s.mediaPlaybackRequiresUserGesture = when (perm?.autoplayPolicy) {
             SitePermissionPolicy.ALLOW -> false
             SitePermissionPolicy.BLOCK -> true
-            else -> false
+            else -> currentPrefs.requireUserGestureForMedia
         }
-        val geoEnabled = perm?.locationPolicy != SitePermissionPolicy.BLOCK
+        val geoEnabled = currentPrefs.allowGeolocationGlobally && perm?.locationPolicy != SitePermissionPolicy.BLOCK
         s.setGeolocationEnabled(geoEnabled)
         syncCookiePolicyForActiveTab(isIncognito, host)
         val allowThirdParty = when {
@@ -551,24 +576,29 @@ class WebViewSessionManager(
         s.allowUniversalAccessFromFileURLs = false
         @Suppress("DEPRECATION")
         s.saveFormData = false
-        s.setGeolocationEnabled(false)
+        s.setGeolocationEnabled(prefs.allowGeolocationGlobally)
 
-        // Strict Incognito storage isolation
-        s.domStorageEnabled = !isIncognito
+        // Strict Incognito storage isolation + user DOM Storage control
+        s.domStorageEnabled = !isIncognito && prefs.domStorageEnabled
         @Suppress("DEPRECATION")
-        s.databaseEnabled = !isIncognito
+        s.databaseEnabled = !isIncognito && prefs.domStorageEnabled
         s.cacheMode = when {
             isIncognito -> WebSettings.LOAD_NO_CACHE
-            prefs.turboModeEnabled -> WebSettings.LOAD_DEFAULT
+            prefs.webCacheMode == WebCacheMode.PREFER_CACHE -> WebSettings.LOAD_CACHE_ELSE_NETWORK
+            prefs.webCacheMode == WebCacheMode.NO_CACHE -> WebSettings.LOAD_NO_CACHE
             else -> WebSettings.LOAD_DEFAULT
         }
-        s.builtInZoomControls = true
+        val allowZoom = prefs.supportPinchZoom || prefs.forceEnableZoom
+        s.builtInZoomControls = allowZoom
         s.displayZoomControls = false
-        s.setSupportZoom(true)
+        s.setSupportZoom(allowZoom)
         s.textZoom = textZoomPercent.coerceIn(50, 200)
-        // Block active mixed HTTP content inside HTTPS pages to prevent downgrade/MITM attacks
-        s.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-        s.mediaPlaybackRequiresUserGesture = false
+        s.mixedContentMode = when (prefs.mixedContentPolicy) {
+            MixedContentPolicy.NEVER_ALLOW -> WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            MixedContentPolicy.COMPATIBILITY -> WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            MixedContentPolicy.ALWAYS_ALLOW -> WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+        }
+        s.mediaPlaybackRequiresUserGesture = prefs.requireUserGestureForMedia
 
         // Image loading policy for speed / data saving
         when (prefs.imageLoadingPolicy) {
@@ -599,7 +629,7 @@ class WebViewSessionManager(
         val s = webView.settings
         s.useWideViewPort = true
         s.loadWithOverviewMode = true
-        s.userAgentString = if (isDesktopMode) DESKTOP_USER_AGENT else MOBILE_USER_AGENT
+        s.userAgentString = resolveUserAgent(isDesktopMode)
     }
 
     @SuppressLint("JavascriptInterface")
@@ -806,6 +836,10 @@ class WebViewSessionManager(
             ) {
                 val cb = callback ?: return
                 val safeOrigin = origin.orEmpty()
+                if (!currentPrefs.allowGeolocationGlobally) {
+                    cb.invoke(safeOrigin, false, false)
+                    return
+                }
                 val host = SwiftShieldEngine.normalizeHost(safeOrigin.ifBlank { webView.url.orEmpty() })
                 when (sitePermissionsByHost[host]?.locationPolicy) {
                     SitePermissionPolicy.BLOCK -> cb.invoke(safeOrigin, false, false)
@@ -840,8 +874,28 @@ class WebViewSessionManager(
                 val uri = request?.url ?: return false
                 val rawUrl = uri.toString()
                 val scheme = uri.scheme?.lowercase().orEmpty()
-                // Strictly allow only http/https navigation; block file://, content://, javascript:, intent://, data:
+                // Always block dangerous internal/script schemes
+                if (scheme in setOf("file", "content", "javascript", "data", "about")) {
+                    return true
+                }
                 if (scheme != "http" && scheme != "https") {
+                    if (currentPrefs.openLinksInExternalApps) {
+                        runCatching {
+                            val externalIntent = if (scheme == "intent") {
+                                Intent.parseUri(rawUrl, Intent.URI_INTENT_SCHEME).apply {
+                                    addCategory(Intent.CATEGORY_BROWSABLE)
+                                    component = null
+                                    selector = null
+                                }
+                            } else {
+                                Intent(Intent.ACTION_VIEW, uri).apply {
+                                    addCategory(Intent.CATEGORY_BROWSABLE)
+                                }
+                            }
+                            externalIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            context.startActivity(externalIntent)
+                        }
+                    }
                     return true
                 }
 
@@ -886,7 +940,12 @@ class WebViewSessionManager(
                     }
 
                     if (nextUrl != rawUrl) {
-                        view?.loadUrl(nextUrl)
+                        val headers = buildPrivacyRequestHeaders()
+                        if (headers.isEmpty()) {
+                            view?.loadUrl(nextUrl)
+                        } else {
+                            view?.loadUrl(nextUrl, headers)
+                        }
                         return true
                     }
                 }
@@ -946,6 +1005,22 @@ class WebViewSessionManager(
                     injectShieldScripts(view, tabId, finalUrl)
                     if (prefs.forceDarkWebPages) {
                         view.evaluateJavascript(RenderingOptimizerScripts.buildForceDarkScript(true), null)
+                    }
+                    if (prefs.forceEnableZoom) {
+                        view.evaluateJavascript(FORCE_ENABLE_ZOOM_JS, null)
+                    }
+                    if (prefs.sendDoNotTrack || prefs.sendGlobalPrivacyControl) {
+                        val privacySignalsJs = buildString {
+                            append("(function(){try{")
+                            if (prefs.sendDoNotTrack) {
+                                append("Object.defineProperty(navigator,'doNotTrack',{get:function(){return '1';},configurable:true});")
+                            }
+                            if (prefs.sendGlobalPrivacyControl) {
+                                append("Object.defineProperty(navigator,'globalPrivacyControl',{get:function(){return true;},configurable:true});")
+                            }
+                            append("}catch(e){}})();")
+                        }
+                        view.evaluateJavascript(privacySignalsJs, null)
                     }
                     if (prefs.passwordManagerEnabled) {
                         view.evaluateJavascript(RenderingOptimizerScripts.PASSWORD_FORM_OBSERVER_JS, null)
@@ -1074,5 +1149,12 @@ class WebViewSessionManager(
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
         const val MOBILE_USER_AGENT =
             "Mozilla/5.0 (Linux; Android 15; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+
+        private const val FORCE_ENABLE_ZOOM_JS =
+            "(function(){try{var m=document.querySelector('meta[name=\"viewport\"]');if(m){m.setAttribute('content','width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes');}}catch(e){}})();"
+
+        fun resolveUserAgent(isDesktopMode: Boolean): String {
+            return if (isDesktopMode) DESKTOP_USER_AGENT else MOBILE_USER_AGENT
+        }
     }
 }

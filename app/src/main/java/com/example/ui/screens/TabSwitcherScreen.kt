@@ -94,6 +94,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.example.data.TabLayoutMode
+import com.example.localization.LocalAppStrings
 import com.example.ui.theme.ShieldEmerald
 import com.example.viewmodel.TabGroup
 import com.example.viewmodel.TabGroupColor
@@ -144,6 +145,7 @@ fun TabSwitcherScreen(
     onCloseGroup: (groupId: String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val strings = LocalAppStrings.current
     val allSegmentTabs = remember(tabs, isIncognitoSegment) {
         tabs.filter { it.isIncognito == isIncognitoSegment }.sortedBy { it.orderIndex }
     }
@@ -212,13 +214,13 @@ fun TabSwitcherScreen(
                         ) {
                             Row(modifier = Modifier.padding(3.dp)) {
                                 SegmentTabPill(
-                                    label = "Tabs ($normalCount)",
+                                    label = "${strings.tabsLabel} ($normalCount)",
                                     selected = !isIncognitoSegment,
                                     onClick = { onSegmentChange(false) },
                                     tag = "segment_normal_tabs"
                                 )
                                 SegmentTabPill(
-                                    label = "Private ($incognitoCount)",
+                                    label = "${strings.privateMode} ($incognitoCount)",
                                     selected = isIncognitoSegment,
                                     onClick = { onSegmentChange(true) },
                                     tag = "segment_incognito_tabs"
@@ -333,7 +335,7 @@ fun TabSwitcherScreen(
                             Box(modifier = Modifier.weight(1f)) {
                                 if (searchQuery.isEmpty()) {
                                     Text(
-                                        text = "Search tabs",
+                                        text = strings.searchTabsHint,
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -380,7 +382,7 @@ fun TabSwitcherScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         CategoryFilterPill(
-                            label = "All",
+                            label = strings.filterAll,
                             count = allSegmentTabs.size,
                             accentColor = MaterialTheme.colorScheme.primary,
                             showDot = false,
@@ -553,8 +555,8 @@ fun TabSwitcherScreen(
                             Text(
                                 text = when {
                                     activeGroupName != null -> "New in $activeGroupName"
-                                    isIncognitoSegment -> "New Private"
-                                    else -> "New Tab"
+                                    isIncognitoSegment -> strings.privateMode
+                                    else -> strings.newTab
                                 },
                                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                                 maxLines = 1,

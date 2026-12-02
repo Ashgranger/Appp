@@ -78,9 +78,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.BookmarkEntity
-import com.example.data.DownloadEntity
-import com.example.data.DownloadStatus
 import com.example.data.HistoryEntity
+import com.example.localization.LocalAppStrings
 import com.example.ui.components.FavoriteSiteIcon
 import com.example.ui.theme.MonoCodeStyle
 import com.example.ui.theme.ShieldEmerald
@@ -117,8 +116,6 @@ fun LibraryAndDownloadsScreen(
     activeTab: LibraryTab,
     bookmarks: List<BookmarkEntity>,
     history: List<HistoryEntity>,
-    downloads: List<DownloadEntity>,
-    downloadSpeedsById: Map<Long, Long>,
     onTabChange: (LibraryTab) -> Unit,
     onOpenUrl: (String) -> Unit,
     onAddBookmark: (title: String, url: String, folder: String, isSpeedDial: Boolean) -> Unit,
@@ -126,25 +123,14 @@ fun LibraryAndDownloadsScreen(
     onDeleteBookmark: (Long) -> Unit,
     onDeleteHistoryItem: (Long) -> Unit,
     onClearBrowsingData: (clearHistory: Boolean, clearCache: Boolean, clearCookies: Boolean, sinceMillis: Long) -> Unit,
-    onStartManualDownload: (String) -> Unit,
-    onPauseDownload: (Long) -> Unit,
-    onResumeDownload: (Long) -> Unit,
-    onCancelDownload: (Long) -> Unit,
-    onDeleteDownload: (Long) -> Unit,
-    onClearDownloads: () -> Unit,
-    onOpenDownloadedFile: (DownloadEntity) -> Unit,
-    onShareDownloadedFile: (DownloadEntity) -> Unit,
     onClose: () -> Unit
 ) {
+    val strings = LocalAppStrings.current
     var searchQuery by remember { mutableStateOf("") }
     var showAddBookmarkDialog by remember { mutableStateOf(false) }
     var showClearDataDialog by remember { mutableStateOf(false) }
     var historyRangeFilter by remember { mutableStateOf(HistoryRangeFilter.ALL) }
     var selectedBookmarkFolder by remember { mutableStateOf("All") }
-
-    val activeDownloadCount = remember(downloads) {
-        downloads.count { it.downloadStatus == DownloadStatus.DOWNLOADING }
-    }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -185,11 +171,7 @@ fun LibraryAndDownloadsScreen(
                                 .padding(horizontal = 4.dp)
                         ) {
                             Text(
-                                text = when (activeTab) {
-                                    LibraryTab.BOOKMARKS -> "Bookmarks"
-                                    LibraryTab.HISTORY -> "History"
-                                    LibraryTab.DOWNLOADS -> "Downloads"
-                                },
+                                text = strings.libraryTabLabel(activeTab),
                                 style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -197,11 +179,6 @@ fun LibraryAndDownloadsScreen(
                             val subtitle = when (activeTab) {
                                 LibraryTab.BOOKMARKS -> "${bookmarks.size} saved ${if (bookmarks.size == 1) "page" else "pages"}"
                                 LibraryTab.HISTORY -> "${history.size} visited ${if (history.size == 1) "entry" else "entries"}"
-                                LibraryTab.DOWNLOADS -> if (activeDownloadCount > 0) {
-                                    "${downloads.size} files • $activeDownloadCount active"
-                                } else {
-                                    "${downloads.size} saved ${if (downloads.size == 1) "file" else "files"}"
-                                }
                             }
                             Text(
                                 text = subtitle,
@@ -237,20 +214,6 @@ fun LibraryAndDownloadsScreen(
                                     Icon(Icons.Rounded.DeleteSweep, contentDescription = "Clear browsing data")
                                 }
                             }
-                            LibraryTab.DOWNLOADS -> {
-                                if (downloads.isNotEmpty()) {
-                                    FilledTonalIconButton(
-                                        onClick = onClearDownloads,
-                                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-                                            contentColor = MaterialTheme.colorScheme.onSurface
-                                        ),
-                                        modifier = Modifier.minimumInteractiveComponentSize()
-                                    ) {
-                                        Icon(Icons.Rounded.DeleteSweep, contentDescription = "Clear download log")
-                                    }
-                                }
-                            }
                         }
                     }
 
@@ -259,8 +222,6 @@ fun LibraryAndDownloadsScreen(
                         activeTab = activeTab,
                         bookmarksCount = bookmarks.size,
                         historyCount = history.size,
-                        downloadsCount = downloads.size,
-                        hasActiveDownloads = activeDownloadCount > 0,
                         onTabChange = onTabChange,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -275,7 +236,6 @@ fun LibraryAndDownloadsScreen(
                         placeholder = when (activeTab) {
                             LibraryTab.BOOKMARKS -> "Search bookmarks & folders..."
                             LibraryTab.HISTORY -> "Search browsing history..."
-                            LibraryTab.DOWNLOADS -> "Search files, APKs, or URLs..."
                         },
                         onQueryChange = { searchQuery = it },
                         modifier = Modifier
@@ -321,21 +281,6 @@ fun LibraryAndDownloadsScreen(
                             onOpenUrl = onOpenUrl,
                             onDeleteHistoryItem = onDeleteHistoryItem,
                             onOpenClearDialog = { showClearDataDialog = true }
-                        )
-                    }
-
-                    LibraryTab.DOWNLOADS -> {
-                        DownloadsManagerContent(
-                            downloads = downloads,
-                            speedsById = downloadSpeedsById,
-                            searchQuery = searchQuery,
-                            onStartManualDownload = onStartManualDownload,
-                            onPauseDownload = onPauseDownload,
-                            onResumeDownload = onResumeDownload,
-                            onCancelDownload = onCancelDownload,
-                            onDeleteDownload = onDeleteDownload,
-                            onOpenFile = onOpenDownloadedFile,
-                            onShareFile = onShareDownloadedFile
                         )
                     }
                 }
@@ -399,10 +344,10 @@ fun LibraryAndDownloadsScreen(
                         showAddBookmarkDialog = false
                     },
                     enabled = url.isNotBlank()
-                ) { Text("Save") }
+                ) { Text(strings.save) }
             },
             dismissButton = {
-                TextButton(onClick = { showAddBookmarkDialog = false }) { Text("Cancel") }
+                TextButton(onClick = { showAddBookmarkDialog = false }) { Text(strings.cancel) }
             }
         )
     }
@@ -489,10 +434,10 @@ fun LibraryAndDownloadsScreen(
                         showClearDataDialog = false
                     },
                     enabled = clearHist || clearCache || clearCookies
-                ) { Text("Clear Data") }
+                ) { Text(strings.clearData) }
             },
             dismissButton = {
-                TextButton(onClick = { showClearDataDialog = false }) { Text("Cancel") }
+                TextButton(onClick = { showClearDataDialog = false }) { Text(strings.cancel) }
             }
         )
     }
@@ -530,8 +475,6 @@ private fun LibrarySegmentedTabBar(
     activeTab: LibraryTab,
     bookmarksCount: Int,
     historyCount: Int,
-    downloadsCount: Int,
-    hasActiveDownloads: Boolean,
     onTabChange: (LibraryTab) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -559,10 +502,10 @@ private fun LibrarySegmentedTabBar(
                     animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
                     label = "tab_fg_${tab.name}"
                 )
+                val strings = LocalAppStrings.current
                 val (label, icon, count) = when (tab) {
-                    LibraryTab.BOOKMARKS -> Triple("Bookmarks", Icons.Rounded.Bookmarks, bookmarksCount)
-                    LibraryTab.HISTORY -> Triple("History", Icons.Rounded.History, historyCount)
-                    LibraryTab.DOWNLOADS -> Triple("Downloads", Icons.Rounded.Download, downloadsCount)
+                    LibraryTab.BOOKMARKS -> Triple(strings.bookmarks, Icons.Rounded.Bookmarks, bookmarksCount)
+                    LibraryTab.HISTORY -> Triple(strings.history, Icons.Rounded.History, historyCount)
                 }
 
                 Surface(
@@ -584,23 +527,12 @@ private fun LibrarySegmentedTabBar(
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Box {
-                            Icon(
-                                imageVector = icon,
-                                contentDescription = null,
-                                tint = contentColor,
-                                modifier = Modifier.size(17.dp)
-                            )
-                            if (tab == LibraryTab.DOWNLOADS && hasActiveDownloads) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(7.dp)
-                                        .align(Alignment.TopEnd)
-                                        .clip(CircleShape)
-                                        .background(ShieldEmerald)
-                                )
-                            }
-                        }
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = contentColor,
+                            modifier = Modifier.size(17.dp)
+                        )
                         Spacer(Modifier.width(5.dp))
                         Text(
                             text = label,
@@ -925,7 +857,7 @@ private fun HistoryHeroCard(
                     modifier = Modifier.size(16.dp)
                 )
                 Spacer(Modifier.width(6.dp))
-                Text("Clear", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold))
+                Text(LocalAppStrings.current.clear, style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold))
             }
         }
     }
