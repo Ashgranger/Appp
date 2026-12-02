@@ -16,12 +16,18 @@ import com.example.data.BrowserPreferencesStore
 import com.example.data.BrowserRepository
 import com.example.data.EncryptedPasswordStore
 import com.example.data.FeedbackStore
+import com.example.data.PersistedTabEntity
+import com.example.data.PersistedTabGroupEntity
 import com.example.data.ReadingListEntity
 import com.example.data.SavedCredential
+import com.example.data.SearchQueryHistoryEntity
 import com.example.data.SitePermissionEntity
 import com.example.data.SitePermissionPolicy
 import com.example.data.SwiftWebDatabase
 import com.example.data.TabLayoutMode
+import com.example.engine.BrowserMediaCommand
+import com.example.engine.BrowserMediaHub
+import com.example.engine.BrowserMediaSource
 import com.example.engine.NewsCategory
 import com.example.engine.NewsFeedService
 import com.example.engine.OmniboxMathEvaluator
@@ -39,7 +45,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import com.example.localization.AppLanguage
@@ -69,27 +78,69 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val _fullscreenCustomView = MutableStateFlow<Pair<View, WebChromeClient.CustomViewCallback>?>(null)
     val fullscreenCustomView: StateFlow<Pair<View, WebChromeClient.CustomViewCallback>?> = _fullscreenCustomView.asStateFlow()
 
+    private val clipboardPrefs = application.getSharedPreferences("fevro_clipboard_prefs", Context.MODE_PRIVATE)
     private val closedTabUndoBuffer = mutableListOf<ClosedTabRecord>()
     private var lastDismissedMostVisitedHost: String? = null
     private var autocompleteJob: Job? = null
     private var remoteSuggestJob: Job? = null
     private var newsFeedJob: Job? = null
+    private var sessionPersistJob: Job? = null
+    @Volatile
+    private var isSessionRestored = false
     private var pendingBlockedIncrements = 0L
     private var blockedFlushJob: Job? = null
 
     init {
         val initialTab = TabSession(orderIndex = 0)
+        val persistedConsumed = clipboardPrefs.getStringSet("consumed_urls", emptySet())
+            ?.filter { it.isNotBlank() }
+            ?.toSet()
+            .orEmpty()
         _uiState.update {
             it.copy(
                 tabs = listOf(initialTab),
                 activeTabId = initialTab.id,
                 searchEngines = BrowserRepository.BUILT_IN_SEARCH_ENGINES,
-                activeRuleCount = shieldEngine.activeRuleCount()
+                activeRuleCount = shieldEngine.activeRuleCount(),
+                consumedClipboardUrls = persistedConsumed
             )
+        }
+
+        BrowserMediaHub.setCommandHandler { source, tabId, command ->
+            viewModelScope.launch(Dispatchers.Main) {
+                when (source) {
+                    BrowserMediaSource.TTS -> {
+                        when (command) {
+                            BrowserMediaCommand.PLAY -> readerTtsController.play(_uiState.value.readerArticle)
+                            BrowserMediaCommand.PAUSE -> readerTtsController.pause()
+                            BrowserMediaCommand.TOGGLE_PLAY_PAUSE -> ttsTogglePlayPause()
+                            BrowserMediaCommand.NEXT -> ttsSkipNext()
+                            BrowserMediaCommand.PREVIOUS -> ttsSkipPrevious()
+                            BrowserMediaCommand.STOP -> ttsStop()
+                        }
+                    }
+                    BrowserMediaSource.WEB_MEDIA -> {
+                        sessionManager.controlWebMedia(tabId, command)
+                        if (command == BrowserMediaCommand.STOP) {
+                            _uiState.update {
+                                if (it.activeMediaTabId == tabId) {
+                                    it.copy(activeMediaTabId = null, activeMediaTitle = "", isWebMediaPlaying = false)
+                                } else it
+                            }
+                            BrowserMediaHub.stopMedia(getApplication(), BrowserMediaSource.WEB_MEDIA, tabId)
+                        }
+                    }
+                }
+            }
         }
 
         // Pre-warm a standby WebView for instant first navigation
         sessionManager.prewarm()
+
+        viewModelScope.launch {
+            restorePersistedSession()
+            observeTabSessionPersistence()
+        }
 
         viewModelScope.launch {
             repository.ensureSeeded()
@@ -110,6 +161,126 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 refreshNewsFeed(forceRefresh = false)
             }
         }
+    }
+
+    private suspend fun restorePersistedSession() {
+        val (savedGroups, savedTabs) = runCatching {
+            repository.loadPersistedSession()
+        }.getOrDefault(emptyList<PersistedTabGroupEntity>() to emptyList<PersistedTabEntity>())
+
+        if (savedTabs.isNotEmpty()) {
+            val current = _uiState.value
+            val untouchedDefaultTab = current.tabs.size == 1 &&
+                current.tabs.first().isStartPage &&
+                !current.tabs.first().isIncognito
+            if (untouchedDefaultTab) {
+                val restoredGroups = savedGroups.map { g ->
+                    TabGroup(
+                        id = g.id,
+                        name = g.name,
+                        color = TabGroupColor.entries.firstOrNull { it.name == g.colorName } ?: TabGroupColor.COBALT,
+                        isCollapsed = g.isCollapsed,
+                        isIncognito = false
+                    )
+                }
+                val validGroupIds = restoredGroups.map { it.id }.toSet()
+                val restoredTabs = savedTabs.mapIndexed { idx, t ->
+                    TabSession(
+                        id = t.id,
+                        orderIndex = idx,
+                        groupId = t.groupId?.takeIf { it in validGroupIds },
+                        url = t.url,
+                        title = t.title.ifBlank { if (t.url.isBlank()) "New Tab" else t.url },
+                        isIncognito = false,
+                        isDesktopMode = t.isDesktopMode,
+                        textZoomPercent = t.textZoomPercent.coerceIn(50, 200),
+                        parentTabId = t.parentTabId
+                    )
+                }
+                val activeId = savedTabs.firstOrNull { it.isActive }?.id ?: restoredTabs.first().id
+                val activeRestored = restoredTabs.firstOrNull { it.id == activeId } ?: restoredTabs.first()
+
+                _uiState.update { state ->
+                    state.copy(
+                        tabs = restoredTabs,
+                        tabGroups = restoredGroups,
+                        activeTabId = activeRestored.id
+                    )
+                }
+                if (!activeRestored.isStartPage) {
+                    updateTab(activeRestored.id) { it.copy(isLoading = true, progress = 10) }
+                    sessionManager.loadUrl(
+                        tabId = activeRestored.id,
+                        url = activeRestored.url,
+                        isIncognito = false,
+                        isDesktopMode = activeRestored.isDesktopMode,
+                        textZoomPercent = activeRestored.textZoomPercent
+                    )
+                }
+            }
+        }
+        isSessionRestored = true
+    }
+
+    private fun observeTabSessionPersistence() {
+        viewModelScope.launch {
+            _uiState
+                .map { state -> buildSessionSnapshot(state) }
+                .distinctUntilChanged()
+                .drop(1)
+                .collect { (groups, tabs) ->
+                    if (!isSessionRestored) return@collect
+                    sessionPersistJob?.cancel()
+                    sessionPersistJob = viewModelScope.launch {
+                        delay(350L)
+                        repository.savePersistedSession(groups, tabs)
+                    }
+                }
+        }
+    }
+
+    fun persistOpenTabsNow() {
+        if (!isSessionRestored) return
+        val (groups, tabs) = buildSessionSnapshot(_uiState.value)
+        sessionPersistJob?.cancel()
+        viewModelScope.launch {
+            repository.savePersistedSession(groups, tabs)
+        }
+    }
+
+    private fun buildSessionSnapshot(
+        state: BrowserUiState
+    ): Pair<List<PersistedTabGroupEntity>, List<PersistedTabEntity>> {
+        // Strictly never persist Incognito tabs or Incognito tab groups to disk
+        val normalGroups = state.tabGroups
+            .filterNot { it.isIncognito }
+            .mapIndexed { idx, g ->
+                PersistedTabGroupEntity(
+                    id = g.id,
+                    name = g.name,
+                    colorName = g.color.name,
+                    isCollapsed = g.isCollapsed,
+                    orderIndex = idx
+                )
+            }
+        val validGroupIds = normalGroups.map { it.id }.toSet()
+        val normalTabs = state.tabs
+            .filterNot { it.isIncognito }
+            .sortedBy { it.orderIndex }
+            .mapIndexed { idx, t ->
+                PersistedTabEntity(
+                    id = t.id,
+                    orderIndex = idx,
+                    groupId = t.groupId?.takeIf { it in validGroupIds },
+                    url = t.url,
+                    title = t.title,
+                    isDesktopMode = t.isDesktopMode,
+                    textZoomPercent = t.textZoomPercent,
+                    parentTabId = t.parentTabId,
+                    isActive = t.id == state.activeTabId
+                )
+            }
+        return normalGroups to normalTabs
     }
 
     fun selectNewsCategory(category: NewsCategory) {
@@ -168,7 +339,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     val nextState = state.copy(
                         preferences = prefs,
                         activeRuleCount = shieldEngine.activeRuleCount(),
-                        mostVisitedSites = computeMostVisitedSites(state.history, prefs.dismissedMostVisitedHosts)
+                        mostVisitedSites = computeMostVisitedSites(
+                            history = state.history,
+                            dismissedHosts = prefs.dismissedMostVisitedHosts,
+                            searchEngines = state.searchEngines
+                        )
                     )
                     nextState.copy(autofillMatchesForActiveTab = computeAutofillMatches(nextState))
                 }
@@ -192,7 +367,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 _uiState.update { state ->
                     state.copy(
                         history = list,
-                        mostVisitedSites = computeMostVisitedSites(list, state.preferences.dismissedMostVisitedHosts)
+                        mostVisitedSites = computeMostVisitedSites(
+                            history = list,
+                            dismissedHosts = state.preferences.dismissedMostVisitedHosts,
+                            searchEngines = state.searchEngines
+                        )
                     )
                 }
             }
@@ -231,7 +410,21 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
         viewModelScope.launch {
             repository.allSearchEnginesFlow.collect { engines ->
-                _uiState.update { it.copy(searchEngines = engines) }
+                _uiState.update { state ->
+                    state.copy(
+                        searchEngines = engines,
+                        mostVisitedSites = computeMostVisitedSites(
+                            history = state.history,
+                            dismissedHosts = state.preferences.dismissedMostVisitedHosts,
+                            searchEngines = engines
+                        )
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
+            repository.mostSearchedFlow.collect { queries ->
+                _uiState.update { it.copy(mostSearchedQueries = queries) }
             }
         }
         viewModelScope.launch {
@@ -314,6 +507,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         autocompleteJob = viewModelScope.launch {
             delay(45)
             val state = _uiState.value
+            val targetEngine = overrideEngineId?.let { id ->
+                state.searchEngines.firstOrNull { it.id == id }
+            } ?: state.activeSearchEngine
+
             val matchingTabs = state.tabs
                 .filter { tab ->
                     tab.id != state.activeTabId &&
@@ -322,6 +519,23 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                             tab.url.contains(trimmed, ignoreCase = true))
                 }
                 .take(3)
+
+            val isIncognito = state.activeTab?.isIncognito == true
+            val mostSearchedMatches = if (isIncognito) {
+                emptyList()
+            } else {
+                state.mostSearchedQueries
+                    .filter { it.query.contains(trimmed, ignoreCase = true) }
+                    .take(4)
+                    .map {
+                        OmniboxSuggestion(
+                            title = it.query,
+                            url = "",
+                            kind = SuggestionKind.MOST_SEARCHED,
+                            engineName = targetEngine.name
+                        )
+                    }
+            }
 
             val bookmarkMatches = state.bookmarks.filter {
                 it.title.contains(trimmed, ignoreCase = true) || it.url.contains(trimmed, ignoreCase = true)
@@ -333,8 +547,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 .take(4)
                 .map { OmniboxSuggestion(it.title, it.url, kind = SuggestionKind.HISTORY) }
 
-            val localMatches = bookmarkMatches + historyMatches
-            val isIncognito = state.activeTab?.isIncognito == true
+            val localMatches = mostSearchedMatches + bookmarkMatches + historyMatches
             val shouldFetchRemote = !isIncognito &&
                 state.preferences.searchSuggestionsEnabled &&
                 SearchSuggestionService.shouldFetchRemoteSuggestions(trimmed)
@@ -349,10 +562,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             }
 
             if (shouldFetchRemote) {
-                val targetEngine = overrideEngineId?.let { id ->
-                    state.searchEngines.firstOrNull { it.id == id }
-                } ?: state.activeSearchEngine
-
                 remoteSuggestJob = viewModelScope.launch {
                     delay(140)
                     val remoteTerms = searchSuggestionService.fetchSuggestions(
@@ -378,7 +587,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     _uiState.update { current ->
                         if (current.omniboxQuery.trim() != trimmed) current
                         else current.copy(
-                            omniboxSuggestions = localMatches + webSuggestions,
+                            omniboxSuggestions = mostSearchedMatches + webSuggestions + bookmarkMatches + historyMatches,
                             isLoadingRemoteSuggestions = false
                         )
                     }
@@ -438,10 +647,23 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             } else {
                 state.activeSearchEngine
             }
-            analyticsTracker.recordSearch(engine.id, state.activeTab?.isIncognito == true)
+            val isIncognito = state.activeTab?.isIncognito == true
+            analyticsTracker.recordSearch(engine.id, isIncognito)
+            if (!isIncognito) {
+                viewModelScope.launch { repository.recordSearchQuery(trimmed) }
+            }
         }
         val resolvedUrl = resolveInputToUrl(trimmed, overrideEngineId)
         navigateActiveTab(resolvedUrl)
+    }
+
+    fun deleteMostSearchedQuery(normalizedQuery: String) {
+        viewModelScope.launch { repository.deleteSearchQuery(normalizedQuery) }
+    }
+
+    fun clearMostSearchedQueries() {
+        viewModelScope.launch { repository.clearSearchHistory() }
+        showMessage("Cleared search history")
     }
 
     fun resolveInputToUrl(input: String, overrideEngineId: String? = null): String {
@@ -629,21 +851,36 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             sessionManager.stopLoading(tab.id)
             updateTab(tab.id) { it.copy(isLoading = false, progress = 0) }
         } else {
-            updateTab(tab.id) {
-                it.copy(
-                    hasError = false,
-                    errorDescription = "",
-                    isSecurityBlocked = false,
-                    securityBlockTitle = "",
-                    isLoading = true,
-                    progress = 12,
-                    blockedCount = 0,
-                    strippedParamsCount = 0,
-                    popupsBlockedCount = 0
-                )
-            }
-            sessionManager.reload(tab.id)
+            reloadActiveTab()
         }
+    }
+
+    fun reloadActiveTab() {
+        val tab = _uiState.value.activeTab ?: return
+        if (tab.isStartPage) return
+        updateTab(tab.id) {
+            it.copy(
+                hasError = false,
+                errorDescription = "",
+                isSecurityBlocked = false,
+                securityBlockTitle = "",
+                isLoading = true,
+                progress = 12,
+                blockedCount = 0,
+                strippedParamsCount = 0,
+                popupsBlockedCount = 0
+            )
+        }
+        sessionManager.reload(tab.id)
+    }
+
+    fun markClipboardUrlConsumed(url: String) {
+        val clean = url.trim()
+        if (clean.isEmpty()) return
+        val updated = (_uiState.value.consumedClipboardUrls + clean).toList().takeLast(24).toSet()
+        if (updated == _uiState.value.consumedClipboardUrls) return
+        _uiState.update { it.copy(consumedClipboardUrls = updated) }
+        clipboardPrefs.edit().putStringSet("consumed_urls", updated).apply()
     }
 
     fun openTabHistorySheet() {
@@ -819,6 +1056,17 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             )
             updated.copy(autofillMatchesForActiveTab = computeAutofillMatches(updated))
         }
+        val selectedTab = _uiState.value.tabs.firstOrNull { it.id == tabId }
+        if (selectedTab != null && !selectedTab.isStartPage && !sessionManager.hasWebView(tabId)) {
+            updateTab(tabId) { it.copy(isLoading = true, progress = 10) }
+            sessionManager.loadUrl(
+                tabId = selectedTab.id,
+                url = selectedTab.url,
+                isIncognito = selectedTab.isIncognito,
+                isDesktopMode = selectedTab.isDesktopMode,
+                textZoomPercent = selectedTab.textZoomPercent
+            )
+        }
         sessionManager.syncCookiePolicyForActiveTab(targetIncognito)
         sessionManager.pauseInactiveTabs(tabId)
     }
@@ -842,7 +1090,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             }
         )
 
-        closing.forEach { sessionManager.destroyTab(it.id) }
+        closing.forEach { closed ->
+            sessionManager.destroyTab(closed.id)
+            if (state.activeMediaTabId == closed.id) {
+                BrowserMediaHub.stopMedia(getApplication(), BrowserMediaSource.WEB_MEDIA, closed.id)
+            }
+        }
 
         val remaining = state.tabs.filterNot { it.id in tabIds }
             .mapIndexed { idx, tab -> tab.copy(orderIndex = idx) }
@@ -1501,6 +1754,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val state = _uiState.value
         closedTabUndoBuffer.clear()
         state.tabs.forEach { sessionManager.destroyTab(it.id) }
+        BrowserMediaHub.stopMedia(getApplication())
         sessionManager.clearAllBrowserCacheAndCookies(clearCookies = true)
         sessionManager.purgeIncognitoSessionData()
 
@@ -1526,6 +1780,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
         viewModelScope.launch(Dispatchers.IO) {
             repository.clearAllHistory()
+            repository.clearSearchHistory()
         }
         sessionManager.prewarm()
     }
@@ -1632,13 +1887,21 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     private fun computeMostVisitedSites(
         history: List<com.example.data.HistoryEntity>,
-        dismissedHosts: Set<String>
+        dismissedHosts: Set<String>,
+        searchEngines: List<SearchEngine> = _uiState.value.searchEngines
     ): List<MostVisitedSite> {
         if (history.isEmpty()) return emptyList()
+        val configuredSearchHosts = searchEngines.mapNotNull { engine ->
+            val h = SwiftShieldEngine.normalizeHost(engine.searchUrlTemplate)
+            // Keep Wikipedia articles eligible unless the URL is a search query page
+            if (h.isBlank() || h.endsWith("wikipedia.org")) null else h
+        }.toSet()
+
         val grouped = LinkedHashMap<String, MutableList<com.example.data.HistoryEntity>>()
         for (entry in history) {
             val host = SwiftShieldEngine.normalizeHost(entry.url)
             if (host.isBlank() || host in dismissedHosts) continue
+            if (isSearchEngineEntry(host, entry.url, configuredSearchHosts)) continue
             grouped.getOrPut(host) { mutableListOf() }.add(entry)
         }
         return grouped.entries.map { (host, visits) ->
@@ -1655,13 +1918,37 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             )
         }
             .sortedWith(compareByDescending<MostVisitedSite> { it.visitCount }.thenByDescending { it.lastVisitedAt })
-            .take(8)
+            .take(10)
+    }
+
+    private fun isSearchEngineEntry(
+        host: String,
+        url: String,
+        configuredSearchHosts: Set<String>
+    ): Boolean {
+        val h = host.lowercase()
+        val u = url.lowercase()
+        if (h in configuredSearchHosts) return true
+        if (h in SEARCH_ENGINE_EXACT_HOSTS) return true
+        if (SEARCH_ENGINE_DOMAIN_PREFIXES.any { prefix -> h == prefix || h.startsWith("$prefix.") || h.contains(".$prefix.") }) {
+            return true
+        }
+        // Exclude Wikipedia search results pages while keeping normal Wikipedia articles
+        if (h.endsWith("wikipedia.org") && (u.contains("search=") || u.contains("special:search"))) {
+            return true
+        }
+        return false
     }
 
     fun clearBrowsingData(clearHistory: Boolean, clearCache: Boolean, clearCookies: Boolean, sinceMillis: Long = 0L) {
         viewModelScope.launch {
             if (clearHistory) {
-                if (sinceMillis > 0L) repository.clearHistorySince(sinceMillis) else repository.clearAllHistory()
+                if (sinceMillis > 0L) {
+                    repository.clearHistorySince(sinceMillis)
+                } else {
+                    repository.clearAllHistory()
+                    repository.clearSearchHistory()
+                }
             }
             if (clearCache || clearCookies) {
                 sessionManager.clearAllBrowserCacheAndCookies(clearCookies = clearCookies)
@@ -2450,14 +2737,128 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         updateTab(tabId) { it.copy(isReaderEligible = eligible) }
     }
 
+    override fun onFileChooserRequested(request: PendingFileChooserRequest) {
+        _uiState.update { it.copy(pendingFileChooser = request) }
+    }
+
+    fun resolveFileChooser(requestId: String, uris: Array<Uri>?) {
+        _uiState.update {
+            if (it.pendingFileChooser?.id == requestId) it.copy(pendingFileChooser = null) else it
+        }
+        sessionManager.resolveFileChooser(requestId, uris)
+    }
+
+    override fun onWebDialogRequested(dialog: PendingWebDialog) {
+        _uiState.update { it.copy(pendingWebDialog = dialog) }
+    }
+
+    fun resolveJsAlert(dialogId: String) {
+        _uiState.update {
+            if (it.pendingWebDialog?.id == dialogId) it.copy(pendingWebDialog = null) else it
+        }
+        sessionManager.resolveJsAlert(dialogId)
+    }
+
+    fun resolveJsConfirm(dialogId: String, confirmed: Boolean) {
+        _uiState.update {
+            if (it.pendingWebDialog?.id == dialogId) it.copy(pendingWebDialog = null) else it
+        }
+        sessionManager.resolveJsConfirm(dialogId, confirmed)
+    }
+
+    fun resolveJsPrompt(dialogId: String, value: String?) {
+        _uiState.update {
+            if (it.pendingWebDialog?.id == dialogId) it.copy(pendingWebDialog = null) else it
+        }
+        sessionManager.resolveJsPrompt(dialogId, value)
+    }
+
+    fun resolveHttpAuth(dialogId: String, username: String?, password: String?) {
+        _uiState.update {
+            if (it.pendingWebDialog?.id == dialogId) it.copy(pendingWebDialog = null) else it
+        }
+        sessionManager.resolveHttpAuth(dialogId, username, password)
+    }
+
+    override fun onWebMediaStateChanged(
+        tabId: String,
+        isPlaying: Boolean,
+        isEnded: Boolean,
+        title: String,
+        subtitle: String
+    ) {
+        val tab = _uiState.value.tabs.firstOrNull { it.id == tabId }
+        val resolvedTitle = title.ifBlank { tab?.title.orEmpty() }.ifBlank { "Web Media" }
+        val resolvedSubtitle = subtitle.ifBlank { tab?.displayHost.orEmpty() }.ifBlank { "Fevro Browser" }
+        if (isEnded) {
+            _uiState.update {
+                if (it.activeMediaTabId == tabId) {
+                    it.copy(activeMediaTabId = null, activeMediaTitle = "", isWebMediaPlaying = false)
+                } else it
+            }
+            BrowserMediaHub.stopMedia(getApplication(), BrowserMediaSource.WEB_MEDIA, tabId)
+            return
+        }
+        _uiState.update {
+            it.copy(
+                activeMediaTabId = tabId,
+                activeMediaTitle = resolvedTitle,
+                isWebMediaPlaying = isPlaying
+            )
+        }
+        BrowserMediaHub.updateMedia(
+            context = getApplication(),
+            source = BrowserMediaSource.WEB_MEDIA,
+            tabId = tabId,
+            title = resolvedTitle,
+            subtitle = resolvedSubtitle,
+            isPlaying = isPlaying,
+            supportsSkip = true
+        )
+    }
+
     override fun onCleared() {
         super.onCleared()
+        downloadEngine.release()
         readerTtsController.release()
+        BrowserMediaHub.stopMedia(getApplication())
         sessionManager.destroyAll()
     }
 
     companion object {
         private const val TAG = "BrowserViewModel"
+
+        private val SEARCH_ENGINE_EXACT_HOSTS = setOf(
+            "duckduckgo.com",
+            "html.duckduckgo.com",
+            "lite.duckduckgo.com",
+            "bing.com",
+            "search.brave.com",
+            "search.yahoo.com",
+            "yahoo.com",
+            "ecosia.org",
+            "startpage.com",
+            "qwant.com",
+            "baidu.com",
+            "kagi.com",
+            "perplexity.ai",
+            "ask.com",
+            "search.aol.com",
+            "metager.org",
+            "mojeek.com",
+            "swisscows.com",
+            "dogpile.com",
+            "presearch.com",
+            "you.com",
+            "naver.com",
+            "search.naver.com"
+        )
+
+        private val SEARCH_ENGINE_DOMAIN_PREFIXES = listOf(
+            "google",
+            "yandex",
+            "searx"
+        )
 
         internal fun parseReaderJson(jsonStr: String?, url: String, fallbackTitle: String): ReaderArticle? {
             if (jsonStr.isNullOrBlank()) return null

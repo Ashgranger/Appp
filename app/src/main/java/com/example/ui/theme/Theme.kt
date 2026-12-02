@@ -95,7 +95,7 @@ private fun buildDarkScheme(accent: AccentPreset, isAmoled: Boolean) = darkColor
 
 @Composable
 fun SwiftWebTheme(
-    themeMode: ThemeMode = ThemeMode.AMOLED,
+    themeMode: ThemeMode = ThemeMode.SYSTEM,
     useDynamicColor: Boolean = false,
     accentPreset: AccentPreset = AccentPreset.COBALT,
     isIncognito: Boolean = false,

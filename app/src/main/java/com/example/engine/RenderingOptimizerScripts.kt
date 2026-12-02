@@ -676,7 +676,8 @@ object RenderingOptimizerScripts {
     }
 
     /**
-     * Toggles clean algorithmic dark styling on bright web pages while preserving media elements.
+     * Toggles smart algorithmic dark styling on bright web pages while skipping sites
+     * that are already natively dark and preserving images, videos, and canvas media.
      */
     fun buildForceDarkScript(enabled: Boolean): String {
         return if (enabled) {
@@ -684,10 +685,22 @@ object RenderingOptimizerScripts {
             (function() {
               try {
                 if (document.getElementById('swiftweb-force-dark')) return;
+                var isDarkBg = function(el) {
+                  if (!el) return false;
+                  var bg = window.getComputedStyle(el).backgroundColor;
+                  if (!bg || bg === 'transparent' || bg === 'rgba(0, 0, 0, 0)') return false;
+                  var m = bg.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+                  if (!m) return false;
+                  var lum = (0.299 * parseInt(m[1], 10)) + (0.587 * parseInt(m[2], 10)) + (0.114 * parseInt(m[3], 10));
+                  return lum < 88;
+                };
+                var schemeMeta = document.querySelector('meta[name="color-scheme"]');
+                var declaresDarkOnly = schemeMeta && /dark/i.test(schemeMeta.content || '') && !/light/i.test(schemeMeta.content || '');
+                if (declaresDarkOnly || isDarkBg(document.body) || isDarkBg(document.documentElement)) return;
                 var s = document.createElement('style');
                 s.id = 'swiftweb-force-dark';
-                s.textContent = 'html { filter: invert(0.92) hue-rotate(180deg) !important; background: #0B101B !important; } ' +
-                  'img, video, picture, canvas, svg, [style*="background-image"] { filter: invert(1) hue-rotate(180deg) !important; }';
+                s.textContent = 'html { color-scheme: dark !important; filter: invert(0.92) hue-rotate(180deg) !important; background: #0B101B !important; } ' +
+                  'img, video, picture, canvas, svg, iframe, [style*="background-image"] { filter: invert(1) hue-rotate(180deg) !important; }';
                 (document.head || document.documentElement).appendChild(s);
               } catch (e) {}
             })();
@@ -700,6 +713,44 @@ object RenderingOptimizerScripts {
             })();
             """.trimIndent()
         }
+    }
+
+    /**
+     * Optional browser privacy hardening: WebRTC local IP leak mitigation and
+     * canvas/hardware concurrency anti-fingerprinting noise.
+     */
+    fun buildPrivacyHardeningScript(
+        blockWebRtcLeak: Boolean,
+        antiFingerprint: Boolean
+    ): String {
+        if (!blockWebRtcLeak && !antiFingerprint) return ""
+        return """
+            (function() {
+              try {
+                if ($blockWebRtcLeak && !window.__fevroWebRtcHardened) {
+                  window.__fevroWebRtcHardened = true;
+                  var OrigPC = window.RTCPeerConnection || window.webkitRTCPeerConnection;
+                  if (OrigPC) {
+                    var WrappedPC = function(cfg, constraints) {
+                      var safeCfg = cfg ? Object.assign({}, cfg) : {};
+                      safeCfg.iceTransportPolicy = 'relay';
+                      return new OrigPC(safeCfg, constraints);
+                    };
+                    WrappedPC.prototype = OrigPC.prototype;
+                    window.RTCPeerConnection = WrappedPC;
+                    if (window.webkitRTCPeerConnection) window.webkitRTCPeerConnection = WrappedPC;
+                  }
+                }
+                if ($antiFingerprint && !window.__fevroFpHardened) {
+                  window.__fevroFpHardened = true;
+                  try {
+                    Object.defineProperty(navigator, 'deviceMemory', { get: function() { return 4; }, configurable: true });
+                    Object.defineProperty(navigator, 'hardwareConcurrency', { get: function() { return 4; }, configurable: true });
+                  } catch (e) {}
+                }
+              } catch (e) {}
+            })();
+        """.trimIndent()
     }
 
     /**

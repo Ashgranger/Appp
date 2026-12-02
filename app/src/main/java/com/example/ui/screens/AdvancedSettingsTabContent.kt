@@ -102,6 +102,15 @@ internal fun LazyListScope.advancedSettingsSection(
     }
     item {
         SettingSwitchRow(
+            title = "Hardware GPU Acceleration",
+            subtitle = "Use GPU compositing for smooth scrolling and video playback",
+            checked = preferences.hardwareAcceleration,
+            onCheckedChange = { v -> onUpdatePreferences { it.copy(hardwareAcceleration = v) } },
+            tag = "adv_hardware_acceleration"
+        )
+    }
+    item {
+        SettingSwitchRow(
             title = "Open Links in External Apps",
             subtitle = "Allow mailto:, tel:, maps, and verified app deep links to launch installed apps",
             checked = preferences.openLinksInExternalApps,
@@ -179,7 +188,11 @@ internal fun LazyListScope.advancedSettingsSection(
 
     item { SettingsSectionTitle("Engine Diagnostics") }
     item {
-        EngineDiagnosticsCard(diagnostics = diagnostics, webViewDebugEnabled = preferences.webViewDebuggingEnabled)
+        EngineDiagnosticsCard(
+            diagnostics = diagnostics,
+            webViewDebugEnabled = preferences.webViewDebuggingEnabled,
+            activeDnsLabel = preferences.secureDnsProvider.label
+        )
     }
 
     item { SettingsSectionTitle("Reset") }
@@ -206,7 +219,8 @@ internal fun LazyListScope.advancedSettingsSection(
 @Composable
 private fun EngineDiagnosticsCard(
     diagnostics: EngineDiagnosticsInfo,
-    webViewDebugEnabled: Boolean
+    webViewDebugEnabled: Boolean,
+    activeDnsLabel: String
 ) {
     val webViewPackage = remember {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -244,6 +258,7 @@ private fun EngineDiagnosticsCard(
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
             DiagnosticMetricRow("Engine Package", providerName)
             DiagnosticMetricRow("Engine Version", providerVersion)
+            DiagnosticMetricRow("Secure DNS", activeDnsLabel)
             DiagnosticMetricRow("Android API", "API ${Build.VERSION.SDK_INT} (${Build.VERSION.RELEASE})")
             DiagnosticMetricRow("Open Tabs", diagnostics.openTabsCount.toString())
             DiagnosticMetricRow("Active Shield Rules", diagnostics.activeFilterRules.toString())

@@ -9,6 +9,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
+import com.example.engine.SecureDnsResolver
 import okhttp3.ConnectionSpec
 import okhttp3.CookieJar
 import okhttp3.OkHttpClient
@@ -35,9 +36,12 @@ class BrowserRepository(
     private val customEngineDao = database.customSearchEngineDao()
     private val sitePermissionDao = database.sitePermissionDao()
     private val readingListDao = database.readingListDao()
+    private val tabSessionDao = database.tabSessionDao()
+    private val searchHistoryDao = database.searchHistoryDao()
 
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
+            .dns(SecureDnsResolver)
             .connectionSpecs(listOf(ConnectionSpec.MODERN_TLS))
             .cookieJar(CookieJar.NO_COOKIES)
             .connectTimeout(12, TimeUnit.SECONDS)
@@ -58,6 +62,7 @@ class BrowserRepository(
     val allowlistFlow: Flow<List<ShieldAllowlistEntity>> = allowlistDao.observeAll()
     val sitePermissionsFlow: Flow<List<SitePermissionEntity>> = sitePermissionDao.observeAll()
     val readingListFlow: Flow<List<ReadingListEntity>> = readingListDao.observeAll()
+    val mostSearchedFlow: Flow<List<SearchQueryHistoryEntity>> = searchHistoryDao.observeMostSearched()
 
     val allSearchEnginesFlow: Flow<List<SearchEngine>> = customEngineDao.observeAll().map { custom ->
         BUILT_IN_SEARCH_ENGINES + custom.map {
@@ -354,6 +359,56 @@ class BrowserRepository(
     suspend fun deleteReadingListItem(id: Long) = readingListDao.deleteById(id)
     suspend fun deleteReadingListByUrl(url: String) = readingListDao.deleteByUrl(url)
     suspend fun clearReadReadingListItems() = readingListDao.clearReadItems()
+
+    // --- Persisted Open Tabs & Tab Groups ---
+    suspend fun loadPersistedSession(): Pair<List<PersistedTabGroupEntity>, List<PersistedTabEntity>> =
+        withContext(Dispatchers.IO) {
+            val groups = tabSessionDao.getAllGroupsOnce()
+            val tabs = tabSessionDao.getAllTabsOnce()
+            groups to tabs
+        }
+
+    suspend fun savePersistedSession(
+        groups: List<PersistedTabGroupEntity>,
+        tabs: List<PersistedTabEntity>
+    ) = withContext(Dispatchers.IO) {
+        tabSessionDao.replaceSession(groups, tabs)
+    }
+
+    // --- Search Query History ("Most Searched") ---
+    suspend fun recordSearchQuery(rawQuery: String) = withContext(Dispatchers.IO) {
+        val clean = rawQuery.trim()
+        if (clean.length < 2) return@withContext
+        val normalized = clean.lowercase().replace(Regex("\\s+"), " ")
+        val existing = searchHistoryDao.findByNormalized(normalized)
+        val now = System.currentTimeMillis()
+        if (existing != null) {
+            searchHistoryDao.upsert(
+                existing.copy(
+                    query = clean,
+                    searchCount = existing.searchCount + 1,
+                    lastSearchedAt = now
+                )
+            )
+        } else {
+            searchHistoryDao.upsert(
+                SearchQueryHistoryEntity(
+                    normalizedQuery = normalized,
+                    query = clean,
+                    searchCount = 1,
+                    lastSearchedAt = now
+                )
+            )
+        }
+    }
+
+    suspend fun deleteSearchQuery(normalizedQuery: String) = withContext(Dispatchers.IO) {
+        searchHistoryDao.deleteByNormalized(normalizedQuery)
+    }
+
+    suspend fun clearSearchHistory() = withContext(Dispatchers.IO) {
+        searchHistoryDao.clearAll()
+    }
 
     companion object {
         val BUILT_IN_SEARCH_ENGINES = listOf(

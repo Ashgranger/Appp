@@ -159,3 +159,33 @@ data class ReadingListEntity(
     val savedAt: Long = System.currentTimeMillis()
 )
 
+@Entity(tableName = "tab_groups")
+data class PersistedTabGroupEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val colorName: String,
+    val isCollapsed: Boolean = false,
+    val orderIndex: Int = 0
+)
+
+@Entity(tableName = "open_tabs")
+data class PersistedTabEntity(
+    @PrimaryKey val id: String,
+    val orderIndex: Int,
+    val groupId: String? = null,
+    val url: String = "",
+    val title: String = "New Tab",
+    val isDesktopMode: Boolean = false,
+    val textZoomPercent: Int = 100,
+    val parentTabId: String? = null,
+    val isActive: Boolean = false
+)
+
+@Entity(tableName = "search_history")
+data class SearchQueryHistoryEntity(
+    @PrimaryKey val normalizedQuery: String,
+    val query: String,
+    val searchCount: Int = 1,
+    val lastSearchedAt: Long = System.currentTimeMillis()
+)
+

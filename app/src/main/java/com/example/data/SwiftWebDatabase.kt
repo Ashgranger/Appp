@@ -18,9 +18,12 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ShieldAllowlistEntity::class,
         CustomSearchEngineEntity::class,
         SitePermissionEntity::class,
-        ReadingListEntity::class
+        ReadingListEntity::class,
+        PersistedTabGroupEntity::class,
+        PersistedTabEntity::class,
+        SearchQueryHistoryEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class SwiftWebDatabase : RoomDatabase() {
@@ -32,6 +35,8 @@ abstract class SwiftWebDatabase : RoomDatabase() {
     abstract fun customSearchEngineDao(): CustomSearchEngineDao
     abstract fun sitePermissionDao(): SitePermissionDao
     abstract fun readingListDao(): ReadingListDao
+    abstract fun tabSessionDao(): TabSessionDao
+    abstract fun searchHistoryDao(): SearchHistoryDao
 
     companion object {
         @Volatile
@@ -80,6 +85,50 @@ abstract class SwiftWebDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `tab_groups` (
+                        `id` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `colorName` TEXT NOT NULL,
+                        `isCollapsed` INTEGER NOT NULL,
+                        `orderIndex` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `open_tabs` (
+                        `id` TEXT NOT NULL,
+                        `orderIndex` INTEGER NOT NULL,
+                        `groupId` TEXT,
+                        `url` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `isDesktopMode` INTEGER NOT NULL,
+                        `textZoomPercent` INTEGER NOT NULL,
+                        `parentTabId` TEXT,
+                        `isActive` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `search_history` (
+                        `normalizedQuery` TEXT NOT NULL,
+                        `query` TEXT NOT NULL,
+                        `searchCount` INTEGER NOT NULL,
+                        `lastSearchedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`normalizedQuery`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): SwiftWebDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -87,7 +136,7 @@ abstract class SwiftWebDatabase : RoomDatabase() {
                     SwiftWebDatabase::class.java,
                     "swiftweb_local.db"
                 )
-                    .addMigrations(MIGRATION_2_3)
+                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4)
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()
                     .also {

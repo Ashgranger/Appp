@@ -219,3 +219,53 @@ interface ReadingListDao {
     suspend fun clearReadItems()
 }
 
+@Dao
+interface TabSessionDao {
+    @Query("SELECT * FROM open_tabs ORDER BY orderIndex ASC")
+    suspend fun getAllTabsOnce(): List<PersistedTabEntity>
+
+    @Query("SELECT * FROM tab_groups ORDER BY orderIndex ASC")
+    suspend fun getAllGroupsOnce(): List<PersistedTabGroupEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertTabs(tabs: List<PersistedTabEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertGroups(groups: List<PersistedTabGroupEntity>)
+
+    @Query("DELETE FROM open_tabs")
+    suspend fun clearTabs()
+
+    @Query("DELETE FROM tab_groups")
+    suspend fun clearGroups()
+
+    @Transaction
+    suspend fun replaceSession(
+        groups: List<PersistedTabGroupEntity>,
+        tabs: List<PersistedTabEntity>
+    ) {
+        clearTabs()
+        clearGroups()
+        if (groups.isNotEmpty()) insertGroups(groups)
+        if (tabs.isNotEmpty()) insertTabs(tabs)
+    }
+}
+
+@Dao
+interface SearchHistoryDao {
+    @Query("SELECT * FROM search_history ORDER BY searchCount DESC, lastSearchedAt DESC LIMIT 20")
+    fun observeMostSearched(): Flow<List<SearchQueryHistoryEntity>>
+
+    @Query("SELECT * FROM search_history WHERE normalizedQuery = :normalized LIMIT 1")
+    suspend fun findByNormalized(normalized: String): SearchQueryHistoryEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entry: SearchQueryHistoryEntity)
+
+    @Query("DELETE FROM search_history WHERE normalizedQuery = :normalized")
+    suspend fun deleteByNormalized(normalized: String)
+
+    @Query("DELETE FROM search_history")
+    suspend fun clearAll()
+}
+

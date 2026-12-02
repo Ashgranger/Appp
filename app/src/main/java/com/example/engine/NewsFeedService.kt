@@ -78,6 +78,7 @@ data class NewsArticle(
  */
 class NewsFeedService(
     private val client: OkHttpClient = OkHttpClient.Builder()
+        .dns(SecureDnsResolver)
         .connectionSpecs(listOf(ConnectionSpec.MODERN_TLS))
         .cookieJar(CookieJar.NO_COOKIES)
         .connectTimeout(5000, TimeUnit.MILLISECONDS)

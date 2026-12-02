@@ -16,6 +16,7 @@ import java.util.concurrent.TimeUnit
  */
 class SearchSuggestionService(
     private val client: OkHttpClient = OkHttpClient.Builder()
+        .dns(SecureDnsResolver)
         .connectionSpecs(listOf(ConnectionSpec.MODERN_TLS))
         .cookieJar(CookieJar.NO_COOKIES)
         .connectTimeout(2500, TimeUnit.MILLISECONDS)

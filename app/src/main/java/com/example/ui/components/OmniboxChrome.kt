@@ -63,6 +63,7 @@ import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.TrendingUp
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -73,6 +74,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -99,6 +101,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.OmniboxPosition
+import com.example.data.SearchQueryHistoryEntity
 import com.example.localization.LocalAppStrings
 import com.example.ui.theme.MonoCodeStyle
 import com.example.ui.theme.ShieldEmerald
@@ -696,17 +699,35 @@ fun OmniboxSearchOverlay(
     activeSearchEngine: SearchEngine,
     isBottomBar: Boolean,
     isIncognito: Boolean,
+    mostSearchedQueries: List<SearchQueryHistoryEntity> = emptyList(),
     onQueryChange: (String, String) -> Unit,
     onSubmit: (String, String?) -> Unit,
     onSuggestionClick: (String) -> Unit,
     onSwitchToOpenTab: (String) -> Unit,
     onCopyInstantAnswer: (String) -> Unit,
+    onDeleteMostSearched: (String) -> Unit = {},
+    onClearMostSearched: () -> Unit = {},
+    consumedClipboardUrls: Set<String> = emptySet(),
+    onConsumeClipboardUrl: (String) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val focusRequester = remember { FocusRequester() }
     val strings = LocalAppStrings.current
     val clipboard = LocalClipboardManager.current
-    val clipboardText = remember { clipboard.getText()?.text?.trim().orEmpty() }
+    val rawClipboardText = remember { clipboard.getText()?.text?.trim().orEmpty() }
+    var dismissedClipboardLocally by remember(rawClipboardText) { mutableStateOf(false) }
+    val clipboardText = remember(rawClipboardText, consumedClipboardUrls, dismissedClipboardLocally) {
+        if (rawClipboardText.isNotEmpty() && !dismissedClipboardLocally && rawClipboardText !in consumedClipboardUrls) {
+            rawClipboardText
+        } else ""
+    }
+    DisposableEffect(clipboardText) {
+        onDispose {
+            if (clipboardText.isNotEmpty()) {
+                onConsumeClipboardUrl(clipboardText)
+            }
+        }
+    }
     var selectedEngineId by remember(activeSearchEngine.id) { mutableStateOf(activeSearchEngine.id) }
     var textFieldValue by remember {
         mutableStateOf(TextFieldValue(text = query, selection = TextRange(0, query.length)))
@@ -990,11 +1011,15 @@ fun OmniboxSearchOverlay(
                     }
                 }
 
-                // Clipboard Quick Paste Chip
+                // One-Time Clipboard Quick Paste Chip
                 if (clipboardText.isNotEmpty() && clipboardText != query) {
                     item(key = "clipboard_paste") {
                         Surface(
-                            onClick = { onSubmit(clipboardText, selectedEngineId) },
+                            onClick = {
+                                dismissedClipboardLocally = true
+                                onConsumeClipboardUrl(clipboardText)
+                                onSubmit(clipboardText, selectedEngineId)
+                            },
                             color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
@@ -1003,7 +1028,7 @@ fun OmniboxSearchOverlay(
                                 .testTag("clipboard_go_chip")
                         ) {
                             Row(
-                                modifier = Modifier.padding(12.dp),
+                                modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
@@ -1026,7 +1051,118 @@ fun OmniboxSearchOverlay(
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
                                 }
+                                IconButton(
+                                    onClick = {
+                                        dismissedClipboardLocally = true
+                                        onConsumeClipboardUrl(clipboardText)
+                                    },
+                                    modifier = Modifier.size(34.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Close,
+                                        contentDescription = "Dismiss clipboard link",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
                             }
+                        }
+                    }
+                }
+
+                // Most Searched Section when search box is empty (non-Incognito)
+                if (!isIncognito && textFieldValue.text.isBlank() && mostSearchedQueries.isNotEmpty()) {
+                    item(key = "most_searched_section") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 6.dp)
+                                .testTag("omnibox_most_searched_section"),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.TrendingUp,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "Most Searched",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                                Text(
+                                    text = "Clear",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { onClearMostSearched() }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                        .testTag("omnibox_clear_most_searched")
+                                )
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                mostSearchedQueries.take(8).forEach { entry ->
+                                    Surface(
+                                        onClick = { onSubmit(entry.query, selectedEngineId) },
+                                        shape = RoundedCornerShape(20.dp),
+                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                        modifier = Modifier.testTag("omnibox_most_searched_chip")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.TrendingUp,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                            Text(
+                                                text = entry.query,
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            IconButton(
+                                                onClick = { onDeleteMostSearched(entry.normalizedQuery) },
+                                                modifier = Modifier.size(22.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Close,
+                                                    contentDescription = "Remove saved search",
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.size(13.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                                modifier = Modifier.padding(top = 4.dp)
+                            )
                         }
                     }
                 }
@@ -1058,30 +1194,38 @@ fun OmniboxSearchOverlay(
                 }
 
                 items(suggestions, key = { "${it.kind}_${it.url.ifBlank { it.title }}" }) { item ->
-                    val isWebSearch = item.kind == SuggestionKind.WEB_SEARCH
+                    val isQuerySuggestion = item.kind == SuggestionKind.WEB_SEARCH || item.kind == SuggestionKind.MOST_SEARCHED
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable {
-                                if (isWebSearch) {
+                                if (isQuerySuggestion) {
                                     onSubmit(item.title, selectedEngineId)
                                 } else {
                                     onSuggestionClick(item.url)
                                 }
                             }
                             .padding(horizontal = 16.dp, vertical = 12.dp)
-                            .testTag(if (isWebSearch) "omnibox_web_suggestion" else "omnibox_local_suggestion"),
+                            .testTag(
+                                when (item.kind) {
+                                    SuggestionKind.MOST_SEARCHED -> "omnibox_most_searched_suggestion"
+                                    SuggestionKind.WEB_SEARCH -> "omnibox_web_suggestion"
+                                    else -> "omnibox_local_suggestion"
+                                }
+                            ),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Icon(
                             imageVector = when (item.kind) {
+                                SuggestionKind.MOST_SEARCHED -> Icons.Rounded.TrendingUp
                                 SuggestionKind.BOOKMARK -> Icons.Filled.Bookmark
                                 SuggestionKind.HISTORY -> Icons.Filled.History
                                 SuggestionKind.WEB_SEARCH -> Icons.Filled.Search
                             },
                             contentDescription = null,
                             tint = when (item.kind) {
+                                SuggestionKind.MOST_SEARCHED -> MaterialTheme.colorScheme.primary
                                 SuggestionKind.BOOKMARK -> MaterialTheme.colorScheme.primary
                                 SuggestionKind.WEB_SEARCH -> MaterialTheme.colorScheme.secondary
                                 SuggestionKind.HISTORY -> MaterialTheme.colorScheme.onSurfaceVariant
@@ -1092,33 +1236,45 @@ fun OmniboxSearchOverlay(
                             Text(
                                 text = item.title,
                                 style = MaterialTheme.typography.bodyMedium.copy(
-                                    fontWeight = if (isWebSearch) FontWeight.Medium else FontWeight.Normal
+                                    fontWeight = if (isQuerySuggestion) FontWeight.Medium else FontWeight.Normal
                                 ),
                                 color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            if (isWebSearch) {
-                                Text(
-                                    text = if (item.engineName.isNotBlank()) "Search with ${item.engineName}" else "Web search suggestion",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            } else {
-                                Text(
-                                    text = item.url,
-                                    style = MonoCodeStyle,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                            when (item.kind) {
+                                SuggestionKind.MOST_SEARCHED -> {
+                                    Text(
+                                        text = "Most searched",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                SuggestionKind.WEB_SEARCH -> {
+                                    Text(
+                                        text = if (item.engineName.isNotBlank()) "Search with ${item.engineName}" else "Web search suggestion",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                else -> {
+                                    Text(
+                                        text = item.url,
+                                        style = MonoCodeStyle,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
                         IconButton(
                             onClick = {
-                                val insertText = if (isWebSearch) "${item.title} " else item.url
+                                val insertText = if (isQuerySuggestion) "${item.title} " else item.url
                                 textFieldValue = TextFieldValue(insertText, TextRange(insertText.length))
                                 onQueryChange(insertText, selectedEngineId)
                             },
@@ -1126,7 +1282,7 @@ fun OmniboxSearchOverlay(
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.NorthWest,
-                                contentDescription = if (isWebSearch) "Refine search query" else "Insert URL into search box",
+                                contentDescription = if (isQuerySuggestion) "Refine search query" else "Insert URL into search box",
                                 modifier = Modifier.size(18.dp),
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )

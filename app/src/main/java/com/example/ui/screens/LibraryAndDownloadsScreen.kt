@@ -28,29 +28,23 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bookmarks
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DeleteSweep
-import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.PushPin
-import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -66,11 +60,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -81,8 +71,6 @@ import com.example.data.BookmarkEntity
 import com.example.data.HistoryEntity
 import com.example.localization.LocalAppStrings
 import com.example.ui.components.FavoriteSiteIcon
-import com.example.ui.theme.MonoCodeStyle
-import com.example.ui.theme.ShieldEmerald
 import com.example.viewmodel.LibraryTab
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -93,7 +81,7 @@ private enum class HistoryRangeFilter(val label: String) {
     ALL("All"),
     TODAY("Today"),
     YESTERDAY("Yesterday"),
-    THIS_WEEK("This Week"),
+    THIS_WEEK("Week"),
     OLDER("Older")
 }
 
@@ -107,7 +95,7 @@ private enum class ClearTimeRange(val label: String, val durationMillis: Long?) 
 private enum class HistoryBucket(val title: String) {
     TODAY("Today"),
     YESTERDAY("Yesterday"),
-    THIS_WEEK("Earlier This Week"),
+    THIS_WEEK("This Week"),
     OLDER("Older")
 }
 
@@ -132,115 +120,89 @@ fun LibraryAndDownloadsScreen(
     var historyRangeFilter by remember { mutableStateOf(HistoryRangeFilter.ALL) }
     var selectedBookmarkFolder by remember { mutableStateOf("All") }
 
+    val hasItemsInActiveTab = when (activeTab) {
+        LibraryTab.BOOKMARKS -> bookmarks.isNotEmpty()
+        LibraryTab.HISTORY -> history.isNotEmpty()
+    }
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            Surface(
-                color = MaterialTheme.colorScheme.background,
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.background)
                     .statusBarsPadding()
+                    .padding(bottom = 6.dp)
             ) {
-                Column(
+                // Unified minimalist top bar with inline segmented switcher (no duplicate title/subtitle)
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = 10.dp)
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    // Top App Bar
-                    Row(
+                    IconButton(
+                        onClick = onClose,
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .minimumInteractiveComponentSize()
+                            .testTag("library_close_button")
                     ) {
-                        IconButton(
-                            onClick = onClose,
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("library_close_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = "Close library"
-                            )
-                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = "Close library"
+                        )
+                    }
 
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(horizontal = 4.dp)
-                        ) {
-                            Text(
-                                text = strings.libraryTabLabel(activeTab),
-                                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            val subtitle = when (activeTab) {
-                                LibraryTab.BOOKMARKS -> "${bookmarks.size} saved ${if (bookmarks.size == 1) "page" else "pages"}"
-                                LibraryTab.HISTORY -> "${history.size} visited ${if (history.size == 1) "entry" else "entries"}"
-                            }
-                            Text(
-                                text = subtitle,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
+                    LibrarySegmentedTabBar(
+                        activeTab = activeTab,
+                        onTabChange = {
+                            searchQuery = ""
+                            onTabChange(it)
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
 
-                        when (activeTab) {
-                            LibraryTab.BOOKMARKS -> {
-                                FilledTonalIconButton(
-                                    onClick = { showAddBookmarkDialog = true },
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("library_add_bookmark")
-                                ) {
-                                    Icon(Icons.Rounded.Add, contentDescription = "Add bookmark")
-                                }
+                    when (activeTab) {
+                        LibraryTab.BOOKMARKS -> {
+                            IconButton(
+                                onClick = { showAddBookmarkDialog = true },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("library_add_bookmark")
+                            ) {
+                                Icon(Icons.Rounded.Add, contentDescription = "Add bookmark")
                             }
-                            LibraryTab.HISTORY -> {
-                                FilledTonalIconButton(
-                                    onClick = { showClearDataDialog = true },
-                                    colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-                                        contentColor = MaterialTheme.colorScheme.onSurface
-                                    ),
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("library_clear_history")
-                                ) {
-                                    Icon(Icons.Rounded.DeleteSweep, contentDescription = "Clear browsing data")
-                                }
+                        }
+                        LibraryTab.HISTORY -> {
+                            IconButton(
+                                onClick = { showClearDataDialog = true },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("library_clear_history")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DeleteSweep,
+                                    contentDescription = "Clear browsing data"
+                                )
                             }
                         }
                     }
+                }
 
-                    // Luminous Segmented Pill Tab Switcher
-                    LibrarySegmentedTabBar(
-                        activeTab = activeTab,
-                        bookmarksCount = bookmarks.size,
-                        historyCount = history.size,
-                        onTabChange = onTabChange,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp)
-                    )
-
-                    Spacer(Modifier.height(10.dp))
-
-                    // Sleek Pill Search Capsule
-                    LibrarySearchCapsule(
+                if (hasItemsInActiveTab || searchQuery.isNotEmpty()) {
+                    ModernSearchPill(
                         query = searchQuery,
                         placeholder = when (activeTab) {
-                            LibraryTab.BOOKMARKS -> "Search bookmarks & folders..."
-                            LibraryTab.HISTORY -> "Search browsing history..."
+                            LibraryTab.BOOKMARKS -> strings.bookmarks
+                            LibraryTab.HISTORY -> strings.history
                         },
                         onQueryChange = { searchQuery = it },
+                        testTagName = "library_search_input",
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp)
+                            .padding(horizontal = 16.dp, vertical = 4.dp)
                     )
                 }
             }
@@ -279,8 +241,7 @@ fun LibraryAndDownloadsScreen(
                             selectedRange = historyRangeFilter,
                             onSelectRange = { historyRangeFilter = it },
                             onOpenUrl = onOpenUrl,
-                            onDeleteHistoryItem = onDeleteHistoryItem,
-                            onOpenClearDialog = { showClearDataDialog = true }
+                            onDeleteHistoryItem = onDeleteHistoryItem
                         )
                     }
                 }
@@ -296,7 +257,7 @@ fun LibraryAndDownloadsScreen(
 
         AlertDialog(
             onDismissRequest = { showAddBookmarkDialog = false },
-            title = { Text("Add Bookmark", fontWeight = FontWeight.Bold) },
+            title = { Text("Add Bookmark", fontWeight = FontWeight.SemiBold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
@@ -333,7 +294,7 @@ fun LibraryAndDownloadsScreen(
                             .padding(vertical = 2.dp)
                     ) {
                         Checkbox(checked = pinDial, onCheckedChange = { pinDial = it })
-                        Text("Pin to Start Page Speed Dial", style = MaterialTheme.typography.bodyMedium)
+                        Text("Pin to Start Page", style = MaterialTheme.typography.bodyMedium)
                     }
                 }
             },
@@ -360,14 +321,9 @@ fun LibraryAndDownloadsScreen(
 
         AlertDialog(
             onDismissRequest = { showClearDataDialog = false },
-            title = { Text("Clear Browsing Data", fontWeight = FontWeight.Bold) },
+            title = { Text("Clear Browsing Data", fontWeight = FontWeight.SemiBold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "Time Range",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -378,13 +334,8 @@ fun LibraryAndDownloadsScreen(
                             val isSelected = selectedTimeRange == range
                             Surface(
                                 shape = RoundedCornerShape(50),
-                                color = if (isSelected) MaterialTheme.colorScheme.primaryContainer
-                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)
-                                    else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                                ),
+                                color = if (isSelected) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(50))
                                     .clickable { selectedTimeRange = range }
@@ -394,32 +345,27 @@ fun LibraryAndDownloadsScreen(
                                     style = MaterialTheme.typography.labelMedium.copy(
                                         fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
                                     ),
-                                    color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer
+                                    color = if (isSelected) MaterialTheme.colorScheme.onPrimary
                                     else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
                                 )
                             }
                         }
                     }
 
-                    Spacer(Modifier.height(2.dp))
-
                     ClearOptionRow(
                         checked = clearHist,
                         title = "Browsing History",
-                        subtitle = "Removes visited URLs and timestamps",
                         onToggle = { clearHist = !clearHist }
                     )
                     ClearOptionRow(
                         checked = clearCache,
-                        title = "Cached Images & Files",
-                        subtitle = "Frees temporary page resources",
+                        title = "Cached Files",
                         onToggle = { clearCache = !clearCache }
                     )
                     ClearOptionRow(
                         checked = clearCookies,
                         title = "Cookies & Site Data",
-                        subtitle = "Signs you out of most websites",
                         onToggle = { clearCookies = !clearCookies }
                     )
                 }
@@ -447,7 +393,6 @@ fun LibraryAndDownloadsScreen(
 private fun ClearOptionRow(
     checked: Boolean,
     title: String,
-    subtitle: String,
     onToggle: () -> Unit
 ) {
     Row(
@@ -459,170 +404,84 @@ private fun ClearOptionRow(
             .padding(vertical = 2.dp)
     ) {
         Checkbox(checked = checked, onCheckedChange = { onToggle() })
-        Column(modifier = Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium))
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
+        Text(
+            text = title,
+            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium)
+        )
     }
 }
 
 @Composable
 private fun LibrarySegmentedTabBar(
     activeTab: LibraryTab,
-    bookmarksCount: Int,
-    historyCount: Int,
     onTabChange: (LibraryTab) -> Unit,
     modifier: Modifier = Modifier
 ) {
     Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
-        modifier = modifier
+        shape = RoundedCornerShape(50),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+        modifier = modifier.height(42.dp)
     ) {
         Row(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                .fillMaxSize()
+                .padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
         ) {
             LibraryTab.entries.forEach { tab ->
                 val selected = activeTab == tab
                 val bgColor by animateColorAsState(
-                    targetValue = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                    targetValue = if (selected) MaterialTheme.colorScheme.surface else Color.Transparent,
                     animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
                     label = "tab_bg_${tab.name}"
                 )
                 val contentColor by animateColorAsState(
-                    targetValue = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                    targetValue = if (selected) MaterialTheme.colorScheme.onSurface
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
                     animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
                     label = "tab_fg_${tab.name}"
                 )
                 val strings = LocalAppStrings.current
-                val (label, icon, count) = when (tab) {
-                    LibraryTab.BOOKMARKS -> Triple(strings.bookmarks, Icons.Rounded.Bookmarks, bookmarksCount)
-                    LibraryTab.HISTORY -> Triple(strings.history, Icons.Rounded.History, historyCount)
+                val (label, icon) = when (tab) {
+                    LibraryTab.BOOKMARKS -> strings.bookmarks to Icons.Rounded.Bookmarks
+                    LibraryTab.HISTORY -> strings.history to Icons.Rounded.History
                 }
 
                 Surface(
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(50),
                     color = bgColor,
-                    border = if (selected) {
-                        BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
-                    } else null,
+                    shadowElevation = if (selected) 1.dp else 0.dp,
                     modifier = Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(14.dp))
+                        .fillMaxSize()
+                        .clip(RoundedCornerShape(50))
                         .clickable { onTabChange(tab) }
                         .testTag("library_tab_${tab.name.lowercase()}")
                 ) {
                     Row(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 6.dp, vertical = 10.dp),
+                            .fillMaxSize()
+                            .padding(horizontal = 8.dp),
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
                             imageVector = icon,
                             contentDescription = null,
-                            tint = contentColor,
-                            modifier = Modifier.size(17.dp)
+                            tint = if (selected) MaterialTheme.colorScheme.primary else contentColor,
+                            modifier = Modifier.size(16.dp)
                         )
-                        Spacer(Modifier.width(5.dp))
+                        Spacer(Modifier.width(6.dp))
                         Text(
                             text = label,
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
                             ),
                             color = contentColor,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        if (count > 0) {
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                text = if (count > 99) "99+" else count.toString(),
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = contentColor.copy(alpha = 0.78f),
-                                maxLines = 1
-                            )
-                        }
                     }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun LibrarySearchCapsule(
-    query: String,
-    placeholder: String,
-    onQueryChange: (String) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        shape = RoundedCornerShape(50),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.50f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
-        modifier = modifier
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp)
-                .padding(start = 16.dp, end = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Search,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(20.dp)
-            )
-            Spacer(Modifier.width(10.dp))
-            Box(
-                modifier = Modifier.weight(1f),
-                contentAlignment = Alignment.CenterStart
-            ) {
-                if (query.isEmpty()) {
-                    Text(
-                        text = placeholder,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                BasicTextField(
-                    value = query,
-                    onValueChange = onQueryChange,
-                    singleLine = true,
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(
-                        color = MaterialTheme.colorScheme.onSurface
-                    ),
-                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("library_search_input")
-                )
-            }
-            if (query.isNotEmpty()) {
-                IconButton(
-                    onClick = { onQueryChange("") },
-                    modifier = Modifier.minimumInteractiveComponentSize()
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "Clear search",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
-                    )
                 }
             }
         }
@@ -636,13 +495,9 @@ private fun HistoryTabContent(
     selectedRange: HistoryRangeFilter,
     onSelectRange: (HistoryRangeFilter) -> Unit,
     onOpenUrl: (String) -> Unit,
-    onDeleteHistoryItem: (Long) -> Unit,
-    onOpenClearDialog: () -> Unit
+    onDeleteHistoryItem: (Long) -> Unit
 ) {
     val boundaries = remember(history.size) { computeHistoryDayBoundaries() }
-    val uniqueSitesCount = remember(history) {
-        history.mapNotNull { extractCleanHost(it.url).ifBlank { null } }.distinct().size
-    }
 
     val filteredHistory = remember(history, searchQuery, selectedRange, boundaries) {
         val bySearch = if (searchQuery.isBlank()) history else history.filter {
@@ -677,51 +532,38 @@ private fun HistoryTabContent(
     }
 
     val timeOnlyFmt = remember { SimpleDateFormat("h:mm a", Locale.getDefault()) }
-    val dateTimeFmt = remember { SimpleDateFormat("MMM d • h:mm a", Locale.getDefault()) }
+    val dateTimeFmt = remember { SimpleDateFormat("MMM d", Locale.getDefault()) }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Luminous History Overview Card + Time Filter Strip
-        HistoryHeroCard(
-            totalVisits = history.size,
-            uniqueSites = uniqueSitesCount,
-            onClearClick = onOpenClearDialog,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 6.dp)
-        )
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            HistoryRangeFilter.entries.forEach { range ->
-                val isSelected = selectedRange == range
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = if (isSelected) MaterialTheme.colorScheme.primaryContainer
-                    else MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(
-                        1.dp,
-                        if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
-                        else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
-                    ),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .clickable { onSelectRange(range) }
-                        .testTag("history_filter_${range.name.lowercase()}")
-                ) {
-                    Text(
-                        text = range.label,
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
-                        ),
-                        color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
-                    )
+        if (history.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                HistoryRangeFilter.entries.forEach { range ->
+                    val isSelected = selectedRange == range
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = if (isSelected) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .clickable { onSelectRange(range) }
+                            .testTag("history_filter_${range.name.lowercase()}")
+                    ) {
+                        Text(
+                            text = range.label,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+                            ),
+                            color = if (isSelected) MaterialTheme.colorScheme.onPrimary
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                        )
+                    }
                 }
             }
         }
@@ -729,40 +571,55 @@ private fun HistoryTabContent(
         if (filteredHistory.isEmpty()) {
             EmptyLibraryState(
                 icon = Icons.Rounded.History,
-                title = if (history.isEmpty()) "No Browsing History" else "No Matching Entries",
-                subtitle = if (history.isEmpty()) {
-                    "Pages you visit in standard tabs appear here on your device. Incognito tabs are never recorded."
-                } else {
-                    "Try a different search keyword or switch the time range filter."
-                },
+                title = if (history.isEmpty()) "No History" else "No Results",
+                subtitle = "",
                 accentColor = MaterialTheme.colorScheme.primary
             )
         } else {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 groupedHistory.forEach { (bucket, entries) ->
-                    item(key = "history_header_${bucket.name}") {
-                        HistorySectionHeader(
-                            title = bucket.title,
-                            count = entries.size,
-                            modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
-                        )
-                    }
-                    items(entries, key = { "hist_${it.id}" }) { item ->
-                        val timeText = if (bucket == HistoryBucket.TODAY || bucket == HistoryBucket.YESTERDAY) {
-                            timeOnlyFmt.format(Date(item.visitedAt))
-                        } else {
-                            dateTimeFmt.format(Date(item.visitedAt))
+                    item(key = "history_group_${bucket.name}") {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = bucket.title,
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(start = 6.dp, top = 2.dp)
+                            )
+
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.36f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.fillMaxWidth()) {
+                                    entries.forEachIndexed { idx, item ->
+                                        val timeText = if (bucket == HistoryBucket.TODAY || bucket == HistoryBucket.YESTERDAY) {
+                                            timeOnlyFmt.format(Date(item.visitedAt))
+                                        } else {
+                                            dateTimeFmt.format(Date(item.visitedAt))
+                                        }
+                                        HistoryEntryRow(
+                                            item = item,
+                                            formattedTime = timeText,
+                                            onClick = { onOpenUrl(item.url) },
+                                            onDelete = { onDeleteHistoryItem(item.id) }
+                                        )
+                                        if (idx < entries.lastIndex) {
+                                            HorizontalDivider(
+                                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
+                                                modifier = Modifier.padding(start = 62.dp, end = 14.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
-                        HistoryEntryCard(
-                            item = item,
-                            formattedTime = timeText,
-                            onClick = { onOpenUrl(item.url) },
-                            onDelete = { onDeleteHistoryItem(item.id) }
-                        )
                     }
                 }
             }
@@ -771,214 +628,59 @@ private fun HistoryTabContent(
 }
 
 @Composable
-private fun HistoryHeroCard(
-    totalVisits: Int,
-    uniqueSites: Int,
-    onClearClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val glowColor = MaterialTheme.colorScheme.primary
-    Surface(
-        shape = RoundedCornerShape(22.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
-        modifier = modifier
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .drawBehind {
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(
-                                glowColor.copy(alpha = 0.16f),
-                                Color.Transparent
-                            ),
-                            center = Offset(size.width * 0.12f, size.height * 0.2f),
-                            radius = size.maxDimension * 0.55f
-                        )
-                    )
-                }
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.weight(1f)
-            ) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f))
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Schedule,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-                Column {
-                    Text(
-                        text = if (totalVisits == 0) "Clean Timeline" else "$totalVisits ${if (totalVisits == 1) "Page" else "Pages"} Visited",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = if (uniqueSites == 0) {
-                            "Stored locally • Private tabs excluded"
-                        } else {
-                            "$uniqueSites unique ${if (uniqueSites == 1) "site" else "sites"} • Local only"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-
-            Spacer(Modifier.width(8.dp))
-
-            FilledTonalButton(
-                onClick = onClearClick,
-                shape = RoundedCornerShape(50),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                modifier = Modifier.minimumInteractiveComponentSize()
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.DeleteSweep,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp)
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(LocalAppStrings.current.clear, style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold))
-            }
-        }
-    }
-}
-
-@Composable
-private fun HistorySectionHeader(
-    title: String,
-    count: Int,
-    modifier: Modifier = Modifier
-) {
-    Row(
-        modifier = modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .size(7.dp)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.primary)
-        )
-        Text(
-            text = title,
-            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-            color = MaterialTheme.colorScheme.primary
-        )
-        Surface(
-            shape = RoundedCornerShape(50),
-            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-        ) {
-            Text(
-                text = count.toString(),
-                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-            )
-        }
-    }
-}
-
-@Composable
-private fun HistoryEntryCard(
+private fun HistoryEntryRow(
     item: HistoryEntity,
     formattedTime: String,
     onClick: () -> Unit,
     onDelete: () -> Unit
 ) {
     val host = remember(item.url) { extractCleanHost(item.url).ifBlank { item.url } }
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
             .clickable(onClick = onClick)
-            .testTag("history_entry_card_${item.id}")
+            .padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp)
+            .testTag("history_entry_card_${item.id}"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 12.dp, end = 6.dp, top = 11.dp, bottom = 11.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        FavoriteSiteIcon(
+            title = item.title,
+            url = item.url,
+            size = 36.dp
+        )
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            FavoriteSiteIcon(
-                title = item.title,
-                url = item.url,
-                size = 38.dp
+            Text(
+                text = item.title.ifBlank { host },
+                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
+            Text(
+                text = "$host • $formattedTime",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
 
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(3.dp)
-            ) {
-                Text(
-                    text = item.title.ifBlank { host },
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = host,
-                        style = MonoCodeStyle,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    Text(
-                        text = "•",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
-                    )
-                    Text(
-                        text = formattedTime,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1
-                    )
-                }
-            }
-
-            IconButton(
-                onClick = onDelete,
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .testTag("history_delete_${item.id}")
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.DeleteOutline,
-                    contentDescription = "Delete history entry",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
+        IconButton(
+            onClick = onDelete,
+            modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .testTag("history_delete_${item.id}")
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = "Delete history entry",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                modifier = Modifier.size(18.dp)
+            )
         }
     }
 }
@@ -1024,40 +726,21 @@ private fun BookmarksTabContent(
                     val isSelected = effectiveFolder == folder
                     Surface(
                         shape = RoundedCornerShape(50),
-                        color = if (isSelected) MaterialTheme.colorScheme.primaryContainer
-                        else MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(
-                            1.dp,
-                            if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
-                            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
-                        ),
+                        color = if (isSelected) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
                             .clickable { onSelectFolder(folder) }
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp)
-                        ) {
-                            if (folder != "All") {
-                                Icon(
-                                    imageVector = Icons.Rounded.Folder,
-                                    contentDescription = null,
-                                    tint = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer
-                                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                            }
-                            Text(
-                                text = folder,
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
-                                ),
-                                color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer
-                                else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+                        Text(
+                            text = folder,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+                            ),
+                            color = if (isSelected) MaterialTheme.colorScheme.onPrimary
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                        )
                     }
                 }
             }
@@ -1066,12 +749,8 @@ private fun BookmarksTabContent(
         if (filtered.isEmpty()) {
             EmptyLibraryState(
                 icon = Icons.Rounded.Bookmarks,
-                title = if (bookmarks.isEmpty()) "No Bookmarks Yet" else "No Matching Bookmarks",
-                subtitle = if (bookmarks.isEmpty()) {
-                    "Save your favorite pages or pin them to your Start Page Speed Dial."
-                } else {
-                    "Try clearing your search query or switching folders."
-                },
+                title = if (bookmarks.isEmpty()) "No Bookmarks" else "No Results",
+                subtitle = "",
                 accentColor = MaterialTheme.colorScheme.primary,
                 ctaLabel = if (bookmarks.isEmpty()) "Add Bookmark" else null,
                 onCtaClick = if (bookmarks.isEmpty()) onAddBookmarkClick else null
@@ -1079,25 +758,27 @@ private fun BookmarksTabContent(
         } else {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 items(filtered, key = { "bm_${it.id}" }) { bm ->
                     val host = remember(bm.url) { extractCleanHost(bm.url).ifBlank { bm.url } }
+                    val customFolder = bm.folder.trim().takeIf { it.isNotEmpty() && !it.equals("General", ignoreCase = true) }
+
                     Surface(
-                        shape = RoundedCornerShape(18.dp),
+                        shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.36f)),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(18.dp))
+                            .clip(RoundedCornerShape(16.dp))
                             .clickable { onOpenUrl(bm.url) }
                             .testTag("bookmark_card_${bm.id}")
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(start = 12.dp, end = 6.dp, top = 11.dp, bottom = 11.dp),
+                                .padding(start = 12.dp, end = 4.dp, top = 10.dp, bottom = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
@@ -1109,37 +790,21 @@ private fun BookmarksTabContent(
 
                             Column(
                                 modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
                                 Text(
                                     text = bm.title.ifBlank { host },
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Surface(
-                                        shape = RoundedCornerShape(6.dp),
-                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.8f)
-                                    ) {
-                                        Text(
-                                            text = bm.folder.ifBlank { "General" },
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
-                                        )
-                                    }
-                                    Text(
-                                        text = host,
-                                        style = MonoCodeStyle,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
+                                Text(
+                                    text = if (customFolder != null) "$host • $customFolder" else host,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
 
                             IconButton(
@@ -1148,9 +813,10 @@ private fun BookmarksTabContent(
                             ) {
                                 Icon(
                                     imageVector = if (bm.isSpeedDial) Icons.Rounded.PushPin else Icons.Outlined.PushPin,
-                                    contentDescription = if (bm.isSpeedDial) "Unpin from Speed Dial" else "Pin to Speed Dial",
-                                    tint = if (bm.isSpeedDial) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(20.dp)
+                                    contentDescription = if (bm.isSpeedDial) "Unpin from Start Page" else "Pin to Start Page",
+                                    tint = if (bm.isSpeedDial) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                    modifier = Modifier.size(19.dp)
                                 )
                             }
                             IconButton(
@@ -1160,8 +826,8 @@ private fun BookmarksTabContent(
                                 Icon(
                                     imageVector = Icons.Rounded.DeleteOutline,
                                     contentDescription = "Delete bookmark",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(20.dp)
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                    modifier = Modifier.size(19.dp)
                                 )
                             }
                         }
@@ -1176,7 +842,7 @@ private fun BookmarksTabContent(
 internal fun EmptyLibraryState(
     icon: ImageVector,
     title: String,
-    subtitle: String,
+    subtitle: String = "",
     accentColor: Color = MaterialTheme.colorScheme.primary,
     ctaLabel: String? = null,
     onCtaClick: (() -> Unit)? = null
@@ -1186,58 +852,42 @@ internal fun EmptyLibraryState(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier
-                .widthIn(max = 340.dp)
+                .widthIn(max = 300.dp)
                 .padding(32.dp)
         ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(88.dp)
-                    .drawBehind {
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(
-                                    accentColor.copy(alpha = 0.25f),
-                                    accentColor.copy(alpha = 0.06f),
-                                    Color.Transparent
-                                ),
-                                center = Offset(size.width / 2f, size.height / 2f),
-                                radius = size.minDimension * 0.65f
-                            )
-                        )
-                    }
+            Surface(
+                shape = CircleShape,
+                color = accentColor.copy(alpha = 0.10f),
+                modifier = Modifier.size(64.dp)
             ) {
-                Surface(
-                    shape = CircleShape,
-                    color = accentColor.copy(alpha = 0.14f),
-                    border = BorderStroke(1.dp, accentColor.copy(alpha = 0.35f)),
-                    modifier = Modifier.size(64.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = null,
-                            tint = accentColor,
-                            modifier = Modifier.size(30.dp)
-                        )
-                    }
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = accentColor,
+                        modifier = Modifier.size(28.dp)
+                    )
                 }
             }
 
             Text(
                 text = title,
-                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                textAlign = TextAlign.Center
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface,
                 textAlign = TextAlign.Center
             )
 
+            if (subtitle.isNotBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+            }
+
             if (ctaLabel != null && onCtaClick != null) {
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(2.dp))
                 FilledTonalButton(
                     onClick = onCtaClick,
                     shape = RoundedCornerShape(50),

@@ -11,6 +11,7 @@ import com.example.data.FilterSubscriptionEntity
 import com.example.data.HistoryEntity
 import com.example.data.ReadingListEntity
 import com.example.data.SavedCredential
+import com.example.data.SearchQueryHistoryEntity
 import com.example.data.ShieldAllowlistEntity
 import com.example.data.SitePermissionEntity
 import com.example.data.TabLayoutMode
@@ -105,6 +106,7 @@ data class ClosedTabRecord(
 )
 
 enum class SuggestionKind {
+    MOST_SEARCHED,
     BOOKMARK,
     HISTORY,
     WEB_SEARCH
@@ -196,6 +198,42 @@ data class PendingDownloadConfirmation(
     val isIncognito: Boolean
 )
 
+data class PendingFileChooserRequest(
+    val id: String,
+    val acceptTypes: List<String>,
+    val allowMultiple: Boolean,
+    val title: String = ""
+)
+
+sealed class PendingWebDialog {
+    abstract val id: String
+
+    data class JsAlert(
+        override val id: String,
+        val host: String,
+        val message: String
+    ) : PendingWebDialog()
+
+    data class JsConfirm(
+        override val id: String,
+        val host: String,
+        val message: String
+    ) : PendingWebDialog()
+
+    data class JsPrompt(
+        override val id: String,
+        val host: String,
+        val message: String,
+        val defaultValue: String
+    ) : PendingWebDialog()
+
+    data class HttpAuth(
+        override val id: String,
+        val host: String,
+        val realm: String
+    ) : PendingWebDialog()
+}
+
 enum class ActiveOverlay {
     NONE,
     OMNIBOX_SEARCH,
@@ -272,8 +310,15 @@ data class BrowserUiState(
     val activeCustomizationSection: CustomizationSection = CustomizationSection.THEME,
     val activeSettingsSection: SettingsSection = SettingsSection.GENERAL,
     val pendingDownloadConfirmation: PendingDownloadConfirmation? = null,
+    val pendingFileChooser: PendingFileChooserRequest? = null,
+    val pendingWebDialog: PendingWebDialog? = null,
+    val consumedClipboardUrls: Set<String> = emptySet(),
+    val activeMediaTabId: String? = null,
+    val activeMediaTitle: String = "",
+    val isWebMediaPlaying: Boolean = false,
     val omniboxQuery: String = "",
     val omniboxSuggestions: List<OmniboxSuggestion> = emptyList(),
+    val mostSearchedQueries: List<SearchQueryHistoryEntity> = emptyList(),
     val isLoadingRemoteSuggestions: Boolean = false,
     val omniboxInstantAnswer: String? = null,
     val matchingOpenTabs: List<TabSession> = emptyList(),

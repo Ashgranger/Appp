@@ -16,12 +16,16 @@ import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
+import android.webkit.HttpAuthHandler
 import android.webkit.JavascriptInterface
+import android.webkit.JsPromptResult
+import android.webkit.JsResult
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.SafeBrowsingResponse
 import android.webkit.SslErrorHandler
 import android.webkit.URLUtil
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -32,15 +36,25 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.webkit.WebViewDatabase
 import android.content.Intent
+import android.content.res.Configuration
+import androidx.webkit.Profile
+import androidx.webkit.ProfileStore
+import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import com.example.data.BrowserPreferencesState
+import com.example.data.DarkWebpageMode
 import com.example.data.ImageLoadingPolicy
 import com.example.data.MixedContentPolicy
 import com.example.data.SitePermissionEntity
 import com.example.data.SitePermissionPolicy
+import com.example.data.ThemeMode
 import com.example.data.WebCacheMode
 import com.example.localization.AppLanguage
 import com.example.viewmodel.ContextMenuPayload
+import com.example.viewmodel.PendingFileChooserRequest
 import com.example.viewmodel.PendingSitePermissionPrompt
+import com.example.viewmodel.PendingWebDialog
 import com.example.viewmodel.SitePermissionKind
 import com.example.viewmodel.TabHistoryEntry
 import org.json.JSONObject
@@ -68,6 +82,9 @@ interface WebViewSessionListener {
     fun onLoginFormDetected(tabId: String, pageUrl: String)
     fun onLoginCredentialsCaptured(tabId: String, originUrl: String, username: String, password: String)
     fun onReaderEligibilityDetected(tabId: String, eligible: Boolean)
+    fun onFileChooserRequested(request: PendingFileChooserRequest)
+    fun onWebDialogRequested(dialog: PendingWebDialog)
+    fun onWebMediaStateChanged(tabId: String, isPlaying: Boolean, isEnded: Boolean, title: String, subtitle: String)
 }
 
 /**
@@ -90,10 +107,36 @@ class WebViewSessionManager(
     private val bypassedSafeBrowsingUrls = ConcurrentHashMap.newKeySet<String>()
     private var pendingWebPermissionRequest: Pair<String, PermissionRequest>? = null
     private var pendingGeolocationCallback: Triple<String, String, GeolocationPermissions.Callback>? = null
+    private var pendingFilePathCallback: Pair<String, ValueCallback<Array<Uri>>>? = null
+    private var pendingJsResult: Pair<String, JsResult>? = null
+    private var pendingJsPromptResult: Pair<String, JsPromptResult>? = null
+    private var pendingHttpAuthHandler: Pair<String, HttpAuthHandler>? = null
+    private val mediaActiveTabIds = ConcurrentHashMap.newKeySet<String>()
     private var prewarmedWebView: WebView? = null
 
     @Volatile
     private var currentPrefs: BrowserPreferencesState = BrowserPreferencesState()
+
+    val isMultiProfileIsolationSupported: Boolean
+        get() = runCatching {
+            WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
+        }.getOrDefault(false)
+
+    private fun getIncognitoProfileOrNull(): Profile? {
+        if (!isMultiProfileIsolationSupported) return null
+        return runCatching {
+            ProfileStore.getInstance().getOrCreateProfile(INCOGNITO_PROFILE_NAME)
+        }.getOrNull()
+    }
+
+    private fun cookieManagerFor(isIncognito: Boolean): CookieManager {
+        if (isIncognito) {
+            getIncognitoProfileOrNull()?.let { return it.cookieManager }
+        }
+        return CookieManager.getInstance()
+    }
+
+    fun hasWebView(tabId: String): Boolean = pool.containsKey(tabId)
 
     fun updateSitePermissions(permissions: Map<String, SitePermissionEntity>) {
         sitePermissionsByHost.clear()
@@ -104,12 +147,37 @@ class WebViewSessionManager(
         }
     }
 
+    private fun isAppInDarkTheme(prefs: BrowserPreferencesState): Boolean {
+        val systemNight = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        return prefs.themeMode == ThemeMode.DARK || prefs.themeMode == ThemeMode.AMOLED ||
+            (prefs.themeMode == ThemeMode.SYSTEM && systemNight)
+    }
+
+    private fun isEffectiveDarkWebPage(prefs: BrowserPreferencesState): Boolean {
+        return when (prefs.darkWebpageMode) {
+            DarkWebpageMode.ALWAYS -> true
+            DarkWebpageMode.AUTO -> isAppInDarkTheme(prefs)
+            DarkWebpageMode.OFF -> prefs.forceDarkWebPages
+        }
+    }
+
+    private fun shouldUseCssDarkFallback(prefs: BrowserPreferencesState): Boolean {
+        if (!isEffectiveDarkWebPage(prefs)) return false
+        val supportsAlgo = WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)
+        // Chromium algorithmic darkening handles dark web pages natively whenever the app is in dark mode.
+        // Apply the smart CSS fallback only on legacy WebViews without ALGORITHMIC_DARKENING or when
+        // DarkWebpageMode.ALWAYS is explicitly forced while the app itself is in Light theme.
+        return !supportsAlgo || !isAppInDarkTheme(prefs)
+    }
+
     fun updatePreferences(prefs: BrowserPreferencesState) {
         val prevDebug = currentPrefs.webViewDebuggingEnabled
         currentPrefs = prefs
+        SecureDnsResolver.configure(prefs.secureDnsProvider, prefs.customDnsUrl)
         if (prevDebug != prefs.webViewDebuggingEnabled || prefs.webViewDebuggingEnabled) {
             runCatching { WebView.setWebContentsDebuggingEnabled(prefs.webViewDebuggingEnabled) }
         }
+        val useCssDark = shouldUseCssDarkFallback(prefs)
         pool.forEach { (tabId, webView) ->
             val isIncognito = webView.tag == INCOGNITO_TAG
             applySettingsToWebView(
@@ -122,7 +190,7 @@ class WebViewSessionManager(
             val host = currentHostByTab[tabId] ?: SwiftShieldEngine.normalizeHost(webView.url.orEmpty())
             applyHostPermissionsToWebView(webView, host, isIncognito)
             webView.evaluateJavascript(
-                RenderingOptimizerScripts.buildForceDarkScript(prefs.forceDarkWebPages),
+                RenderingOptimizerScripts.buildForceDarkScript(useCssDark),
                 null
             )
         }
@@ -170,6 +238,78 @@ class WebViewSessionManager(
         }
     }
 
+    fun resolveFileChooser(requestId: String, uris: Array<Uri>?) {
+        val pending = pendingFilePathCallback
+        if (pending != null && pending.first == requestId) {
+            pendingFilePathCallback = null
+            runCatching { pending.second.onReceiveValue(uris) }
+        }
+    }
+
+    fun resolveJsAlert(dialogId: String) {
+        val pending = pendingJsResult
+        if (pending != null && pending.first == dialogId) {
+            pendingJsResult = null
+            runCatching { pending.second.confirm() }
+        }
+    }
+
+    fun resolveJsConfirm(dialogId: String, confirmed: Boolean) {
+        val pending = pendingJsResult
+        if (pending != null && pending.first == dialogId) {
+            pendingJsResult = null
+            runCatching {
+                if (confirmed) pending.second.confirm() else pending.second.cancel()
+            }
+        }
+    }
+
+    fun resolveJsPrompt(dialogId: String, value: String?) {
+        val pending = pendingJsPromptResult
+        if (pending != null && pending.first == dialogId) {
+            pendingJsPromptResult = null
+            runCatching {
+                if (value != null) pending.second.confirm(value) else pending.second.cancel()
+            }
+        }
+    }
+
+    fun resolveHttpAuth(dialogId: String, username: String?, password: String?) {
+        val pending = pendingHttpAuthHandler
+        if (pending != null && pending.first == dialogId) {
+            pendingHttpAuthHandler = null
+            runCatching {
+                if (username != null && password != null) {
+                    pending.second.proceed(username, password)
+                } else {
+                    pending.second.cancel()
+                }
+            }
+        }
+    }
+
+    fun controlWebMedia(tabId: String, command: BrowserMediaCommand) {
+        val wv = pool[tabId] ?: return
+        val js = when (command) {
+            BrowserMediaCommand.PLAY ->
+                "(function(){var m=Array.from(document.querySelectorAll('video,audio')).find(function(e){return e.readyState>0;})||document.querySelector('video,audio');if(m){m.play().catch(function(){});}})();"
+            BrowserMediaCommand.PAUSE ->
+                "(function(){document.querySelectorAll('video,audio').forEach(function(e){try{e.pause();}catch(_){}});})();"
+            BrowserMediaCommand.TOGGLE_PLAY_PAUSE ->
+                "(function(){var m=Array.from(document.querySelectorAll('video,audio')).find(function(e){return !e.paused;})||document.querySelector('video,audio');if(m){if(m.paused){m.play().catch(function(){});}else{m.pause();}}})();"
+            BrowserMediaCommand.NEXT ->
+                "(function(){var m=Array.from(document.querySelectorAll('video,audio')).find(function(e){return e.readyState>0;});if(m&&isFinite(m.duration)){m.currentTime=Math.min(m.duration,m.currentTime+15);}})();"
+            BrowserMediaCommand.PREVIOUS ->
+                "(function(){var m=Array.from(document.querySelectorAll('video,audio')).find(function(e){return e.readyState>0;});if(m){m.currentTime=Math.max(0,m.currentTime-15);}})();"
+            BrowserMediaCommand.STOP -> {
+                mediaActiveTabIds.remove(tabId)
+                (wv as? BackgroundAudioWebView)?.keepPlayingInBackground = false
+                "(function(){document.querySelectorAll('video,audio').forEach(function(e){try{e.pause();}catch(_){}});})();"
+            }
+        }
+        wv.post { wv.evaluateJavascript(js, null) }
+    }
+
     /**
      * Pre-warms a standby Chromium WebView instance on launch so first navigation feels instantaneous.
      */
@@ -191,10 +331,18 @@ class WebViewSessionManager(
             return existing
         }
 
-        val webView = if (prewarmedWebView != null) {
+        val useIsolatedProfile = isIncognito && isMultiProfileIsolationSupported
+        val webView = if (!useIsolatedProfile && prewarmedWebView != null) {
             prewarmedWebView!!.also { prewarmedWebView = null }
         } else {
             createRawWebView()
+        }
+
+        if (useIsolatedProfile) {
+            // Bind to dedicated Chromium Incognito Profile BEFORE any navigation or storage access
+            runCatching {
+                WebViewCompat.setProfile(webView, INCOGNITO_PROFILE_NAME)
+            }
         }
 
         webView.tag = if (isIncognito) INCOGNITO_TAG else NORMAL_TAG
@@ -256,13 +404,15 @@ class WebViewSessionManager(
     fun syncCookiePolicyForActiveTab(isIncognito: Boolean, host: String? = null) {
         runCatching {
             val cookieOverride = host?.let { sitePermissionsByHost[it]?.cookiesPolicy }
+            val isolated = isIncognito && isMultiProfileIsolationSupported
+            val cm = cookieManagerFor(isIncognito)
             val accept = when {
-                isIncognito -> false
+                isIncognito && !isolated -> false
                 cookieOverride == SitePermissionPolicy.BLOCK -> false
                 cookieOverride == SitePermissionPolicy.ALLOW -> true
                 else -> true
             }
-            CookieManager.getInstance().setAcceptCookie(accept)
+            cm.setAcceptCookie(accept)
         }
     }
 
@@ -283,14 +433,15 @@ class WebViewSessionManager(
         val geoEnabled = currentPrefs.allowGeolocationGlobally && perm?.locationPolicy != SitePermissionPolicy.BLOCK
         s.setGeolocationEnabled(geoEnabled)
         syncCookiePolicyForActiveTab(isIncognito, host)
+        val isolated = isIncognito && isMultiProfileIsolationSupported
         val allowThirdParty = when {
-            isIncognito -> false
+            isIncognito && !isolated -> false
             perm?.cookiesPolicy == SitePermissionPolicy.BLOCK -> false
             perm?.cookiesPolicy == SitePermissionPolicy.ALLOW -> true
             else -> !currentPrefs.blockThirdPartyCookies
         }
         runCatching {
-            CookieManager.getInstance().setAcceptThirdPartyCookies(webView, allowThirdParty)
+            cookieManagerFor(isIncognito).setAcceptThirdPartyCookies(webView, allowThirdParty)
         }
     }
 
@@ -453,7 +604,7 @@ class WebViewSessionManager(
 
     fun pauseInactiveTabs(activeTabId: String) {
         pool.forEach { (id, wv) ->
-            if (id == activeTabId) {
+            if (id == activeTabId || id in mediaActiveTabIds) {
                 wv.onResume()
                 wv.resumeTimers()
             } else {
@@ -467,6 +618,7 @@ class WebViewSessionManager(
         earlyInjectedUrlByTab.remove(tabId)
         pageStartTimestamps.remove(tabId)
         pendingSafeBrowsingResponses.remove(tabId)
+        mediaActiveTabIds.remove(tabId)
         pool.remove(tabId)?.let { wv ->
             val wasIncognito = wv.tag == INCOGNITO_TAG
             (wv.parent as? ViewGroup)?.removeView(wv)
@@ -485,23 +637,41 @@ class WebViewSessionManager(
         runCatching {
             val hostsToPurge = incognitoVisitedHosts.toList()
             incognitoVisitedHosts.clear()
-            val storage = WebStorage.getInstance()
-            hostsToPurge.forEach { host ->
-                storage.deleteOrigin("https://$host")
-                storage.deleteOrigin("http://$host")
+
+            if (isMultiProfileIsolationSupported) {
+                // True Chromium Multi-Profile cleanup: wipe & delete the isolated Incognito profile
+                val store = ProfileStore.getInstance()
+                store.getProfile(INCOGNITO_PROFILE_NAME)?.let { profile ->
+                    runCatching {
+                        profile.cookieManager.removeAllCookies(null)
+                        profile.cookieManager.flush()
+                    }
+                    runCatching { profile.webStorage.deleteAllData() }
+                    runCatching { profile.geolocationPermissions.clearAll() }
+                }
+                // Only succeeds once all WebViews bound to this profile are destroyed
+                runCatching { store.deleteProfile(INCOGNITO_PROFILE_NAME) }
+            } else {
+                // Fallback for older WebViews without MULTI_PROFILE: wipe visited origins & session cookies
+                val storage = WebStorage.getInstance()
+                hostsToPurge.forEach { host ->
+                    storage.deleteOrigin("https://$host")
+                    storage.deleteOrigin("http://$host")
+                }
+                CookieManager.getInstance().removeSessionCookies(null)
+                CookieManager.getInstance().flush()
+                @Suppress("DEPRECATION")
+                WebViewDatabase.getInstance(context).clearFormData()
+                WebViewDatabase.getInstance(context).clearHttpAuthUsernamePassword()
+                CookieManager.getInstance().setAcceptCookie(true)
             }
-            CookieManager.getInstance().removeSessionCookies(null)
-            CookieManager.getInstance().flush()
-            @Suppress("DEPRECATION")
-            WebViewDatabase.getInstance(context).clearFormData()
-            WebViewDatabase.getInstance(context).clearHttpAuthUsernamePassword()
+
             pool.values.filter { it.tag == INCOGNITO_TAG }.forEach { wv ->
                 wv.clearCache(true)
                 wv.clearFormData()
                 wv.clearHistory()
                 wv.clearSslPreferences()
             }
-            CookieManager.getInstance().setAcceptCookie(true)
         }
     }
 
@@ -540,7 +710,7 @@ class WebViewSessionManager(
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun createRawWebView(): WebView {
-        return WebView(context).apply {
+        return BackgroundAudioWebView(context).apply {
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -575,13 +745,15 @@ class WebViewSessionManager(
         @Suppress("DEPRECATION")
         s.allowUniversalAccessFromFileURLs = false
         @Suppress("DEPRECATION")
-        s.saveFormData = false
+        s.saveFormData = !isIncognito && prefs.saveFormAutofill
         s.setGeolocationEnabled(prefs.allowGeolocationGlobally)
 
-        // Strict Incognito storage isolation + user DOM Storage control
-        s.domStorageEnabled = !isIncognito && prefs.domStorageEnabled
+        // True Multi-Profile Incognito isolates DOM storage & cookies inside its own profile;
+        // on older WebViews without MULTI_PROFILE, strictly disable DOM storage in Incognito.
+        val isolatedIncognito = isIncognito && isMultiProfileIsolationSupported
+        s.domStorageEnabled = (!isIncognito || isolatedIncognito) && prefs.domStorageEnabled
         @Suppress("DEPRECATION")
-        s.databaseEnabled = !isIncognito && prefs.domStorageEnabled
+        s.databaseEnabled = (!isIncognito || isolatedIncognito) && prefs.domStorageEnabled
         s.cacheMode = when {
             isIncognito -> WebSettings.LOAD_NO_CACHE
             prefs.webCacheMode == WebCacheMode.PREFER_CACHE -> WebSettings.LOAD_CACHE_ELSE_NETWORK
@@ -615,11 +787,22 @@ class WebViewSessionManager(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             s.safeBrowsingEnabled = prefs.safeBrowsingWarningsEnabled
         }
+        // Non-deprecated Jetpack Webkit algorithmic darkening (backward-compatible across Android versions)
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
+            runCatching {
+                WebSettingsCompat.setAlgorithmicDarkeningAllowed(s, isEffectiveDarkWebPage(prefs))
+            }
+        }
+        webView.setLayerType(
+            if (prefs.hardwareAcceleration) View.LAYER_TYPE_HARDWARE else View.LAYER_TYPE_SOFTWARE,
+            null
+        )
 
-        CookieManager.getInstance().setAcceptCookie(!isIncognito)
-        CookieManager.getInstance().setAcceptThirdPartyCookies(
+        val cm = cookieManagerFor(isIncognito)
+        cm.setAcceptCookie(!isIncognito || isolatedIncognito)
+        cm.setAcceptThirdPartyCookies(
             webView,
-            !isIncognito && !prefs.blockThirdPartyCookies
+            (!isIncognito || isolatedIncognito) && !prefs.blockThirdPartyCookies
         )
 
         applyUserAgentAndViewport(webView, isDesktopMode)
@@ -678,6 +861,37 @@ class WebViewSessionManager(
                 }
             },
             SHIELD_BRIDGE_NAME
+        )
+
+        // HTML5 Audio/Video playback observer bridge for lock screen media controls
+        webView.addJavascriptInterface(
+            object {
+                @JavascriptInterface
+                fun onMediaState(state: String?, title: String?, subtitle: String?) {
+                    val safeState = state.orEmpty().lowercase()
+                    val safeTitle = title?.take(120).orEmpty()
+                    val safeSub = subtitle?.take(80).orEmpty()
+                    webView.post {
+                        val isPlaying = safeState == "playing"
+                        val isEnded = safeState == "ended"
+                        if (isPlaying) {
+                            mediaActiveTabIds.add(tabId)
+                            (webView as? BackgroundAudioWebView)?.keepPlayingInBackground = true
+                        } else if (isEnded) {
+                            mediaActiveTabIds.remove(tabId)
+                            (webView as? BackgroundAudioWebView)?.keepPlayingInBackground = false
+                        }
+                        listener.onWebMediaStateChanged(
+                            tabId = tabId,
+                            isPlaying = isPlaying,
+                            isEnded = isEnded,
+                            title = safeTitle,
+                            subtitle = safeSub
+                        )
+                    }
+                }
+            },
+            MEDIA_BRIDGE_NAME
         )
 
         webView.setFindListener { activeMatchOrdinal, numberOfMatches, isDoneCounting ->
@@ -858,6 +1072,100 @@ class WebViewSessionManager(
                 }
             }
 
+            override fun onShowFileChooser(
+                webView: WebView?,
+                filePathCallback: ValueCallback<Array<Uri>>?,
+                fileChooserParams: FileChooserParams?
+            ): Boolean {
+                val callback = filePathCallback ?: return false
+                // Cancel any previous unfinished chooser so HTML <input type="file"> never locks up
+                pendingFilePathCallback?.second?.let { stale ->
+                    runCatching { stale.onReceiveValue(null) }
+                }
+                val requestId = java.util.UUID.randomUUID().toString()
+                pendingFilePathCallback = requestId to callback
+                val rawTypes = fileChooserParams?.acceptTypes
+                    ?.map { it.trim() }
+                    ?.filter { it.isNotEmpty() }
+                    .orEmpty()
+                val allowMultiple = fileChooserParams?.mode == FileChooserParams.MODE_OPEN_MULTIPLE
+                val title = fileChooserParams?.title?.toString().orEmpty()
+                listener.onFileChooserRequested(
+                    PendingFileChooserRequest(
+                        id = requestId,
+                        acceptTypes = rawTypes,
+                        allowMultiple = allowMultiple,
+                        title = title
+                    )
+                )
+                return true
+            }
+
+            override fun onJsAlert(
+                view: WebView?,
+                url: String?,
+                message: String?,
+                result: JsResult?
+            ): Boolean {
+                val res = result ?: return false
+                pendingJsResult?.second?.let { runCatching { it.cancel() } }
+                val id = java.util.UUID.randomUUID().toString()
+                pendingJsResult = id to res
+                val host = SwiftShieldEngine.normalizeHost(url ?: view?.url.orEmpty())
+                listener.onWebDialogRequested(
+                    PendingWebDialog.JsAlert(
+                        id = id,
+                        host = host,
+                        message = message.orEmpty()
+                    )
+                )
+                return true
+            }
+
+            override fun onJsConfirm(
+                view: WebView?,
+                url: String?,
+                message: String?,
+                result: JsResult?
+            ): Boolean {
+                val res = result ?: return false
+                pendingJsResult?.second?.let { runCatching { it.cancel() } }
+                val id = java.util.UUID.randomUUID().toString()
+                pendingJsResult = id to res
+                val host = SwiftShieldEngine.normalizeHost(url ?: view?.url.orEmpty())
+                listener.onWebDialogRequested(
+                    PendingWebDialog.JsConfirm(
+                        id = id,
+                        host = host,
+                        message = message.orEmpty()
+                    )
+                )
+                return true
+            }
+
+            override fun onJsPrompt(
+                view: WebView?,
+                url: String?,
+                message: String?,
+                defaultValue: String?,
+                result: JsPromptResult?
+            ): Boolean {
+                val res = result ?: return false
+                pendingJsPromptResult?.second?.let { runCatching { it.cancel() } }
+                val id = java.util.UUID.randomUUID().toString()
+                pendingJsPromptResult = id to res
+                val host = SwiftShieldEngine.normalizeHost(url ?: view?.url.orEmpty())
+                listener.onWebDialogRequested(
+                    PendingWebDialog.JsPrompt(
+                        id = id,
+                        host = host,
+                        message = message.orEmpty(),
+                        defaultValue = defaultValue.orEmpty()
+                    )
+                )
+                return true
+            }
+
             override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
                 if (view != null && callback != null) {
                     listener.onFullscreenShow(view, callback)
@@ -1003,8 +1311,18 @@ class WebViewSessionManager(
                         )
                     }
                     injectShieldScripts(view, tabId, finalUrl)
-                    if (prefs.forceDarkWebPages) {
+                    if (shouldUseCssDarkFallback(prefs)) {
                         view.evaluateJavascript(RenderingOptimizerScripts.buildForceDarkScript(true), null)
+                    }
+                    view.evaluateJavascript(MEDIA_OBSERVER_JS, null)
+                    if (prefs.enableWebRtcProtection || prefs.enableAntiFingerprinting) {
+                        val hardenJs = RenderingOptimizerScripts.buildPrivacyHardeningScript(
+                            blockWebRtcLeak = prefs.enableWebRtcProtection,
+                            antiFingerprint = prefs.enableAntiFingerprinting
+                        )
+                        if (hardenJs.isNotEmpty()) {
+                            view.evaluateJavascript(hardenJs, null)
+                        }
                     }
                     if (prefs.forceEnableZoom) {
                         view.evaluateJavascript(FORCE_ENABLE_ZOOM_JS, null)
@@ -1092,6 +1410,25 @@ class WebViewSessionManager(
                 listener.onSafeBrowsingThreat(tabId, threat)
             }
 
+            override fun onReceivedHttpAuthRequest(
+                view: WebView?,
+                handler: HttpAuthHandler?,
+                host: String?,
+                realm: String?
+            ) {
+                val authHandler = handler ?: return
+                pendingHttpAuthHandler?.second?.let { runCatching { it.cancel() } }
+                val id = java.util.UUID.randomUUID().toString()
+                pendingHttpAuthHandler = id to authHandler
+                listener.onWebDialogRequested(
+                    PendingWebDialog.HttpAuth(
+                        id = id,
+                        host = host.orEmpty(),
+                        realm = realm.orEmpty()
+                    )
+                )
+            }
+
             override fun onRenderProcessGone(
                 view: WebView?,
                 detail: RenderProcessGoneDetail?
@@ -1140,8 +1477,10 @@ class WebViewSessionManager(
     companion object {
         private const val PASSWORD_BRIDGE_NAME = "SwiftPasswordBridge"
         private const val SHIELD_BRIDGE_NAME = "SwiftShieldBridge"
+        private const val MEDIA_BRIDGE_NAME = "SwiftMediaBridge"
         private const val NORMAL_TAG = "normal"
         private const val INCOGNITO_TAG = "incognito"
+        private const val INCOGNITO_PROFILE_NAME = "FevroIncognitoProfile"
         private const val DESKTOP_TAG_KEY = 0x5A010001
         private const val ZOOM_TAG_KEY = 0x5A010002
 
@@ -1153,8 +1492,40 @@ class WebViewSessionManager(
         private const val FORCE_ENABLE_ZOOM_JS =
             "(function(){try{var m=document.querySelector('meta[name=\"viewport\"]');if(m){m.setAttribute('content','width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes');}}catch(e){}})();"
 
+        private const val MEDIA_OBSERVER_JS =
+            "(function(){try{if(window.__fevroMediaHooked)return;window.__fevroMediaHooked=true;" +
+                "function meta(){var ms=(navigator.mediaSession&&navigator.mediaSession.metadata)||null;" +
+                "var t=(ms&&ms.title)||document.title||location.hostname||'Media';" +
+                "var a=(ms&&ms.artist)||location.hostname||'Fevro Browser';" +
+                "return [String(t),String(a)];}" +
+                "function notify(st){if(window.SwiftMediaBridge){var m=meta();window.SwiftMediaBridge.onMediaState(st,m[0],m[1]);}}" +
+                "document.addEventListener('play',function(e){if(e.target&&(e.target.tagName==='AUDIO'||e.target.tagName==='VIDEO')){notify('playing');}},true);" +
+                "document.addEventListener('pause',function(e){if(e.target&&(e.target.tagName==='AUDIO'||e.target.tagName==='VIDEO')){" +
+                "var any=Array.from(document.querySelectorAll('audio,video')).some(function(el){return !el.paused&&!el.ended;});" +
+                "if(!any)notify('paused');}},true);" +
+                "document.addEventListener('ended',function(e){if(e.target&&(e.target.tagName==='AUDIO'||e.target.tagName==='VIDEO')){" +
+                "var any=Array.from(document.querySelectorAll('audio,video')).some(function(el){return !el.paused&&!el.ended;});" +
+                "if(!any)notify('ended');}},true);" +
+                "}catch(e){}})();"
+
         fun resolveUserAgent(isDesktopMode: Boolean): String {
             return if (isDesktopMode) DESKTOP_USER_AGENT else MOBILE_USER_AGENT
         }
+    }
+}
+
+/**
+ * Custom WebView subclass that keeps HTML5 audio/video playing when the app is
+ * backgrounded or the screen locks while active media playback is ongoing.
+ */
+private class BackgroundAudioWebView(context: Context) : WebView(context) {
+    @Volatile
+    var keepPlayingInBackground: Boolean = false
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        if (visibility != View.VISIBLE && keepPlayingInBackground) {
+            return
+        }
+        super.onWindowVisibilityChanged(visibility)
     }
 }

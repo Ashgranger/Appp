@@ -3,11 +3,14 @@ package com.example.ui
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
 import android.provider.Settings
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -74,7 +77,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -97,6 +99,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.DarkWebpageMode
 import com.example.data.DownloadStatus
 import com.example.data.ImageLoadingPolicy
 import com.example.data.OmniboxPosition
@@ -105,6 +108,7 @@ import com.example.engine.SwiftShieldEngine
 import com.example.localization.LocalAppStrings
 import com.example.ui.components.BrowserOmniboxBar
 import com.example.ui.components.OmniboxSearchOverlay
+import com.example.ui.components.WebViewViewportWithRefreshAndProgress
 import com.example.ui.screens.CustomizationScreen
 import com.example.ui.screens.DownloadsScreen
 import com.example.ui.screens.EngineDiagnosticsInfo
@@ -125,6 +129,7 @@ import com.example.ui.sheets.SitePermissionPromptDialog
 import com.example.ui.sheets.SitePermissionsSheet
 import com.example.ui.sheets.SwiftShieldPanelSheet
 import com.example.ui.sheets.TabHistoryBottomSheet
+import com.example.ui.sheets.WebInteractionDialogHost
 import com.example.ui.theme.MonoCodeStyle
 import com.example.util.DefaultBrowserHelper
 import com.example.viewmodel.ActiveBottomSheet
@@ -162,6 +167,133 @@ fun BrowserRootScreen(viewModel: BrowserViewModel) {
         contract = ActivityResultContracts.StartActivityForResult()
     ) {
         viewModel.onDefaultBrowserRequestResult()
+    }
+
+    // Zero-permission Android Photo Picker & SAF File Chooser for web <input type="file">
+    var activeFileRequestId by remember { mutableStateOf<String?>(null) }
+
+    val singleVisualMediaLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        val reqId = activeFileRequestId ?: state.pendingFileChooser?.id
+        activeFileRequestId = null
+        if (reqId != null) {
+            viewModel.resolveFileChooser(reqId, uri?.let { arrayOf(it) })
+        }
+    }
+
+    val multiVisualMediaLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia()
+    ) { uris ->
+        val reqId = activeFileRequestId ?: state.pendingFileChooser?.id
+        activeFileRequestId = null
+        if (reqId != null) {
+            viewModel.resolveFileChooser(reqId, uris.takeIf { it.isNotEmpty() }?.toTypedArray())
+        }
+    }
+
+    val singleDocumentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        val reqId = activeFileRequestId ?: state.pendingFileChooser?.id
+        activeFileRequestId = null
+        if (reqId != null) {
+            viewModel.resolveFileChooser(reqId, uri?.let { arrayOf(it) })
+        }
+    }
+
+    val multiDocumentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        val reqId = activeFileRequestId ?: state.pendingFileChooser?.id
+        activeFileRequestId = null
+        if (reqId != null) {
+            viewModel.resolveFileChooser(reqId, uris.takeIf { it.isNotEmpty() }?.toTypedArray())
+        }
+    }
+
+    LaunchedEffect(state.pendingFileChooser?.id) {
+        val request = state.pendingFileChooser ?: return@LaunchedEffect
+        activeFileRequestId = request.id
+        val normalizedTypes = request.acceptTypes
+            .flatMap { it.split(",") }
+            .map { it.trim().lowercase() }
+            .filter { it.isNotEmpty() }
+
+        val wantsImage = normalizedTypes.any { it.startsWith("image/") || it in setOf(".jpg", ".jpeg", ".png", ".webp", ".gif", ".heic") }
+        val wantsVideo = normalizedTypes.any { it.startsWith("video/") || it in setOf(".mp4", ".mov", ".webm", ".mkv") }
+        val hasNonMediaType = normalizedTypes.isEmpty() || normalizedTypes.any { t ->
+            t == "*/*" || (!t.startsWith("image/") && !t.startsWith("video/") &&
+                t !in setOf(".jpg", ".jpeg", ".png", ".webp", ".gif", ".heic", ".mp4", ".mov", ".webm", ".mkv"))
+        }
+
+        val launched = runCatching {
+            if (!hasNonMediaType && (wantsImage || wantsVideo)) {
+                val mediaType = when {
+                    wantsImage && wantsVideo -> ActivityResultContracts.PickVisualMedia.ImageAndVideo
+                    wantsVideo -> ActivityResultContracts.PickVisualMedia.VideoOnly
+                    else -> ActivityResultContracts.PickVisualMedia.ImageOnly
+                }
+                val pickReq = PickVisualMediaRequest(mediaType)
+                if (request.allowMultiple) {
+                    multiVisualMediaLauncher.launch(pickReq)
+                } else {
+                    singleVisualMediaLauncher.launch(pickReq)
+                }
+            } else {
+                val mimeTypes = normalizedTypes
+                    .mapNotNull { token ->
+                        when {
+                            token.contains("/") -> token
+                            token.startsWith(".") -> android.webkit.MimeTypeMap.getSingleton()
+                                .getMimeTypeFromExtension(token.removePrefix("."))
+                            else -> null
+                        }
+                    }
+                    .distinct()
+                    .ifEmpty { listOf("*/*") }
+                    .toTypedArray()
+                if (request.allowMultiple) {
+                    multiDocumentLauncher.launch(mimeTypes)
+                } else {
+                    singleDocumentLauncher.launch(mimeTypes)
+                }
+            }
+        }.isSuccess
+
+        if (!launched) {
+            activeFileRequestId = null
+            viewModel.resolveFileChooser(request.id, null)
+            viewModel.showMessage("No file picker available on this device")
+        }
+    }
+
+    // Request POST_NOTIFICATIONS once on Android 13+ when downloads, media, or TTS start so progress & lock screen controls appear
+    var askedNotificationPermission by remember { mutableStateOf(false) }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { }
+
+    val hasActiveDownload = remember(state.downloads) {
+        state.downloads.any {
+            it.downloadStatus == DownloadStatus.DOWNLOADING || it.downloadStatus == DownloadStatus.QUEUED
+        }
+    }
+
+    LaunchedEffect(state.readerTtsState.isSpeaking, state.isWebMediaPlaying, hasActiveDownload) {
+        if ((state.readerTtsState.isSpeaking || state.isWebMediaPlaying || hasActiveDownload) &&
+            !askedNotificationPermission &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+        ) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                askedNotificationPermission = true
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
     }
 
     fun requestSetDefaultBrowser() {
@@ -396,6 +528,8 @@ fun BrowserRootScreen(viewModel: BrowserViewModel) {
                                 isDefaultBrowser = state.isDefaultBrowser,
                                 onRequestSetDefaultBrowser = { requestSetDefaultBrowser() },
                                 onDismissDefaultBrowserPrompt = { viewModel.dismissDefaultBrowserPrompt() },
+                                consumedClipboardUrls = state.consumedClipboardUrls,
+                                onConsumeClipboardUrl = { viewModel.markClipboardUrlConsumed(it) },
                                 onOpenCustomization = { viewModel.openCustomization(CustomizationSection.START_PAGE) },
                                 onOpenSettings = { viewModel.openSettings(SettingsSection.GENERAL) }
                             )
@@ -422,45 +556,14 @@ fun BrowserRootScreen(viewModel: BrowserViewModel) {
                         }
                         else -> {
                             val activeWebView = viewModel.getWebViewForTab(activeTab)
-                            val webViewContent: @Composable () -> Unit = {
-                                AndroidView(
-                                    factory = { ctx ->
-                                        FrameLayout(ctx).apply {
-                                            layoutParams = ViewGroup.LayoutParams(
-                                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                                ViewGroup.LayoutParams.MATCH_PARENT
-                                            )
-                                        }
-                                    },
-                                    update = { container ->
-                                        if (container.childCount != 1 || container.getChildAt(0) !== activeWebView) {
-                                            container.removeAllViews()
-                                            (activeWebView.parent as? ViewGroup)?.removeView(activeWebView)
-                                            container.addView(
-                                                activeWebView,
-                                                FrameLayout.LayoutParams(
-                                                    ViewGroup.LayoutParams.MATCH_PARENT,
-                                                    ViewGroup.LayoutParams.MATCH_PARENT
-                                                )
-                                            )
-                                        }
-                                    },
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .testTag("webview_host")
-                                )
-                            }
-                            if (state.preferences.pullToRefreshEnabled) {
-                                PullToRefreshBox(
-                                    isRefreshing = activeTab.isLoading && activeTab.progress < 75,
-                                    onRefresh = { viewModel.reloadOrStop() },
-                                    modifier = Modifier.fillMaxSize()
-                                ) {
-                                    webViewContent()
-                                }
-                            } else {
-                                webViewContent()
-                            }
+                            WebViewViewportWithRefreshAndProgress(
+                                webView = activeWebView,
+                                isLoading = activeTab.isLoading,
+                                loadProgress = activeTab.progress,
+                                pullToRefreshEnabled = state.preferences.pullToRefreshEnabled,
+                                onRefresh = { viewModel.reloadActiveTab() },
+                                modifier = Modifier.fillMaxSize()
+                            )
 
                             // Contextual Local Encrypted Password Auto-Fill Floating Bar
                             AutofillFloatingBar(
@@ -537,11 +640,16 @@ fun BrowserRootScreen(viewModel: BrowserViewModel) {
                     activeSearchEngine = state.activeSearchEngine,
                     isBottomBar = isBottomBar,
                     isIncognito = activeTab.isIncognito,
+                    mostSearchedQueries = state.mostSearchedQueries,
+                    consumedClipboardUrls = state.consumedClipboardUrls,
+                    onConsumeClipboardUrl = { viewModel.markClipboardUrlConsumed(it) },
                     onQueryChange = { text, engineId -> viewModel.onOmniboxQueryChange(text, engineId) },
                     onSubmit = { text, engineId -> viewModel.submitOmnibox(text, engineId) },
                     onSuggestionClick = { viewModel.navigateActiveTab(it) },
                     onSwitchToOpenTab = { viewModel.selectTab(it) },
                     onCopyInstantAnswer = { ans -> viewModel.showMessage("Copied $ans") },
+                    onDeleteMostSearched = { viewModel.deleteMostSearchedQuery(it) },
+                    onClearMostSearched = { viewModel.clearMostSearchedQueries() },
                     onDismiss = { viewModel.setOverlay(ActiveOverlay.NONE) }
                 )
             }
@@ -673,6 +781,9 @@ fun BrowserRootScreen(viewModel: BrowserViewModel) {
                     onOpenFile = { viewModel.openDownloadedFile(context, it) },
                     onShareFile = { viewModel.shareDownloadedFile(context, it) },
                     onOpenSourceUrl = { viewModel.navigateActiveTab(it) },
+                    onToggleWifiOnly = { enabled ->
+                        viewModel.updatePreferences { it.copy(downloadWifiOnly = enabled) }
+                    },
                     onOpenDownloadSettings = { viewModel.openSettings(SettingsSection.DOWNLOADS) },
                     onShowMessage = { viewModel.showMessage(it) },
                     onClose = { viewModel.setOverlay(ActiveOverlay.NONE) }
@@ -784,7 +895,13 @@ fun BrowserRootScreen(viewModel: BrowserViewModel) {
                     onOpenSitePermissions = { viewModel.openSitePermissionsSheet() },
                     onOpenFindInPage = { viewModel.openFindInPage() },
                     onToggleForceDark = {
-                        viewModel.updatePreferences { it.copy(forceDarkWebPages = !it.forceDarkWebPages) }
+                        viewModel.updatePreferences { prefs ->
+                            val enable = prefs.darkWebpageMode == DarkWebpageMode.OFF && !prefs.forceDarkWebPages
+                            prefs.copy(
+                                forceDarkWebPages = enable,
+                                darkWebpageMode = if (enable) DarkWebpageMode.ALWAYS else DarkWebpageMode.OFF
+                            )
+                        }
                     },
                     onZoomChange = { viewModel.setZoomForActiveTab(it) },
                     onTranslatePage = { viewModel.translateActivePage() },
@@ -796,6 +913,7 @@ fun BrowserRootScreen(viewModel: BrowserViewModel) {
                     onShare = { shareUrl(activeTab.url, activeTab.title) },
                     onCopyUrl = {
                         clipboard.setText(AnnotatedString(activeTab.url))
+                        viewModel.markClipboardUrlConsumed(activeTab.url)
                         viewModel.showMessage("Link copied to clipboard")
                     },
                     onPrintPage = { viewModel.printActivePage(context) },
@@ -877,6 +995,7 @@ fun BrowserRootScreen(viewModel: BrowserViewModel) {
                         },
                         onCopyUrl = { url ->
                             clipboard.setText(AnnotatedString(url))
+                            viewModel.markClipboardUrlConsumed(url)
                             viewModel.showMessage("Address copied")
                         },
                         onShareUrl = { url -> shareUrl(url) }
@@ -940,6 +1059,17 @@ fun BrowserRootScreen(viewModel: BrowserViewModel) {
                 onBlock = { rememberChoice ->
                     viewModel.resolvePendingSitePermission(allow = false, rememberChoice = rememberChoice)
                 }
+            )
+        }
+
+        // Native JavaScript alert(), confirm(), prompt() & HTTP Auth dialogs
+        state.pendingWebDialog?.let { dialog ->
+            WebInteractionDialogHost(
+                dialog = dialog,
+                onJsAlertDismiss = { id -> viewModel.resolveJsAlert(id) },
+                onJsConfirmResult = { id, confirmed -> viewModel.resolveJsConfirm(id, confirmed) },
+                onJsPromptResult = { id, value -> viewModel.resolveJsPrompt(id, value) },
+                onHttpAuthResult = { id, user, pass -> viewModel.resolveHttpAuth(id, user, pass) }
             )
         }
 

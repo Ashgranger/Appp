@@ -34,12 +34,26 @@ class ReaderTtsController(private val context: Context) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var tts: TextToSpeech? = null
     private var currentArticleUrl: String = ""
+    private var currentArticleTitle: String = "Fevro Reader"
+    private var currentArticleSubtitle: String = "Read Aloud"
     private var speechSegments: List<Pair<Int, String>> = emptyList() // Pair(blockIndex or -1 for title, text)
     private var currentSegmentPos: Int = 0
     private var pendingAutoPlay: Boolean = false
 
     private val _state = MutableStateFlow(ReaderTtsUiState())
     val state: StateFlow<ReaderTtsUiState> = _state.asStateFlow()
+
+    private fun syncLockScreenMedia(isPlaying: Boolean) {
+        BrowserMediaHub.updateMedia(
+            context = context,
+            source = BrowserMediaSource.TTS,
+            tabId = "reader_tts",
+            title = currentArticleTitle,
+            subtitle = currentArticleSubtitle,
+            isPlaying = isPlaying,
+            supportsSkip = true
+        )
+    }
 
     private fun ensureInitialized() {
         if (tts != null) return
@@ -65,6 +79,7 @@ class ReaderTtsController(private val context: Context) {
                                         activeBlockIndex = blockIdx
                                     )
                                 }
+                                syncLockScreenMedia(isPlaying = true)
                             }
                         }
 
@@ -84,6 +99,7 @@ class ReaderTtsController(private val context: Context) {
                                             activeBlockIndex = -1
                                         )
                                     }
+                                    BrowserMediaHub.stopMedia(context, BrowserMediaSource.TTS)
                                 }
                             }
                         }
@@ -98,6 +114,7 @@ class ReaderTtsController(private val context: Context) {
                                         errorMessage = "Audio playback interrupted"
                                     )
                                 }
+                                BrowserMediaHub.stopMedia(context, BrowserMediaSource.TTS)
                             }
                         }
                     })
@@ -127,6 +144,10 @@ class ReaderTtsController(private val context: Context) {
         if (currentArticleUrl != article.url) {
             tts?.stop()
             currentArticleUrl = article.url
+            currentArticleTitle = article.title.trim().ifBlank { "Fevro Reader" }
+            currentArticleSubtitle = article.siteName.trim()
+                .ifBlank { SwiftShieldEngine.normalizeHost(article.url) }
+                .ifBlank { "Read Aloud" }
             val segments = mutableListOf<Pair<Int, String>>()
             if (article.title.isNotBlank()) {
                 segments.add(-1 to article.title)
@@ -170,21 +191,35 @@ class ReaderTtsController(private val context: Context) {
         }
     }
 
+    fun play(article: ReaderArticle?) {
+        if (article != null) {
+            prepareArticle(article)
+        }
+        if (speechSegments.isEmpty()) return
+        if (_state.value.isSpeaking) return
+        _state.update { it.copy(isBarVisible = true, errorMessage = null) }
+        ensureInitialized()
+        if (_state.value.isReady) {
+            speakFromPosition(currentSegmentPos.coerceIn(0, (speechSegments.size - 1).coerceAtLeast(0)))
+        } else {
+            pendingAutoPlay = true
+        }
+    }
+
+    fun pause() {
+        if (!_state.value.isSpeaking) return
+        tts?.stop()
+        _state.update { it.copy(isSpeaking = false, isPaused = true) }
+        syncLockScreenMedia(isPlaying = false)
+    }
+
     fun togglePlayPause(article: ReaderArticle?) {
         if (article == null) return
         prepareArticle(article)
-        val cur = _state.value
-        if (cur.isSpeaking) {
-            tts?.stop()
-            _state.update { it.copy(isSpeaking = false, isPaused = true) }
+        if (_state.value.isSpeaking) {
+            pause()
         } else {
-            _state.update { it.copy(isBarVisible = true, errorMessage = null) }
-            ensureInitialized()
-            if (_state.value.isReady) {
-                speakFromPosition(currentSegmentPos.coerceIn(0, (speechSegments.size - 1).coerceAtLeast(0)))
-            } else {
-                pendingAutoPlay = true
-            }
+            play(article)
         }
     }
 
@@ -230,6 +265,7 @@ class ReaderTtsController(private val context: Context) {
                 errorMessage = null
             )
         }
+        BrowserMediaHub.stopMedia(context, BrowserMediaSource.TTS)
     }
 
     fun release() {
@@ -237,6 +273,7 @@ class ReaderTtsController(private val context: Context) {
         tts?.stop()
         tts?.shutdown()
         tts = null
+        BrowserMediaHub.stopMedia(context, BrowserMediaSource.TTS)
     }
 
     private fun speakFromPosition(pos: Int) {
@@ -254,6 +291,7 @@ class ReaderTtsController(private val context: Context) {
                 errorMessage = null
             )
         }
+        syncLockScreenMedia(isPlaying = true)
         engine.speak(textChunk, TextToSpeech.QUEUE_FLUSH, params, "seg_$pos")
     }
 

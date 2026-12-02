@@ -3,7 +3,9 @@ package com.example.engine
 import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Environment
 import android.webkit.CookieManager
 import android.webkit.URLUtil
@@ -38,10 +40,18 @@ data class ActiveDownloadTelemetry(
 
 private data class QueuedTransfer(
     val id: Long,
+    val fileName: String,
     val url: String,
     val localPath: String,
     val userAgent: String?,
     val isIncognito: Boolean
+)
+
+private data class ActiveTransferSnapshot(
+    val fileName: String,
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = -1L,
+    val speedBytesPerSec: Long = 0L
 )
 
 /**
@@ -55,10 +65,13 @@ class SwiftDownloadEngine(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val activeJobs = ConcurrentHashMap<Long, Job>()
+    private val activeSnapshots = ConcurrentHashMap<Long, ActiveTransferSnapshot>()
     private val pausedByUser = ConcurrentHashMap.newKeySet<Long>()
     private val cancelledByUser = ConcurrentHashMap.newKeySet<Long>()
     private val pendingQueue = ArrayDeque<QueuedTransfer>()
     private val queueLock = Any()
+    @Volatile
+    private var lastForegroundSyncMs: Long = 0L
 
     @Volatile
     private var currentPrefs: BrowserPreferencesState = BrowserPreferencesState()
@@ -68,6 +81,7 @@ class SwiftDownloadEngine(
 
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
+            .dns(SecureDnsResolver)
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .followRedirects(true)
@@ -75,9 +89,116 @@ class SwiftDownloadEngine(
             .build()
     }
 
+    private val connectivityManager: ConnectivityManager? =
+        context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+
+    private val wifiNetworkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            if (currentPrefs.downloadWifiOnly && isOnUnmeteredOrWifi()) {
+                resumeWifiWaitingDownloads()
+            }
+        }
+
+        override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+            val unmetered = networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+            if (unmetered && currentPrefs.downloadWifiOnly) {
+                resumeWifiWaitingDownloads()
+            } else if (!unmetered && currentPrefs.downloadWifiOnly) {
+                pauseActiveDownloadsForWifi()
+            }
+        }
+
+        override fun onLost(network: Network) {
+            if (currentPrefs.downloadWifiOnly && !isOnUnmeteredOrWifi()) {
+                pauseActiveDownloadsForWifi()
+            }
+        }
+    }
+
+    init {
+        DownloadForegroundHub.setPauseAllHandler { pauseAllDownloads() }
+        runCatching {
+            val request = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            connectivityManager?.registerNetworkCallback(request, wifiNetworkCallback)
+        }
+    }
+
+    private fun syncForegroundService(force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force && now - lastForegroundSyncMs < 750L) return
+        lastForegroundSyncMs = now
+
+        val snapshots = activeSnapshots.values.toList()
+        if (snapshots.isEmpty()) {
+            DownloadForegroundHub.stop(context)
+            return
+        }
+        val knownTotals = snapshots.filter { it.totalBytes > 0L }
+        val isIndeterminate = knownTotals.isEmpty()
+        val progressPercent = if (isIndeterminate) {
+            0
+        } else {
+            val sumDownloaded = knownTotals.sumOf { it.downloadedBytes }
+            val sumTotal = knownTotals.sumOf { it.totalBytes }.coerceAtLeast(1L)
+            ((sumDownloaded * 100L) / sumTotal).toInt().coerceIn(0, 100)
+        }
+        val totalSpeed = snapshots.sumOf { it.speedBytesPerSec }
+        DownloadForegroundHub.updateActiveDownloads(
+            context = context,
+            activeCount = snapshots.size,
+            primaryFileName = snapshots.first().fileName,
+            progressPercent = progressPercent,
+            isIndeterminate = isIndeterminate,
+            totalSpeedBytesPerSec = totalSpeed
+        )
+    }
+
     fun updatePreferences(prefs: BrowserPreferencesState) {
+        val prevWifiOnly = currentPrefs.downloadWifiOnly
         currentPrefs = prefs
+        if (prefs.downloadWifiOnly && !isOnUnmeteredOrWifi()) {
+            pauseActiveDownloadsForWifi()
+        } else if (prevWifiOnly && !prefs.downloadWifiOnly) {
+            resumeWifiWaitingDownloads()
+        }
         pumpQueue()
+    }
+
+    private fun pauseActiveDownloadsForWifi() {
+        val activeIds = activeJobs.keys.toList()
+        if (activeIds.isEmpty()) return
+        activeIds.forEach { id ->
+            pausedByUser.add(id)
+            activeJobs.remove(id)?.cancel()
+            clearSpeed(id)
+            scope.launch {
+                val cur = downloadDao.getById(id) ?: return@launch
+                if (cur.downloadStatus == DownloadStatus.DOWNLOADING || cur.downloadStatus == DownloadStatus.QUEUED) {
+                    downloadDao.updateStatus(id, DownloadStatus.PAUSED.name, "Waiting for Wi-Fi")
+                }
+            }
+        }
+    }
+
+    private fun resumeWifiWaitingDownloads() {
+        scope.launch {
+            val all = downloadDao.getAllOnce()
+            all.filter {
+                it.downloadStatus == DownloadStatus.PAUSED &&
+                    it.errorMessage.equals("Waiting for Wi-Fi", ignoreCase = true)
+            }.forEach { item ->
+                resumeDownload(item.id)
+            }
+        }
+    }
+
+    fun release() {
+        runCatching { connectivityManager?.unregisterNetworkCallback(wifiNetworkCallback) }
+        activeSnapshots.clear()
+        DownloadForegroundHub.stop(context)
     }
 
     private fun isOnUnmeteredOrWifi(): Boolean {
@@ -165,6 +286,7 @@ class SwiftDownloadEngine(
             enqueueTransfer(
                 QueuedTransfer(
                     id = id,
+                    fileName = targetFile.name,
                     url = cleanUrl,
                     localPath = targetFile.absolutePath,
                     userAgent = userAgent,
@@ -243,6 +365,7 @@ class SwiftDownloadEngine(
             enqueueTransfer(
                 QueuedTransfer(
                     id = current.id,
+                    fileName = current.fileName,
                     url = current.url,
                     localPath = current.localPath,
                     userAgent = null,
@@ -324,6 +447,8 @@ class SwiftDownloadEngine(
     private fun launchTransfer(transfer: QueuedTransfer, attempt: Int = 0) {
         val id = transfer.id
         activeJobs[id]?.cancel()
+        activeSnapshots[id] = ActiveTransferSnapshot(fileName = transfer.fileName)
+        syncForegroundService(force = true)
         val job = scope.launch {
             val file = File(transfer.localPath)
             val existingBytes = if (file.exists()) file.length() else 0L
@@ -354,6 +479,14 @@ class SwiftDownloadEngine(
                 }
 
                 httpClient.newCall(reqBuilder.build()).execute().use { response ->
+                    if (response.code == 416 && existingBytes > 0L) {
+                        // Range no longer valid on remote server: cleanly restart from byte 0
+                        runCatching { file.delete() }
+                        clearSpeed(id)
+                        activeJobs.remove(id)
+                        launchTransfer(transfer, attempt = attempt + 1)
+                        return@launch
+                    }
                     if (!response.isSuccessful && response.code != 206) {
                         downloadDao.updateStatus(id, DownloadStatus.FAILED.name, "HTTP ${response.code}")
                         clearSpeed(id)
@@ -381,6 +514,7 @@ class SwiftDownloadEngine(
 
                     body.byteStream().use { input ->
                         FileOutputStream(file, isResumedPartial).use { output ->
+                            var lastWifiCheck = System.currentTimeMillis()
                             while (isActive) {
                                 val read = input.read(buffer)
                                 if (read == -1) break
@@ -389,10 +523,32 @@ class SwiftDownloadEngine(
                                 bytesSinceLastEmit += read
 
                                 val now = System.currentTimeMillis()
+                                if (currentPrefs.downloadWifiOnly && now - lastWifiCheck >= 2000L) {
+                                    lastWifiCheck = now
+                                    if (!isOnUnmeteredOrWifi()) {
+                                        output.flush()
+                                        downloadDao.updateProgress(
+                                            id = id,
+                                            bytesDownloaded = downloaded,
+                                            totalBytes = totalBytes,
+                                            status = DownloadStatus.PAUSED.name,
+                                            errorMessage = "Waiting for Wi-Fi"
+                                        )
+                                        clearSpeed(id)
+                                        return@launch
+                                    }
+                                }
                                 val elapsedMs = now - lastEmitTime
                                 if (elapsedMs >= 250L) {
                                     val speed = (bytesSinceLastEmit * 1000L) / elapsedMs.coerceAtLeast(1L)
                                     updateSpeed(id, speed)
+                                    activeSnapshots[id] = ActiveTransferSnapshot(
+                                        fileName = transfer.fileName,
+                                        downloadedBytes = downloaded,
+                                        totalBytes = totalBytes,
+                                        speedBytesPerSec = speed
+                                    )
+                                    syncForegroundService(force = false)
                                     downloadDao.updateProgress(
                                         id = id,
                                         bytesDownloaded = downloaded,
@@ -426,6 +582,7 @@ class SwiftDownloadEngine(
                         status = DownloadStatus.COMPLETED.name
                     )
                     clearSpeed(id)
+                    SwiftDownloadForegroundService.notifyDownloadCompleted(context, transfer.fileName)
                 }
             } catch (ce: CancellationException) {
                 val nextStatus = when {
@@ -465,6 +622,8 @@ class SwiftDownloadEngine(
                 clearSpeed(id)
             } finally {
                 activeJobs.remove(id)
+                activeSnapshots.remove(id)
+                syncForegroundService(force = true)
                 pumpQueue()
             }
         }

@@ -1,10 +1,14 @@
 package com.example.ui.screens
 
 import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,13 +25,16 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Tune
@@ -57,6 +64,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -64,10 +72,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.BrowserPreferencesState
+import com.example.data.DarkWebpageMode
 import com.example.data.OmniboxPosition
 import com.example.data.ReaderFontChoice
 import com.example.data.ReaderLineSpacing
 import com.example.data.ReaderPaperTheme
+import com.example.data.StartPageWallpaper
 import com.example.data.TabLayoutMode
 import com.example.data.ThemeMode
 import com.example.localization.LocalAppStrings
@@ -88,6 +98,23 @@ fun CustomizationScreen(
 ) {
     var homepageDraft by remember(preferences.customHomepageUrl) { mutableStateOf(preferences.customHomepageUrl) }
     val strings = LocalAppStrings.current
+    val context = LocalContext.current
+
+    val wallpaperPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            val savedPath = persistPickedWallpaper(context, uri)
+            if (savedPath != null) {
+                onUpdatePreferences {
+                    it.copy(
+                        startPageWallpaper = StartPageWallpaper.CUSTOM,
+                        customWallpaperUri = savedPath
+                    )
+                }
+            }
+        }
+    }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -293,15 +320,180 @@ fun CustomizationScreen(
                             }
                         }
 
-                        item { SettingsSectionTitle("Web Content Appearance") }
+                        item { SettingsSectionTitle("Start Page Wallpaper") }
                         item {
-                            SettingSwitchRow(
-                                title = "Force Dark Web Pages",
-                                subtitle = "Apply smart dark rendering to bright websites at night",
-                                checked = preferences.forceDarkWebPages,
-                                onCheckedChange = { v -> onUpdatePreferences { it.copy(forceDarkWebPages = v) } },
-                                tag = "custom_force_dark_web"
-                            )
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        StartPageWallpaper.entries.forEach { wp ->
+                                            val isSelected = preferences.startPageWallpaper == wp
+                                            Column(
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                verticalArrangement = Arrangement.spacedBy(5.dp),
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(14.dp))
+                                                    .clickable {
+                                                        if (wp == StartPageWallpaper.CUSTOM) {
+                                                            wallpaperPicker.launch(
+                                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                                            )
+                                                        } else {
+                                                            onUpdatePreferences { it.copy(startPageWallpaper = wp) }
+                                                        }
+                                                    }
+                                                    .padding(2.dp)
+                                                    .testTag("wallpaper_${wp.name.lowercase()}")
+                                            ) {
+                                                Box(
+                                                    contentAlignment = Alignment.Center,
+                                                    modifier = Modifier
+                                                        .size(width = 64.dp, height = 84.dp)
+                                                        .clip(RoundedCornerShape(14.dp))
+                                                        .border(
+                                                            width = if (isSelected) 2.5.dp else 1.dp,
+                                                            color = if (isSelected) MaterialTheme.colorScheme.primary
+                                                            else MaterialTheme.colorScheme.outlineVariant,
+                                                            shape = RoundedCornerShape(14.dp)
+                                                        )
+                                                ) {
+                                                    when (wp) {
+                                                        StartPageWallpaper.NONE -> {
+                                                            Box(
+                                                                contentAlignment = Alignment.Center,
+                                                                modifier = Modifier
+                                                                    .fillMaxSize()
+                                                                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                                                            ) {
+                                                                Icon(
+                                                                    imageVector = Icons.Rounded.Block,
+                                                                    contentDescription = "No wallpaper",
+                                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                    modifier = Modifier.size(22.dp)
+                                                                )
+                                                            }
+                                                        }
+                                                        StartPageWallpaper.CUSTOM -> {
+                                                            if (preferences.customWallpaperUri.isNotBlank()) {
+                                                                StartPageWallpaperBackdrop(
+                                                                    wallpaper = StartPageWallpaper.CUSTOM,
+                                                                    customUri = preferences.customWallpaperUri,
+                                                                    dimAlpha = 0.2f,
+                                                                    modifier = Modifier.fillMaxSize()
+                                                                )
+                                                            } else {
+                                                                Box(
+                                                                    contentAlignment = Alignment.Center,
+                                                                    modifier = Modifier
+                                                                        .fillMaxSize()
+                                                                        .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f))
+                                                                ) {
+                                                                    Icon(
+                                                                        imageVector = Icons.Rounded.Image,
+                                                                        contentDescription = "Pick custom wallpaper",
+                                                                        tint = MaterialTheme.colorScheme.primary,
+                                                                        modifier = Modifier.size(24.dp)
+                                                                    )
+                                                                }
+                                                            }
+                                                        }
+                                                        else -> {
+                                                            StartPageWallpaperBackdrop(
+                                                                wallpaper = wp,
+                                                                customUri = "",
+                                                                dimAlpha = 0.1f,
+                                                                modifier = Modifier.fillMaxSize()
+                                                            )
+                                                        }
+                                                    }
+                                                    if (isSelected) {
+                                                        Box(
+                                                            contentAlignment = Alignment.Center,
+                                                            modifier = Modifier
+                                                                .size(24.dp)
+                                                                .clip(CircleShape)
+                                                                .background(MaterialTheme.colorScheme.primary)
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Rounded.Check,
+                                                                contentDescription = null,
+                                                                tint = MaterialTheme.colorScheme.onPrimary,
+                                                                modifier = Modifier.size(15.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                                Text(
+                                                    text = if (wp == StartPageWallpaper.CUSTOM) "Photo" else wp.label,
+                                                    style = MaterialTheme.typography.labelSmall.copy(
+                                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                                    ),
+                                                    color = if (isSelected) MaterialTheme.colorScheme.primary
+                                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    if (preferences.startPageWallpaper != StartPageWallpaper.NONE) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text("Background Dim", style = MaterialTheme.typography.labelMedium)
+                                                Text("${preferences.wallpaperDimAmount}%", style = MonoCodeStyle)
+                                            }
+                                            Slider(
+                                                value = preferences.wallpaperDimAmount.toFloat(),
+                                                onValueChange = { v ->
+                                                    onUpdatePreferences { it.copy(wallpaperDimAmount = v.roundToInt().coerceIn(0, 80)) }
+                                                },
+                                                valueRange = 0f..80f,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .testTag("wallpaper_dim_slider")
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        item { SettingsSectionTitle("Dark Web Pages") }
+                        item {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                DarkWebpageMode.entries.forEach { mode ->
+                                    SelectableOptionCard(
+                                        title = mode.label,
+                                        subtitle = mode.subtitle,
+                                        selected = preferences.darkWebpageMode == mode,
+                                        onClick = {
+                                            onUpdatePreferences {
+                                                it.copy(
+                                                    darkWebpageMode = mode,
+                                                    forceDarkWebPages = mode != DarkWebpageMode.OFF
+                                                )
+                                            }
+                                        },
+                                        tag = "custom_dark_webpage_${mode.name.lowercase()}"
+                                    )
+                                }
+                            }
                         }
                     }
 

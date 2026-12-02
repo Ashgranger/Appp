@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -54,6 +55,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -74,9 +76,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.BookmarkEntity
 import com.example.data.BrowserPreferencesState
+import com.example.data.StartPageWallpaper
 import com.example.engine.NewsArticle
 import com.example.engine.NewsCategory
 import com.example.ui.components.CompactNewsCard
@@ -118,6 +122,8 @@ fun StartPageView(
     isDefaultBrowser: Boolean,
     onRequestSetDefaultBrowser: () -> Unit,
     onDismissDefaultBrowserPrompt: () -> Unit,
+    consumedClipboardUrls: Set<String> = emptySet(),
+    onConsumeClipboardUrl: (String) -> Unit = {},
     onOpenCustomization: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
@@ -129,43 +135,71 @@ fun StartPageView(
     val strings = LocalAppStrings.current
 
     val clipboard = LocalClipboardManager.current
-    val clipboardUrl = remember {
+    val rawClipboardUrl = remember {
         clipboard.getText()?.text?.trim()?.takeIf {
             it.startsWith("http://", true) || it.startsWith("https://", true)
+        }
+    }
+    var clipboardDismissedLocally by remember(rawClipboardUrl) { mutableStateOf(false) }
+    val clipboardUrl = remember(rawClipboardUrl, consumedClipboardUrls, clipboardDismissedLocally) {
+        if (rawClipboardUrl != null && !clipboardDismissedLocally && rawClipboardUrl !in consumedClipboardUrls) {
+            rawClipboardUrl
+        } else null
+    }
+
+    // Mark the copied clipboard URL as shown once the user leaves Start Page so it is only shown once
+    DisposableEffect(clipboardUrl) {
+        onDispose {
+            if (clipboardUrl != null) {
+                onConsumeClipboardUrl(clipboardUrl)
+            }
         }
     }
 
     val ambientPrimary = if (isIncognito) Color(0xFFA855F7) else MaterialTheme.colorScheme.primary
     val ambientSecondary = if (isIncognito) Color(0xFF6366F1) else ShieldEmerald
 
+    val hasWallpaper = !isIncognito && preferences.startPageWallpaper != StartPageWallpaper.NONE
+    val dimAlpha = (preferences.wallpaperDimAmount / 100f).coerceIn(0f, 0.85f)
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
             .drawBehind {
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            ambientPrimary.copy(alpha = if (isIncognito) 0.14f else 0.08f),
-                            Color.Transparent
-                        ),
-                        center = Offset(size.width * 0.25f, size.height * 0.04f),
-                        radius = size.width * 0.78f
+                if (!hasWallpaper) {
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                ambientPrimary.copy(alpha = if (isIncognito) 0.14f else 0.08f),
+                                Color.Transparent
+                            ),
+                            center = Offset(size.width * 0.25f, size.height * 0.04f),
+                            radius = size.width * 0.78f
+                        )
                     )
-                )
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            ambientSecondary.copy(alpha = if (isIncognito) 0.08f else 0.05f),
-                            Color.Transparent
-                        ),
-                        center = Offset(size.width * 0.88f, size.height * 0.24f),
-                        radius = size.width * 0.65f
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                ambientSecondary.copy(alpha = if (isIncognito) 0.08f else 0.05f),
+                                Color.Transparent
+                            ),
+                            center = Offset(size.width * 0.88f, size.height * 0.24f),
+                            radius = size.width * 0.65f
+                        )
                     )
-                )
+                }
             },
         contentAlignment = Alignment.TopCenter
     ) {
+        if (hasWallpaper) {
+            StartPageWallpaperBackdrop(
+                wallpaper = preferences.startPageWallpaper,
+                customUri = preferences.customWallpaperUri,
+                dimAlpha = dimAlpha,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
@@ -342,11 +376,15 @@ fun StartPageView(
                 }
             }
 
-            // Optional Clipboard Paste-and-Go Pill
+            // One-Time Clipboard Paste-and-Go Pill
             if (clipboardUrl != null) {
                 item(key = "clipboard_quick_banner") {
                     Surface(
-                        onClick = { onNavigateUrl(clipboardUrl) },
+                        onClick = {
+                            clipboardDismissedLocally = true
+                            onConsumeClipboardUrl(clipboardUrl)
+                            onNavigateUrl(clipboardUrl)
+                        },
                         shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.32f)),
@@ -355,7 +393,7 @@ fun StartPageView(
                             .testTag("start_clipboard_go_chip")
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
@@ -379,99 +417,30 @@ fun StartPageView(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
+                            IconButton(
+                                onClick = {
+                                    clipboardDismissedLocally = true
+                                    onConsumeClipboardUrl(clipboardUrl)
+                                },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .size(34.dp)
+                                    .testTag("start_clipboard_dismiss")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Dismiss copied link",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
                         }
                     }
                 }
             }
 
             if (!isIncognito) {
-                // Clean, dismissible "Set Fevro as Default Browser" card
-                if (!isDefaultBrowser && !preferences.defaultBrowserPromptDismissed) {
-                    item(key = "default_browser_prompt_card") {
-                        Surface(
-                            shape = RoundedCornerShape(20.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(
-                                1.dp,
-                                Brush.linearGradient(
-                                    colors = listOf(
-                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.42f),
-                                        ShieldEmerald.copy(alpha = 0.36f)
-                                    )
-                                )
-                            ),
-                            tonalElevation = 2.dp,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("start_default_browser_card")
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(start = 12.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Image(
-                                    painter = painterResource(id = R.drawable.fevro_browser_icon),
-                                    contentDescription = "Fevro Browser",
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .size(38.dp)
-                                        .clip(RoundedCornerShape(11.dp))
-                                )
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                                ) {
-                                    Text(
-                                        text = strings.setDefaultBrowserTitle,
-                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = strings.setDefaultBrowserSubtitle,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                Button(
-                                    onClick = onRequestSetDefaultBrowser,
-                                    shape = RoundedCornerShape(50),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("start_set_default_browser_button")
-                                ) {
-                                    Text(
-                                        text = strings.setButton,
-                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
-                                    )
-                                }
-                                IconButton(
-                                    onClick = onDismissDefaultBrowserPrompt,
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .size(34.dp)
-                                        .testTag("start_dismiss_default_browser_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Close,
-                                        contentDescription = "Dismiss default browser prompt",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(17.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // 3. Most Visited Sites Grid (collapses completely when empty)
+                // 3. Most Visited Single-Row Horizontal Slider (Chrome & Brave style, collapses when empty)
                 if (preferences.startPageShowMostVisited && mostVisitedSites.isNotEmpty()) {
                     item(key = "most_visited_header") {
                         Row(
@@ -481,46 +450,11 @@ fun StartPageView(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(9.dp)
-                            ) {
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier
-                                        .size(28.dp)
-                                        .clip(RoundedCornerShape(9.dp))
-                                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f))
-                                        .border(
-                                            width = 0.8.dp,
-                                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.32f),
-                                            shape = RoundedCornerShape(9.dp)
-                                        )
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.TrendingUp,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                                Text(
-                                    text = strings.mostVisited,
-                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = MaterialTheme.colorScheme.onBackground
-                                )
-                                Surface(
-                                    shape = RoundedCornerShape(50),
-                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f)
-                                ) {
-                                    Text(
-                                        text = mostVisitedSites.size.toString(),
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                    )
-                                }
-                            }
+                            Text(
+                                text = strings.mostVisited,
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                             if (preferences.dismissedMostVisitedHosts.isNotEmpty()) {
                                 TextButton(
                                     onClick = onRestoreDismissedMostVisited,
@@ -528,34 +462,23 @@ fun StartPageView(
                                 ) {
                                     Text(strings.restoreHidden)
                                 }
-                            } else {
-                                Text(
-                                    text = strings.holdToPin,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
                             }
                         }
                     }
 
-                    val mvCols = 4
-                    val mvRows = mostVisitedSites.chunked(mvCols)
-                    items(mvRows.size, key = { "mv_row_$it" }) { rowIndex ->
-                        val rowItems = mvRows[rowIndex]
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    item(key = "most_visited_slider_row") {
+                        LazyRow(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("most_visited_carousel"),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            rowItems.forEach { site ->
+                            items(mostVisitedSites, key = { "mv_${it.host}" }) { site ->
                                 MostVisitedTile(
                                     site = site,
                                     onClick = { onNavigateUrl(site.url) },
-                                    onLongClick = { selectedMostVisited = site },
-                                    modifier = Modifier.weight(1f)
+                                    onLongClick = { selectedMostVisited = site }
                                 )
-                            }
-                            repeat(mvCols - rowItems.size) {
-                                Spacer(modifier = Modifier.weight(1f))
                             }
                         }
                     }
@@ -849,6 +772,7 @@ fun StartPageView(
                                 Text(
                                     text = "• Browsing history and live search suggestions stay paused.\n" +
                                         "• Cookies and site storage are isolated and wiped when your last private tab closes.\n" +
+                                        "• Screenshots and the recent apps preview are blocked while a Private tab is open.\n" +
                                         "• Logins entered in Private mode are never prompted to save.",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -972,7 +896,7 @@ fun StartPageView(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "${site.host} • ${site.visitCount} ${if (site.visitCount == 1) "visit" else "visits"}",
+                        text = site.host,
                         style = MonoCodeStyle,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -1131,56 +1055,41 @@ private fun MostVisitedTile(
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f)),
-        tonalElevation = 1.dp,
-        shadowElevation = 0.5.dp,
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
         modifier = modifier
+            .width(72.dp)
             .clip(RoundedCornerShape(16.dp))
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .padding(vertical = 4.dp, horizontal = 2.dp)
             .testTag("most_visited_${site.host}")
     ) {
-        Box(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 9.dp, horizontal = 4.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+            tonalElevation = 1.dp,
+            shadowElevation = 0.5.dp,
+            modifier = Modifier.size(54.dp)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
                 FavoriteSiteIcon(
                     title = site.title,
                     url = site.url,
-                    size = 36.dp
+                    size = 34.dp
                 )
-                Text(
-                    text = site.title,
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = TextAlign.Center
-                )
-            }
-            if (site.visitCount >= 2) {
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(4.dp)
-                ) {
-                    Text(
-                        text = "${site.visitCount}x",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
-                    )
-                }
             }
         }
+        Text(
+            text = site.title,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth()
+        )
     }
 }
 

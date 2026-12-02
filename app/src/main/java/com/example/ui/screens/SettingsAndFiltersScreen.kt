@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
@@ -21,12 +22,16 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Download
@@ -36,6 +41,7 @@ import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -58,6 +64,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -65,20 +72,28 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.BrowserPreferencesState
+import com.example.data.DarkWebpageMode
 import com.example.data.FilterRuleEntity
 import com.example.data.FilterSubscriptionEntity
 import com.example.data.FilterUpdateCadence
 import com.example.data.ImageLoadingPolicy
 import com.example.data.ShieldAllowlistEntity
+import com.example.data.StartupBehavior
+import com.example.data.ThemeMode
 import com.example.data.WebCacheMode
 import com.example.localization.AppLanguage
 import com.example.localization.LocalAppStrings
@@ -137,6 +152,67 @@ fun SettingsAndFiltersScreen(
     var showClearAllDataConfirm by remember { mutableStateOf(false) }
     var showResetSitePermsConfirm by remember { mutableStateOf(false) }
     var showResetAllSettingsConfirm by remember { mutableStateOf(false) }
+    var isSearchActive by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    val searchFocusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
+
+    BackHandler(enabled = isSearchActive) {
+        isSearchActive = false
+        searchQuery = ""
+        keyboardController?.hide()
+    }
+
+    LaunchedEffect(isSearchActive) {
+        if (isSearchActive) {
+            runCatching { searchFocusRequester.requestFocus() }
+        }
+    }
+
+    val searchResults = remember(
+        searchQuery,
+        strings,
+        selectedLanguage,
+        preferences,
+        searchEngines,
+        isDefaultBrowser,
+        diagnostics
+    ) {
+        if (searchQuery.isBlank()) {
+            emptyList()
+        } else {
+            buildSearchableSettings(
+                query = searchQuery,
+                strings = strings,
+                selectedLanguage = selectedLanguage,
+                preferences = preferences,
+                searchEngines = searchEngines,
+                isDefaultBrowser = isDefaultBrowser,
+                diagnostics = diagnostics,
+                onUpdatePreferences = onUpdatePreferences,
+                onOpenLanguageDialog = { showLanguageDialog = true },
+                onOpenCustomization = onOpenCustomization,
+                onRequestSetDefaultBrowser = onRequestSetDefaultBrowser,
+                onOpenAddSearchEngineDialog = { showAddEngineDialog = true },
+                onOpenPasswordVault = onOpenPasswordVault,
+                onOpenFeedback = onOpenFeedback,
+                onClearCacheOnly = onClearCacheOnly,
+                onUpdateFilterListsNow = onUpdateFilterListsNow,
+                onOpenAddFilterSubDialog = { showAddFilterSubDialog = true },
+                onOpenAddBlockRuleDialog = { showAddBlockRuleDialog = true },
+                onRequestClearAllData = { showClearAllDataConfirm = true },
+                onOpenDownloads = onOpenDownloads,
+                onRequestResetSitePermissions = { showResetSitePermsConfirm = true },
+                onRequestResetAllSettings = { showResetAllSettingsConfirm = true },
+                onJumpToSection = { targetSection ->
+                    onSectionChange(targetSection)
+                    isSearchActive = false
+                    searchQuery = ""
+                    keyboardController?.hide()
+                }
+            )
+        }
+    }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -149,63 +225,168 @@ fun SettingsAndFiltersScreen(
                     .statusBarsPadding()
             ) {
                 Column {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        IconButton(
-                            onClick = onClose,
+                    if (isSearchActive) {
+                        Row(
                             modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("settings_close_button")
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Close settings")
+                            IconButton(
+                                onClick = {
+                                    isSearchActive = false
+                                    searchQuery = ""
+                                    keyboardController?.hide()
+                                },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("settings_search_back_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Exit settings search"
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(44.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(horizontal = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Search,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Box(
+                                        modifier = Modifier.weight(1f),
+                                        contentAlignment = Alignment.CenterStart
+                                    ) {
+                                        if (searchQuery.isEmpty()) {
+                                            Text(
+                                                text = "Search settings…",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        BasicTextField(
+                                            value = searchQuery,
+                                            onValueChange = { searchQuery = it },
+                                            singleLine = true,
+                                            textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            ),
+                                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                            keyboardActions = KeyboardActions(
+                                                onSearch = { keyboardController?.hide() }
+                                            ),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .focusRequester(searchFocusRequester)
+                                                .testTag("settings_search_input")
+                                        )
+                                    }
+                                    if (searchQuery.isNotEmpty()) {
+                                        IconButton(
+                                            onClick = { searchQuery = "" },
+                                            modifier = Modifier
+                                                .size(32.dp)
+                                                .testTag("settings_search_clear_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Close,
+                                                contentDescription = "Clear search",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
-                        Image(
-                            painter = painterResource(id = R.drawable.fevro_browser_icon),
-                            contentDescription = "Fevro Browser icon",
-                            contentScale = ContentScale.Crop,
+                    } else {
+                        Row(
                             modifier = Modifier
-                                .size(30.dp)
-                                .clip(RoundedCornerShape(9.dp))
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = strings.settings,
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                            )
-                            Text(
-                                text = strings.settingsSubtitle,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        IconButton(
-                            onClick = onOpenCustomization,
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("settings_jump_customization")
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(Icons.Filled.Palette, contentDescription = strings.customization)
+                            IconButton(
+                                onClick = onClose,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("settings_close_button")
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Close settings")
+                            }
+                            Image(
+                                painter = painterResource(id = R.drawable.fevro_browser_icon),
+                                contentDescription = "Fevro Browser icon",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(RoundedCornerShape(9.dp))
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = strings.settings,
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                                )
+                                Text(
+                                    text = strings.settingsSubtitle,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            IconButton(
+                                onClick = { isSearchActive = true },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("settings_search_button")
+                            ) {
+                                Icon(Icons.Filled.Search, contentDescription = "Search settings")
+                            }
+                            IconButton(
+                                onClick = onOpenCustomization,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("settings_jump_customization")
+                            ) {
+                                Icon(Icons.Filled.Palette, contentDescription = strings.customization)
+                            }
                         }
                     }
 
-                    ScrollableTabRow(
-                        selectedTabIndex = section.ordinal,
-                        edgePadding = 12.dp
-                    ) {
-                        SettingsSection.entries.forEach { sec ->
-                            Tab(
-                                selected = section == sec,
-                                onClick = { onSectionChange(sec) },
-                                text = { Text(strings.settingsTabLabel(sec)) },
-                                modifier = Modifier.testTag("settings_tab_${sec.name.lowercase()}")
-                            )
+                    if (!isSearchActive || searchQuery.isBlank()) {
+                        ScrollableTabRow(
+                            selectedTabIndex = section.ordinal,
+                            edgePadding = 12.dp
+                        ) {
+                            SettingsSection.entries.forEach { sec ->
+                                Tab(
+                                    selected = section == sec,
+                                    onClick = { onSectionChange(sec) },
+                                    text = { Text(strings.settingsTabLabel(sec)) },
+                                    modifier = Modifier.testTag("settings_tab_${sec.name.lowercase()}")
+                                )
+                            }
                         }
                     }
                 }
@@ -226,7 +407,14 @@ fun SettingsAndFiltersScreen(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                when (section) {
+                if (isSearchActive && searchQuery.isNotBlank()) {
+                    settingsSearchResultsList(
+                        query = searchQuery.trim(),
+                        results = searchResults,
+                        strings = strings,
+                        onClearSearch = { searchQuery = "" }
+                    )
+                } else when (section) {
                     SettingsSection.GENERAL -> {
                         // App Language Picker Card
                         item { SettingsSectionTitle(strings.appLanguageTitle) }
@@ -280,6 +468,109 @@ fun SettingsAndFiltersScreen(
                                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                                             modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = Icons.Filled.ChevronRight,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+
+                        // Appearance Quick Controls: Use System Theme, Dark Webpages & Wallpaper
+                        item { SettingsSectionTitle("Appearance & Display") }
+                        item {
+                            SettingSwitchRow(
+                                title = "Use System Theme",
+                                subtitle = "Automatically match your device light or dark mode",
+                                checked = preferences.themeMode == ThemeMode.SYSTEM,
+                                onCheckedChange = { useSystem ->
+                                    onUpdatePreferences {
+                                        it.copy(themeMode = if (useSystem) ThemeMode.SYSTEM else ThemeMode.DARK)
+                                    }
+                                },
+                                tag = "settings_use_system_theme"
+                            )
+                        }
+                        item {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text("Dark Web Pages", style = MaterialTheme.typography.titleSmall)
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        DarkWebpageMode.entries.forEach { mode ->
+                                            FilterChip(
+                                                selected = preferences.darkWebpageMode == mode,
+                                                onClick = {
+                                                    onUpdatePreferences {
+                                                        it.copy(
+                                                            darkWebpageMode = mode,
+                                                            forceDarkWebPages = mode != DarkWebpageMode.OFF
+                                                        )
+                                                    }
+                                                },
+                                                label = {
+                                                    Text(
+                                                        text = when (mode) {
+                                                            DarkWebpageMode.OFF -> "Off"
+                                                            DarkWebpageMode.AUTO -> "Auto"
+                                                            DarkWebpageMode.ALWAYS -> "Always"
+                                                        },
+                                                        maxLines = 1
+                                                    )
+                                                },
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .testTag("settings_dark_web_${mode.name.lowercase()}")
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        item {
+                            Surface(
+                                onClick = onOpenCustomization,
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("settings_wallpaper_shortcut")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Palette,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Start Page Wallpaper & Theme",
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                                        )
+                                        Text(
+                                            text = "Active: ${preferences.startPageWallpaper.label} • ${preferences.themeMode.label}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
                                     Icon(
@@ -499,6 +790,50 @@ fun SettingsAndFiltersScreen(
                                     )
                                 }
                             }
+                        }
+
+                        // Startup & Tabs Basics
+                        item { SettingsSectionTitle("On Startup") }
+                        item {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                StartupBehavior.entries.forEach { behavior ->
+                                    SelectableOptionCard(
+                                        title = behavior.label,
+                                        subtitle = behavior.subtitle,
+                                        selected = preferences.startupBehavior == behavior,
+                                        onClick = { onUpdatePreferences { it.copy(startupBehavior = behavior) } },
+                                        tag = "setting_startup_${behavior.name.lowercase()}"
+                                    )
+                                }
+                            }
+                        }
+                        item { SettingsSectionTitle("Tabs & Autofill") }
+                        item {
+                            SettingSwitchRow(
+                                title = "Open New Links in Background",
+                                subtitle = "Stay on the current tab when opening links in a new tab",
+                                checked = preferences.openLinksInBackground,
+                                onCheckedChange = { v -> onUpdatePreferences { it.copy(openLinksInBackground = v) } },
+                                tag = "setting_open_links_background"
+                            )
+                        }
+                        item {
+                            SettingSwitchRow(
+                                title = "Confirm Before Closing All Tabs",
+                                subtitle = "Ask before clearing all open tabs in the tab switcher",
+                                checked = preferences.confirmCloseAllTabs,
+                                onCheckedChange = { v -> onUpdatePreferences { it.copy(confirmCloseAllTabs = v) } },
+                                tag = "setting_confirm_close_all_tabs"
+                            )
+                        }
+                        item {
+                            SettingSwitchRow(
+                                title = "Form Autofill",
+                                subtitle = "Remember form inputs on trusted websites (disabled in Incognito)",
+                                checked = preferences.saveFormAutofill,
+                                onCheckedChange = { v -> onUpdatePreferences { it.copy(saveFormAutofill = v) } },
+                                tag = "setting_form_autofill"
+                            )
                         }
 
                         // Local Encrypted Password Manager
@@ -913,6 +1248,15 @@ fun SettingsAndFiltersScreen(
                             }
                         }
 
+                        // Secure DNS (DNS-over-HTTPS)
+                        item { SettingsSectionTitle("Secure DNS (DNS-over-HTTPS)") }
+                        item {
+                            SecureDnsSettingsSection(
+                                preferences = preferences,
+                                onUpdatePreferences = onUpdatePreferences
+                            )
+                        }
+
                         // Privacy & Network Hardening
                         item { SettingsSectionTitle("Privacy & Network Headers") }
                         item {
@@ -958,6 +1302,24 @@ fun SettingsAndFiltersScreen(
                                 checked = preferences.sendGlobalPrivacyControl,
                                 onCheckedChange = { v -> onUpdatePreferences { it.copy(sendGlobalPrivacyControl = v) } },
                                 tag = "setting_send_gpc"
+                            )
+                        }
+                        item {
+                            SettingSwitchRow(
+                                title = "WebRTC IP Leak Protection",
+                                subtitle = "Restrict WebRTC ICE transport to prevent local IP address exposure",
+                                checked = preferences.enableWebRtcProtection,
+                                onCheckedChange = { v -> onUpdatePreferences { it.copy(enableWebRtcProtection = v) } },
+                                tag = "setting_webrtc_protection"
+                            )
+                        }
+                        item {
+                            SettingSwitchRow(
+                                title = "Anti-Fingerprinting Protection",
+                                subtitle = "Standardize hardware concurrency and memory signals against trackers",
+                                checked = preferences.enableAntiFingerprinting,
+                                onCheckedChange = { v -> onUpdatePreferences { it.copy(enableAntiFingerprinting = v) } },
+                                tag = "setting_anti_fingerprinting"
                             )
                         }
                         item { SettingsSectionTitle("Automatic Cleanup on Exit") }

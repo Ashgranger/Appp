@@ -77,12 +77,47 @@ enum class MixedContentPolicy(val label: String, val subtitle: String) {
     ALWAYS_ALLOW("Allow Mixed Content", "Permissive mode for legacy intranet or older sites")
 }
 
+enum class SecureDnsProvider(val label: String, val subtitle: String, val dohEndpoint: String?) {
+    SYSTEM("System Default", "Use device & Android Private DNS", null),
+    CLOUDFLARE("Cloudflare", "1.1.1.1 • Fast privacy DNS", "https://cloudflare-dns.com/dns-query"),
+    GOOGLE("Google Public DNS", "8.8.8.8 • Reliable global DNS", "https://dns.google/resolve"),
+    QUAD9("Quad9 Security", "9.9.9.9 • Malware-blocking DNS", "https://dns.quad9.net:5053/dns-query"),
+    ADGUARD("AdGuard DNS", "Ad & tracker filtering DNS", "https://dns.adguard-dns.com/resolve"),
+    CUSTOM("Custom DoH", "Custom HTTPS DNS resolver", null)
+}
+
+enum class DarkWebpageMode(val label: String, val subtitle: String) {
+    OFF("Off", "Show websites in their original theme"),
+    AUTO("Follow App Theme", "Darken bright websites when app is dark"),
+    ALWAYS("Always Dark", "Always apply dark styling to webpages")
+}
+
+enum class StartPageWallpaper(val label: String) {
+    NONE("None"),
+    AURORA("Aurora"),
+    MIDNIGHT("Midnight"),
+    SUNSET("Sunset"),
+    EMERALD("Forest"),
+    OCEAN("Ocean"),
+    CUSTOM("Custom")
+}
+
+enum class StartupBehavior(val label: String, val subtitle: String) {
+    CONTINUE_LAST("Continue where you left off", "Restore your previous tabs on launch"),
+    START_PAGE("Open Start Page", "Begin each launch on a fresh Start Page"),
+    CUSTOM_HOME("Open Custom Homepage", "Load your configured homepage URL")
+}
+
 data class BrowserPreferencesState(
     // Appearance & Customization
     val appLanguageTag: String = AppLanguage.SYSTEM.tag,
-    val themeMode: ThemeMode = ThemeMode.AMOLED,
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val useDynamicColor: Boolean = false,
     val accentPreset: AccentPreset = AccentPreset.COBALT,
+    val startPageWallpaper: StartPageWallpaper = StartPageWallpaper.NONE,
+    val customWallpaperUri: String = "",
+    val wallpaperDimAmount: Int = 35,
+    val darkWebpageMode: DarkWebpageMode = DarkWebpageMode.OFF,
     val startPageShowHero: Boolean = true,
     val startPageShowStats: Boolean = true,
     val startPageShowMostVisited: Boolean = true,
@@ -146,6 +181,17 @@ data class BrowserPreferencesState(
     val supportPinchZoom: Boolean = true,
     val forceEnableZoom: Boolean = false,
     val webViewDebuggingEnabled: Boolean = false,
+    // Secure DNS & Network
+    val secureDnsProvider: SecureDnsProvider = SecureDnsProvider.SYSTEM,
+    val customDnsUrl: String = "",
+    // Basic & Advanced Browsing Controls
+    val startupBehavior: StartupBehavior = StartupBehavior.CONTINUE_LAST,
+    val openLinksInBackground: Boolean = false,
+    val confirmCloseAllTabs: Boolean = true,
+    val enableWebRtcProtection: Boolean = true,
+    val enableAntiFingerprinting: Boolean = true,
+    val saveFormAutofill: Boolean = true,
+    val hardwareAcceleration: Boolean = true,
     // Reader Defaults
     val readerFontSizeSp: Int = 18,
     val readerPaperTheme: ReaderPaperTheme = ReaderPaperTheme.LIGHT,
@@ -162,6 +208,10 @@ class BrowserPreferencesStore(private val context: Context) {
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val USE_DYNAMIC_COLOR = booleanPreferencesKey("use_dynamic_color")
         val ACCENT_PRESET = stringPreferencesKey("accent_preset")
+        val START_WALLPAPER = stringPreferencesKey("start_wallpaper")
+        val CUSTOM_WALLPAPER_URI = stringPreferencesKey("custom_wallpaper_uri")
+        val WALLPAPER_DIM = intPreferencesKey("wallpaper_dim")
+        val DARK_WEBPAGE_MODE = stringPreferencesKey("dark_webpage_mode")
         val START_SHOW_HERO = booleanPreferencesKey("start_show_hero")
         val START_SHOW_STATS = booleanPreferencesKey("start_show_stats")
         val START_SHOW_MOST_VISITED = booleanPreferencesKey("start_show_most_visited")
@@ -225,6 +275,16 @@ class BrowserPreferencesStore(private val context: Context) {
         val FORCE_ENABLE_ZOOM = booleanPreferencesKey("force_enable_zoom")
         val WEBVIEW_DEBUGGING_ENABLED = booleanPreferencesKey("webview_debugging_enabled")
 
+        val SECURE_DNS_PROVIDER = stringPreferencesKey("secure_dns_provider")
+        val CUSTOM_DNS_URL = stringPreferencesKey("custom_dns_url")
+        val STARTUP_BEHAVIOR = stringPreferencesKey("startup_behavior")
+        val OPEN_LINKS_BACKGROUND = booleanPreferencesKey("open_links_background")
+        val CONFIRM_CLOSE_ALL_TABS = booleanPreferencesKey("confirm_close_all_tabs")
+        val WEBRTC_PROTECTION = booleanPreferencesKey("webrtc_protection")
+        val ANTI_FINGERPRINTING = booleanPreferencesKey("anti_fingerprinting")
+        val SAVE_FORM_AUTOFILL = booleanPreferencesKey("save_form_autofill")
+        val HARDWARE_ACCEL = booleanPreferencesKey("hardware_accel")
+
         val READER_FONT_SIZE = intPreferencesKey("reader_font_size")
         val READER_PAPER = stringPreferencesKey("reader_paper")
         val READER_FONT_CHOICE = stringPreferencesKey("reader_font_choice")
@@ -234,9 +294,14 @@ class BrowserPreferencesStore(private val context: Context) {
 
     private fun readState(p: Preferences): BrowserPreferencesState = BrowserPreferencesState(
         appLanguageTag = AppLanguage.fromTag(p[Keys.APP_LANGUAGE_TAG]).tag,
-        themeMode = p[Keys.THEME_MODE]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() } ?: ThemeMode.AMOLED,
+        themeMode = p[Keys.THEME_MODE]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() } ?: ThemeMode.SYSTEM,
         useDynamicColor = p[Keys.USE_DYNAMIC_COLOR] ?: false,
         accentPreset = p[Keys.ACCENT_PRESET]?.let { runCatching { AccentPreset.valueOf(it) }.getOrNull() } ?: AccentPreset.COBALT,
+        startPageWallpaper = p[Keys.START_WALLPAPER]?.let { runCatching { StartPageWallpaper.valueOf(it) }.getOrNull() } ?: StartPageWallpaper.NONE,
+        customWallpaperUri = p[Keys.CUSTOM_WALLPAPER_URI] ?: "",
+        wallpaperDimAmount = (p[Keys.WALLPAPER_DIM] ?: 35).coerceIn(0, 80),
+        darkWebpageMode = p[Keys.DARK_WEBPAGE_MODE]?.let { runCatching { DarkWebpageMode.valueOf(it) }.getOrNull() }
+            ?: if (p[Keys.FORCE_DARK] == true) DarkWebpageMode.ALWAYS else DarkWebpageMode.OFF,
         startPageShowHero = p[Keys.START_SHOW_HERO] ?: true,
         startPageShowStats = p[Keys.START_SHOW_STATS] ?: true,
         startPageShowMostVisited = p[Keys.START_SHOW_MOST_VISITED] ?: true,
@@ -293,6 +358,15 @@ class BrowserPreferencesStore(private val context: Context) {
         supportPinchZoom = p[Keys.SUPPORT_PINCH_ZOOM] ?: true,
         forceEnableZoom = p[Keys.FORCE_ENABLE_ZOOM] ?: false,
         webViewDebuggingEnabled = p[Keys.WEBVIEW_DEBUGGING_ENABLED] ?: false,
+        secureDnsProvider = p[Keys.SECURE_DNS_PROVIDER]?.let { runCatching { SecureDnsProvider.valueOf(it) }.getOrNull() } ?: SecureDnsProvider.SYSTEM,
+        customDnsUrl = p[Keys.CUSTOM_DNS_URL] ?: "",
+        startupBehavior = p[Keys.STARTUP_BEHAVIOR]?.let { runCatching { StartupBehavior.valueOf(it) }.getOrNull() } ?: StartupBehavior.CONTINUE_LAST,
+        openLinksInBackground = p[Keys.OPEN_LINKS_BACKGROUND] ?: false,
+        confirmCloseAllTabs = p[Keys.CONFIRM_CLOSE_ALL_TABS] ?: true,
+        enableWebRtcProtection = p[Keys.WEBRTC_PROTECTION] ?: true,
+        enableAntiFingerprinting = p[Keys.ANTI_FINGERPRINTING] ?: true,
+        saveFormAutofill = p[Keys.SAVE_FORM_AUTOFILL] ?: true,
+        hardwareAcceleration = p[Keys.HARDWARE_ACCEL] ?: true,
         readerFontSizeSp = (p[Keys.READER_FONT_SIZE] ?: 18).coerceIn(14, 24),
         readerPaperTheme = p[Keys.READER_PAPER]?.let { runCatching { ReaderPaperTheme.valueOf(it) }.getOrNull() } ?: ReaderPaperTheme.LIGHT,
         readerFontChoice = p[Keys.READER_FONT_CHOICE]?.let { runCatching { ReaderFontChoice.valueOf(it) }.getOrNull() } ?: ReaderFontChoice.SERIF,
@@ -309,6 +383,10 @@ class BrowserPreferencesStore(private val context: Context) {
             p[Keys.THEME_MODE] = updated.themeMode.name
             p[Keys.USE_DYNAMIC_COLOR] = updated.useDynamicColor
             p[Keys.ACCENT_PRESET] = updated.accentPreset.name
+            p[Keys.START_WALLPAPER] = updated.startPageWallpaper.name
+            p[Keys.CUSTOM_WALLPAPER_URI] = updated.customWallpaperUri
+            p[Keys.WALLPAPER_DIM] = updated.wallpaperDimAmount.coerceIn(0, 80)
+            p[Keys.DARK_WEBPAGE_MODE] = updated.darkWebpageMode.name
             p[Keys.START_SHOW_HERO] = updated.startPageShowHero
             p[Keys.START_SHOW_STATS] = updated.startPageShowStats
             p[Keys.START_SHOW_MOST_VISITED] = updated.startPageShowMostVisited
@@ -365,6 +443,15 @@ class BrowserPreferencesStore(private val context: Context) {
             p[Keys.SUPPORT_PINCH_ZOOM] = updated.supportPinchZoom
             p[Keys.FORCE_ENABLE_ZOOM] = updated.forceEnableZoom
             p[Keys.WEBVIEW_DEBUGGING_ENABLED] = updated.webViewDebuggingEnabled
+            p[Keys.SECURE_DNS_PROVIDER] = updated.secureDnsProvider.name
+            p[Keys.CUSTOM_DNS_URL] = updated.customDnsUrl
+            p[Keys.STARTUP_BEHAVIOR] = updated.startupBehavior.name
+            p[Keys.OPEN_LINKS_BACKGROUND] = updated.openLinksInBackground
+            p[Keys.CONFIRM_CLOSE_ALL_TABS] = updated.confirmCloseAllTabs
+            p[Keys.WEBRTC_PROTECTION] = updated.enableWebRtcProtection
+            p[Keys.ANTI_FINGERPRINTING] = updated.enableAntiFingerprinting
+            p[Keys.SAVE_FORM_AUTOFILL] = updated.saveFormAutofill
+            p[Keys.HARDWARE_ACCEL] = updated.hardwareAcceleration
             p[Keys.READER_FONT_SIZE] = updated.readerFontSizeSp.coerceIn(14, 24)
             p[Keys.READER_PAPER] = updated.readerPaperTheme.name
             p[Keys.READER_FONT_CHOICE] = updated.readerFontChoice.name
