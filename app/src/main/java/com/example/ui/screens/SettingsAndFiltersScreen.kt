@@ -1262,7 +1262,7 @@ fun SettingsAndFiltersScreen(
                         item {
                             SettingSwitchRow(
                                 title = "Safe Browsing Warnings",
-                                subtitle = "Warn before visiting dangerous, phishing, or deceptive websites",
+                                subtitle = "On-device phishing, homograph & crypto-drainer checks, plus WebView Safe Browsing on supported devices",
                                 checked = preferences.safeBrowsingWarningsEnabled,
                                 onCheckedChange = { v -> onUpdatePreferences { it.copy(safeBrowsingWarningsEnabled = v) } },
                                 tag = "setting_safe_browsing_warnings"

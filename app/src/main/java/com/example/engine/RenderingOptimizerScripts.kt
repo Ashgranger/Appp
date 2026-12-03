@@ -168,8 +168,8 @@ object RenderingOptimizerScripts {
 
                 function reportBlocked(tag) {
                   try {
-                    if (window.SwiftShieldBridge && window.SwiftShieldBridge.onAdBlocked) {
-                      window.SwiftShieldBridge.onAdBlocked(tag || 'youtube-ad');
+                    if (window === window.top && window.FevroNativeChannel) {
+                      window.FevroNativeChannel.postMessage(JSON.stringify({ type: 'ad_blocked', source: tag || 'youtube-ad' }));
                     }
                   } catch (e) {}
                 }
@@ -608,8 +608,8 @@ object RenderingOptimizerScripts {
                           u.indexOf('propeller') !== -1 || u.indexOf('adclick') !== -1 ||
                           u.indexOf('doubleclick') !== -1 || u.indexOf('popunder') !== -1 ||
                           u.indexOf('clickadu') !== -1 || u.indexOf('exoclick') !== -1) {
-                        if (window.SwiftShieldBridge && window.SwiftShieldBridge.onAdBlocked) {
-                          window.SwiftShieldBridge.onAdBlocked('popup-window');
+                        if (window === window.top && window.FevroNativeChannel) {
+                          window.FevroNativeChannel.postMessage(JSON.stringify({ type: 'ad_blocked', source: 'popup-window' }));
                         }
                         return null;
                       }
@@ -988,7 +988,7 @@ object RenderingOptimizerScripts {
     val PASSWORD_FORM_OBSERVER_JS: String = """
         (function() {
           try {
-            if (!window.SwiftPasswordBridge) return;
+            if (window !== window.top || !window.FevroNativeChannel) return;
 
             function isVisible(el) {
               if (!el) return false;
@@ -1034,7 +1034,12 @@ object RenderingOptimizerScripts {
               if (sig === lastSentSignature) return;
               lastSentSignature = sig;
               try {
-                window.SwiftPasswordBridge.onCredentialsSubmitted(window.location.href, username, password);
+                window.FevroNativeChannel.postMessage(JSON.stringify({
+                  type: 'password_submit',
+                  url: window.location.href,
+                  username: username,
+                  password: password
+                }));
               } catch (e) {}
             }
 
@@ -1045,7 +1050,10 @@ object RenderingOptimizerScripts {
               if (pwds.length > 0 && !window.__swiftPwdDetectedUrl) {
                 window.__swiftPwdDetectedUrl = window.location.href;
                 try {
-                  window.SwiftPasswordBridge.onPasswordFormDetected(window.location.href);
+                  window.FevroNativeChannel.postMessage(JSON.stringify({
+                    type: 'password_form',
+                    url: window.location.href
+                  }));
                 } catch (e) {}
               }
             }

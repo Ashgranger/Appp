@@ -17,7 +17,6 @@ import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
 import android.webkit.HttpAuthHandler
-import android.webkit.JavascriptInterface
 import android.webkit.JsPromptResult
 import android.webkit.JsResult
 import android.webkit.PermissionRequest
@@ -105,12 +104,12 @@ class WebViewSessionManager(
     private val sitePermissionsByHost = ConcurrentHashMap<String, SitePermissionEntity>()
     private val pendingSafeBrowsingResponses = ConcurrentHashMap<String, SafeBrowsingResponse>()
     private val bypassedSafeBrowsingUrls = ConcurrentHashMap.newKeySet<String>()
-    private var pendingWebPermissionRequest: Pair<String, PermissionRequest>? = null
-    private var pendingGeolocationCallback: Triple<String, String, GeolocationPermissions.Callback>? = null
-    private var pendingFilePathCallback: Pair<String, ValueCallback<Array<Uri>>>? = null
-    private var pendingJsResult: Pair<String, JsResult>? = null
-    private var pendingJsPromptResult: Pair<String, JsPromptResult>? = null
-    private var pendingHttpAuthHandler: Pair<String, HttpAuthHandler>? = null
+    private val pendingWebPermissionRequests = ConcurrentHashMap<String, Pair<String, PermissionRequest>>()
+    private val pendingGeolocationCallbacks = ConcurrentHashMap<String, Triple<String, String, GeolocationPermissions.Callback>>()
+    private val pendingFilePathCallbacks = ConcurrentHashMap<String, Pair<String, ValueCallback<Array<Uri>>>>()
+    private val pendingJsResults = ConcurrentHashMap<String, Pair<String, JsResult>>()
+    private val pendingJsPromptResults = ConcurrentHashMap<String, Pair<String, JsPromptResult>>()
+    private val pendingHttpAuthHandlers = ConcurrentHashMap<String, Pair<String, HttpAuthHandler>>()
     private val mediaActiveTabIds = ConcurrentHashMap.newKeySet<String>()
     private var prewarmedWebView: WebView? = null
 
@@ -217,73 +216,94 @@ class WebViewSessionManager(
     }
 
     fun resolvePendingSitePermission(promptId: String, allow: Boolean) {
-        val webReq = pendingWebPermissionRequest
-        if (webReq != null && webReq.first == promptId) {
-            pendingWebPermissionRequest = null
+        val webEntry = pendingWebPermissionRequests.entries.firstOrNull { it.value.first == promptId }
+        if (webEntry != null) {
+            pendingWebPermissionRequests.remove(webEntry.key, webEntry.value)
             runCatching {
                 if (allow) {
-                    webReq.second.grant(webReq.second.resources)
+                    webEntry.value.second.grant(webEntry.value.second.resources)
                 } else {
-                    webReq.second.deny()
+                    webEntry.value.second.deny()
                 }
             }
             return
         }
-        val geoReq = pendingGeolocationCallback
-        if (geoReq != null && geoReq.first == promptId) {
-            pendingGeolocationCallback = null
+        val geoEntry = pendingGeolocationCallbacks.entries.firstOrNull { it.value.first == promptId }
+        if (geoEntry != null) {
+            pendingGeolocationCallbacks.remove(geoEntry.key, geoEntry.value)
             runCatching {
-                geoReq.third.invoke(geoReq.second, allow, false)
+                geoEntry.value.third.invoke(geoEntry.value.second, allow, false)
             }
         }
     }
 
     fun resolveFileChooser(requestId: String, uris: Array<Uri>?) {
-        val pending = pendingFilePathCallback
-        if (pending != null && pending.first == requestId) {
-            pendingFilePathCallback = null
-            runCatching { pending.second.onReceiveValue(uris) }
+        val entry = pendingFilePathCallbacks.entries.firstOrNull { it.value.first == requestId }
+        if (entry != null) {
+            pendingFilePathCallbacks.remove(entry.key, entry.value)
+            runCatching { entry.value.second.onReceiveValue(uris) }
         }
     }
 
     fun resolveJsAlert(dialogId: String) {
-        val pending = pendingJsResult
-        if (pending != null && pending.first == dialogId) {
-            pendingJsResult = null
-            runCatching { pending.second.confirm() }
+        val entry = pendingJsResults.entries.firstOrNull { it.value.first == dialogId }
+        if (entry != null) {
+            pendingJsResults.remove(entry.key, entry.value)
+            runCatching { entry.value.second.confirm() }
         }
     }
 
     fun resolveJsConfirm(dialogId: String, confirmed: Boolean) {
-        val pending = pendingJsResult
-        if (pending != null && pending.first == dialogId) {
-            pendingJsResult = null
+        val entry = pendingJsResults.entries.firstOrNull { it.value.first == dialogId }
+        if (entry != null) {
+            pendingJsResults.remove(entry.key, entry.value)
             runCatching {
-                if (confirmed) pending.second.confirm() else pending.second.cancel()
+                if (confirmed) entry.value.second.confirm() else entry.value.second.cancel()
             }
         }
     }
 
     fun resolveJsPrompt(dialogId: String, value: String?) {
-        val pending = pendingJsPromptResult
-        if (pending != null && pending.first == dialogId) {
-            pendingJsPromptResult = null
+        val entry = pendingJsPromptResults.entries.firstOrNull { it.value.first == dialogId }
+        if (entry != null) {
+            pendingJsPromptResults.remove(entry.key, entry.value)
             runCatching {
-                if (value != null) pending.second.confirm(value) else pending.second.cancel()
+                if (value != null) entry.value.second.confirm(value) else entry.value.second.cancel()
             }
         }
     }
 
     fun resolveHttpAuth(dialogId: String, username: String?, password: String?) {
-        val pending = pendingHttpAuthHandler
-        if (pending != null && pending.first == dialogId) {
-            pendingHttpAuthHandler = null
+        val entry = pendingHttpAuthHandlers.entries.firstOrNull { it.value.first == dialogId }
+        if (entry != null) {
+            pendingHttpAuthHandlers.remove(entry.key, entry.value)
             runCatching {
                 if (username != null && password != null) {
-                    pending.second.proceed(username, password)
+                    entry.value.second.proceed(username, password)
                 } else {
-                    pending.second.cancel()
+                    entry.value.second.cancel()
                 }
+            }
+        }
+    }
+
+    fun loadLocalHtml(tabId: String, isIncognito: Boolean, isDesktopMode: Boolean, textZoomPercent: Int, html: String) {
+        val wv = getOrCreateWebView(tabId, isIncognito, isDesktopMode, textZoomPercent)
+        wv.loadDataWithBaseURL("https://local-file.invalid/", html, "text/html", "UTF-8", null)
+    }
+
+    private fun cancelPendingCallbacksForTab(tabId: String) {
+        pendingFilePathCallbacks.remove(tabId)?.second?.let { runCatching { it.onReceiveValue(null) } }
+        pendingJsResults.remove(tabId)?.second?.let { runCatching { it.cancel() } }
+        pendingJsPromptResults.remove(tabId)?.second?.let { runCatching { it.cancel() } }
+        pendingHttpAuthHandlers.remove(tabId)?.second?.let { runCatching { it.cancel() } }
+        pendingWebPermissionRequests.remove(tabId)?.second?.let { runCatching { it.deny() } }
+        pendingGeolocationCallbacks.remove(tabId)?.let { (_, origin, cb) ->
+            runCatching { cb.invoke(origin, false, false) }
+        }
+        pendingSafeBrowsingResponses.remove(tabId)?.let { sb ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                runCatching { sb.backToSafety(false) }
             }
         }
     }
@@ -614,10 +634,10 @@ class WebViewSessionManager(
     }
 
     fun destroyTab(tabId: String) {
+        cancelPendingCallbacksForTab(tabId)
         currentHostByTab.remove(tabId)
         earlyInjectedUrlByTab.remove(tabId)
         pageStartTimestamps.remove(tabId)
-        pendingSafeBrowsingResponses.remove(tabId)
         mediaActiveTabIds.remove(tabId)
         pool.remove(tabId)?.let { wv ->
             val wasIncognito = wv.tag == INCOGNITO_TAG
@@ -815,84 +835,88 @@ class WebViewSessionManager(
         s.userAgentString = resolveUserAgent(isDesktopMode)
     }
 
-    @SuppressLint("JavascriptInterface")
     private fun attachClients(webView: WebView, tabId: String, isIncognito: Boolean) {
-        // Never attach the local password bridge inside Incognito tabs; require HTTPS origins
-        if (!isIncognito) {
-            webView.addJavascriptInterface(
-                object {
-                    @JavascriptInterface
-                    fun onPasswordFormDetected(pageUrl: String?) {
-                        val safeUrl = pageUrl.orEmpty()
-                        if (safeUrl.startsWith("https://", ignoreCase = true)) {
-                            webView.post { listener.onLoginFormDetected(tabId, safeUrl) }
-                        }
-                    }
+        // Main-frame-only scoped native messaging channel via AndroidX WebKit WebMessageListener
+        // (prevents third-party iframes or ad frames from spoofing credentials, media, or shield events)
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            runCatching {
+                WebViewCompat.addWebMessageListener(
+                    webView,
+                    NATIVE_MESSAGE_CHANNEL,
+                    setOf("*")
+                ) { view, message, sourceOrigin, isMainFrame, _ ->
+                    // Strictly reject all messages originating from subframes/iframes
+                    if (!isMainFrame) return@addWebMessageListener
+                    val payload = message.data ?: return@addWebMessageListener
+                    val json = runCatching { JSONObject(payload) }.getOrNull() ?: return@addWebMessageListener
+                    val originScheme = sourceOrigin.scheme?.lowercase().orEmpty()
+                    val originHost = SwiftShieldEngine.normalizeHost(sourceOrigin.toString())
+                    val activeHost = currentHostByTab[tabId] ?: SwiftShieldEngine.normalizeHost(view.url.orEmpty())
 
-                    @JavascriptInterface
-                    fun onCredentialsSubmitted(originUrl: String?, username: String?, password: String?) {
-                        val safeUrl = originUrl.orEmpty()
-                        val safePass = password.orEmpty()
-                        if (safeUrl.startsWith("https://", ignoreCase = true) && safePass.length >= 2) {
-                            webView.post {
-                                listener.onLoginCredentialsCaptured(
+                    when (json.optString("type")) {
+                        "password_form" -> {
+                            if (isIncognito || originScheme != "https") return@addWebMessageListener
+                            if (activeHost.isNotBlank() && originHost != activeHost) return@addWebMessageListener
+                            val safeUrl = json.optString("url")
+                            if (safeUrl.startsWith("https://", ignoreCase = true) &&
+                                SwiftShieldEngine.normalizeHost(safeUrl) == originHost
+                            ) {
+                                view.post { listener.onLoginFormDetected(tabId, safeUrl) }
+                            }
+                        }
+                        "password_submit" -> {
+                            if (isIncognito || originScheme != "https") return@addWebMessageListener
+                            if (activeHost.isNotBlank() && originHost != activeHost) return@addWebMessageListener
+                            val safeUrl = json.optString("url")
+                            val safePass = json.optString("password")
+                            val safeUser = json.optString("username").trim()
+                            if (safeUrl.startsWith("https://", ignoreCase = true) &&
+                                SwiftShieldEngine.normalizeHost(safeUrl) == originHost &&
+                                safePass.length >= 2
+                            ) {
+                                view.post {
+                                    listener.onLoginCredentialsCaptured(
+                                        tabId = tabId,
+                                        originUrl = safeUrl,
+                                        username = safeUser,
+                                        password = safePass
+                                    )
+                                }
+                            }
+                        }
+                        "ad_blocked" -> {
+                            val safeSource = json.optString("source").take(64).ifBlank { "script-ad" }
+                            view.post {
+                                listener.onTrackerBlocked(tabId, "shield://$safeSource")
+                            }
+                        }
+                        "media_state" -> {
+                            val safeState = json.optString("state").lowercase()
+                            val safeTitle = json.optString("title").take(120)
+                            val safeSub = json.optString("subtitle").take(80)
+                            view.post {
+                                val isPlaying = safeState == "playing"
+                                val isEnded = safeState == "ended"
+                                if (isPlaying) {
+                                    mediaActiveTabIds.add(tabId)
+                                    (view as? BackgroundAudioWebView)?.keepPlayingInBackground = true
+                                } else if (isEnded) {
+                                    mediaActiveTabIds.remove(tabId)
+                                    (view as? BackgroundAudioWebView)?.keepPlayingInBackground = false
+                                }
+                                listener.onWebMediaStateChanged(
                                     tabId = tabId,
-                                    originUrl = safeUrl,
-                                    username = username.orEmpty().trim(),
-                                    password = safePass
+                                    isPlaying = isPlaying,
+                                    isEnded = isEnded,
+                                    title = safeTitle,
+                                    subtitle = safeSub
                                 )
                             }
                         }
                     }
-                },
-                PASSWORD_BRIDGE_NAME
-            )
+                }
+            }
         }
-
-        // Non-privileged shield telemetry bridge (safe in both Standard & Incognito tabs)
-        webView.addJavascriptInterface(
-            object {
-                @JavascriptInterface
-                fun onAdBlocked(source: String?) {
-                    val safeSource = source?.take(64)?.ifBlank { "script-ad" } ?: "script-ad"
-                    webView.post {
-                        listener.onTrackerBlocked(tabId, "shield://$safeSource")
-                    }
-                }
-            },
-            SHIELD_BRIDGE_NAME
-        )
-
-        // HTML5 Audio/Video playback observer bridge for lock screen media controls
-        webView.addJavascriptInterface(
-            object {
-                @JavascriptInterface
-                fun onMediaState(state: String?, title: String?, subtitle: String?) {
-                    val safeState = state.orEmpty().lowercase()
-                    val safeTitle = title?.take(120).orEmpty()
-                    val safeSub = subtitle?.take(80).orEmpty()
-                    webView.post {
-                        val isPlaying = safeState == "playing"
-                        val isEnded = safeState == "ended"
-                        if (isPlaying) {
-                            mediaActiveTabIds.add(tabId)
-                            (webView as? BackgroundAudioWebView)?.keepPlayingInBackground = true
-                        } else if (isEnded) {
-                            mediaActiveTabIds.remove(tabId)
-                            (webView as? BackgroundAudioWebView)?.keepPlayingInBackground = false
-                        }
-                        listener.onWebMediaStateChanged(
-                            tabId = tabId,
-                            isPlaying = isPlaying,
-                            isEnded = isEnded,
-                            title = safeTitle,
-                            subtitle = safeSub
-                        )
-                    }
-                }
-            },
-            MEDIA_BRIDGE_NAME
-        )
 
         webView.setFindListener { activeMatchOrdinal, numberOfMatches, isDoneCounting ->
             if (isDoneCounting) {
@@ -1033,8 +1057,9 @@ class WebViewSessionManager(
                     return
                 }
 
+                pendingWebPermissionRequests.remove(tabId)?.second?.let { runCatching { it.deny() } }
                 val promptId = java.util.UUID.randomUUID().toString()
-                pendingWebPermissionRequest = promptId to req
+                pendingWebPermissionRequests[tabId] = promptId to req
                 listener.onSitePermissionPromptRequested(
                     PendingSitePermissionPrompt(
                         id = promptId,
@@ -1059,8 +1084,11 @@ class WebViewSessionManager(
                     SitePermissionPolicy.BLOCK -> cb.invoke(safeOrigin, false, false)
                     SitePermissionPolicy.ALLOW -> cb.invoke(safeOrigin, true, false)
                     else -> {
+                        pendingGeolocationCallbacks.remove(tabId)?.let { (_, oldOrigin, oldCb) ->
+                            runCatching { oldCb.invoke(oldOrigin, false, false) }
+                        }
                         val promptId = java.util.UUID.randomUUID().toString()
-                        pendingGeolocationCallback = Triple(promptId, safeOrigin, cb)
+                        pendingGeolocationCallbacks[tabId] = Triple(promptId, safeOrigin, cb)
                         listener.onSitePermissionPromptRequested(
                             PendingSitePermissionPrompt(
                                 id = promptId,
@@ -1078,23 +1106,25 @@ class WebViewSessionManager(
                 fileChooserParams: FileChooserParams?
             ): Boolean {
                 val callback = filePathCallback ?: return false
-                // Cancel any previous unfinished chooser so HTML <input type="file"> never locks up
-                pendingFilePathCallback?.second?.let { stale ->
+                // Cancel any previous unfinished chooser on this tab so HTML <input type="file"> never locks up
+                pendingFilePathCallbacks.remove(tabId)?.second?.let { stale ->
                     runCatching { stale.onReceiveValue(null) }
                 }
                 val requestId = java.util.UUID.randomUUID().toString()
-                pendingFilePathCallback = requestId to callback
+                pendingFilePathCallbacks[tabId] = requestId to callback
                 val rawTypes = fileChooserParams?.acceptTypes
                     ?.map { it.trim() }
                     ?.filter { it.isNotEmpty() }
                     .orEmpty()
                 val allowMultiple = fileChooserParams?.mode == FileChooserParams.MODE_OPEN_MULTIPLE
+                val isCaptureEnabled = fileChooserParams?.isCaptureEnabled == true
                 val title = fileChooserParams?.title?.toString().orEmpty()
                 listener.onFileChooserRequested(
                     PendingFileChooserRequest(
                         id = requestId,
                         acceptTypes = rawTypes,
                         allowMultiple = allowMultiple,
+                        isCaptureEnabled = isCaptureEnabled,
                         title = title
                     )
                 )
@@ -1108,9 +1138,9 @@ class WebViewSessionManager(
                 result: JsResult?
             ): Boolean {
                 val res = result ?: return false
-                pendingJsResult?.second?.let { runCatching { it.cancel() } }
+                pendingJsResults.remove(tabId)?.second?.let { runCatching { it.cancel() } }
                 val id = java.util.UUID.randomUUID().toString()
-                pendingJsResult = id to res
+                pendingJsResults[tabId] = id to res
                 val host = SwiftShieldEngine.normalizeHost(url ?: view?.url.orEmpty())
                 listener.onWebDialogRequested(
                     PendingWebDialog.JsAlert(
@@ -1129,9 +1159,9 @@ class WebViewSessionManager(
                 result: JsResult?
             ): Boolean {
                 val res = result ?: return false
-                pendingJsResult?.second?.let { runCatching { it.cancel() } }
+                pendingJsResults.remove(tabId)?.second?.let { runCatching { it.cancel() } }
                 val id = java.util.UUID.randomUUID().toString()
-                pendingJsResult = id to res
+                pendingJsResults[tabId] = id to res
                 val host = SwiftShieldEngine.normalizeHost(url ?: view?.url.orEmpty())
                 listener.onWebDialogRequested(
                     PendingWebDialog.JsConfirm(
@@ -1151,9 +1181,9 @@ class WebViewSessionManager(
                 result: JsPromptResult?
             ): Boolean {
                 val res = result ?: return false
-                pendingJsPromptResult?.second?.let { runCatching { it.cancel() } }
+                pendingJsPromptResults.remove(tabId)?.second?.let { runCatching { it.cancel() } }
                 val id = java.util.UUID.randomUUID().toString()
-                pendingJsPromptResult = id to res
+                pendingJsPromptResults[tabId] = id to res
                 val host = SwiftShieldEngine.normalizeHost(url ?: view?.url.orEmpty())
                 listener.onWebDialogRequested(
                     PendingWebDialog.JsPrompt(
@@ -1233,8 +1263,8 @@ class WebViewSessionManager(
                         return true
                     }
 
-                    // Upgrade HTTP -> HTTPS if HTTPS-Only is enabled
-                    var nextUrl = if (scheme == "http" && currentPrefs.httpsOnlyMode) {
+                    // Upgrade public HTTP -> HTTPS when HTTPS-First is enabled (preserve local LAN/router IPs)
+                    var nextUrl = if (scheme == "http" && currentPrefs.httpsOnlyMode && !isPrivateLanHost(destHost)) {
                         uri.buildUpon().scheme("https").build().toString()
                     } else {
                         rawUrl
@@ -1417,9 +1447,9 @@ class WebViewSessionManager(
                 realm: String?
             ) {
                 val authHandler = handler ?: return
-                pendingHttpAuthHandler?.second?.let { runCatching { it.cancel() } }
+                pendingHttpAuthHandlers.remove(tabId)?.second?.let { runCatching { it.cancel() } }
                 val id = java.util.UUID.randomUUID().toString()
-                pendingHttpAuthHandler = id to authHandler
+                pendingHttpAuthHandlers[tabId] = id to authHandler
                 listener.onWebDialogRequested(
                     PendingWebDialog.HttpAuth(
                         id = id,
@@ -1474,10 +1504,18 @@ class WebViewSessionManager(
         }.getOrElse { raw.trim('"') }
     }
 
+    private fun isPrivateLanHost(host: String): Boolean {
+        val h = host.lowercase()
+        return h == "localhost" ||
+            h.endsWith(".local") ||
+            h.startsWith("127.") ||
+            h.startsWith("10.") ||
+            h.startsWith("192.168.") ||
+            Regex("^172\\.(1[6-9]|2[0-9]|3[0-1])\\..*").matches(h)
+    }
+
     companion object {
-        private const val PASSWORD_BRIDGE_NAME = "SwiftPasswordBridge"
-        private const val SHIELD_BRIDGE_NAME = "SwiftShieldBridge"
-        private const val MEDIA_BRIDGE_NAME = "SwiftMediaBridge"
+        private const val NATIVE_MESSAGE_CHANNEL = "FevroNativeChannel"
         private const val NORMAL_TAG = "normal"
         private const val INCOGNITO_TAG = "incognito"
         private const val INCOGNITO_PROFILE_NAME = "FevroIncognitoProfile"
@@ -1493,12 +1531,12 @@ class WebViewSessionManager(
             "(function(){try{var m=document.querySelector('meta[name=\"viewport\"]');if(m){m.setAttribute('content','width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes');}}catch(e){}})();"
 
         private const val MEDIA_OBSERVER_JS =
-            "(function(){try{if(window.__fevroMediaHooked)return;window.__fevroMediaHooked=true;" +
+            "(function(){try{if(window!==window.top||window.__fevroMediaHooked)return;window.__fevroMediaHooked=true;" +
                 "function meta(){var ms=(navigator.mediaSession&&navigator.mediaSession.metadata)||null;" +
                 "var t=(ms&&ms.title)||document.title||location.hostname||'Media';" +
                 "var a=(ms&&ms.artist)||location.hostname||'Fevro Browser';" +
                 "return [String(t),String(a)];}" +
-                "function notify(st){if(window.SwiftMediaBridge){var m=meta();window.SwiftMediaBridge.onMediaState(st,m[0],m[1]);}}" +
+                "function notify(st){if(window.FevroNativeChannel){var m=meta();window.FevroNativeChannel.postMessage(JSON.stringify({type:'media_state',state:st,title:m[0],subtitle:m[1]}));}}" +
                 "document.addEventListener('play',function(e){if(e.target&&(e.target.tagName==='AUDIO'||e.target.tagName==='VIDEO')){notify('playing');}},true);" +
                 "document.addEventListener('pause',function(e){if(e.target&&(e.target.tagName==='AUDIO'||e.target.tagName==='VIDEO')){" +
                 "var any=Array.from(document.querySelectorAll('audio,video')).some(function(el){return !el.paused&&!el.ended;});" +

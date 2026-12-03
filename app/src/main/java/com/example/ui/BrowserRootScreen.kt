@@ -15,15 +15,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -98,12 +92,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.DarkWebpageMode
 import com.example.data.DownloadStatus
 import com.example.data.ImageLoadingPolicy
 import com.example.data.OmniboxPosition
 import com.example.data.SitePermissionEntity
+import com.example.data.ToolbarShortcutAction
 import com.example.engine.SwiftShieldEngine
 import com.example.localization.LocalAppStrings
 import com.example.ui.components.BrowserOmniboxBar
@@ -137,9 +133,11 @@ import com.example.viewmodel.ActiveOverlay
 import com.example.viewmodel.BrowserViewModel
 import com.example.viewmodel.CustomizationSection
 import com.example.viewmodel.LibraryTab
+import com.example.viewmodel.PendingFileChooserRequest
 import com.example.viewmodel.SettingsSection
 import com.example.viewmodel.SitePermissionKind
 import com.example.viewmodel.TabSession
+import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -169,8 +167,10 @@ fun BrowserRootScreen(viewModel: BrowserViewModel) {
         viewModel.onDefaultBrowserRequestResult()
     }
 
-    // Zero-permission Android Photo Picker & SAF File Chooser for web <input type="file">
+    // Zero-permission Android Photo Picker, SAF File Chooser, & live Camera Capture for web <input type="file">
     var activeFileRequestId by remember { mutableStateOf<String?>(null) }
+    var pendingCameraCaptureUri by remember { mutableStateOf<Uri?>(null) }
+    var pendingCameraCaptureRequest by remember { mutableStateOf<PendingFileChooserRequest?>(null) }
 
     val singleVisualMediaLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -212,9 +212,7 @@ fun BrowserRootScreen(viewModel: BrowserViewModel) {
         }
     }
 
-    LaunchedEffect(state.pendingFileChooser?.id) {
-        val request = state.pendingFileChooser ?: return@LaunchedEffect
-        activeFileRequestId = request.id
+    fun launchStandardFilePicker(request: PendingFileChooserRequest) {
         val normalizedTypes = request.acceptTypes
             .flatMap { it.split(",") }
             .map { it.trim().lowercase() }
@@ -268,7 +266,87 @@ fun BrowserRootScreen(viewModel: BrowserViewModel) {
         }
     }
 
-    // Request POST_NOTIFICATIONS once on Android 13+ when downloads, media, or TTS start so progress & lock screen controls appear
+    val takePictureLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { success ->
+        val reqId = activeFileRequestId ?: state.pendingFileChooser?.id
+        val capturedUri = pendingCameraCaptureUri
+        activeFileRequestId = null
+        pendingCameraCaptureUri = null
+        pendingCameraCaptureRequest = null
+        if (reqId != null) {
+            viewModel.resolveFileChooser(
+                reqId,
+                if (success && capturedUri != null) arrayOf(capturedUri) else null
+            )
+        }
+    }
+
+    fun launchCameraCapture(request: PendingFileChooserRequest): Boolean {
+        return runCatching {
+            val dir = File(context.cacheDir, "camera_captures").apply { mkdirs() }
+            val imageFile = File(dir, "capture_${System.currentTimeMillis()}.jpg")
+            val contentUri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                imageFile
+            )
+            pendingCameraCaptureUri = contentUri
+            takePictureLauncher.launch(contentUri)
+        }.isSuccess
+    }
+
+    val cameraCapturePermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val pendingReq = pendingCameraCaptureRequest
+        pendingCameraCaptureRequest = null
+        if (pendingReq != null) {
+            if (granted) {
+                if (!launchCameraCapture(pendingReq)) {
+                    launchStandardFilePicker(pendingReq)
+                }
+            } else {
+                // Gracefully degrade to the zero-permission Photo Picker / file chooser
+                launchStandardFilePicker(pendingReq)
+            }
+        }
+    }
+
+    LaunchedEffect(state.pendingFileChooser?.id) {
+        val request = state.pendingFileChooser ?: return@LaunchedEffect
+        activeFileRequestId = request.id
+        val normalizedTypes = request.acceptTypes
+            .flatMap { it.split(",") }
+            .map { it.trim().lowercase() }
+            .filter { it.isNotEmpty() }
+
+        val wantsVideoOnly = normalizedTypes.isNotEmpty() &&
+            normalizedTypes.all { it.startsWith("video/") || it in setOf(".mp4", ".mov", ".webm", ".mkv") }
+        val wantsImageOrAny = normalizedTypes.isEmpty() ||
+            normalizedTypes.any { it == "*/*" || it.startsWith("image/") || it in setOf(".jpg", ".jpeg", ".png", ".webp", ".gif", ".heic") }
+
+        if (request.isCaptureEnabled && wantsImageOrAny && !wantsVideoOnly) {
+            val hasCamera = context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)
+            if (hasCamera) {
+                val cameraGranted = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.CAMERA
+                ) == PackageManager.PERMISSION_GRANTED
+                if (cameraGranted) {
+                    if (launchCameraCapture(request)) return@LaunchedEffect
+                } else {
+                    pendingCameraCaptureRequest = request
+                    cameraCapturePermissionLauncher.launch(Manifest.permission.CAMERA)
+                    return@LaunchedEffect
+                }
+            }
+        }
+
+        launchStandardFilePicker(request)
+    }
+
+    // Request POST_NOTIFICATIONS once on Android 13+ before first download, media session, or TTS playback; degrade cleanly if denied
     var askedNotificationPermission by remember { mutableStateOf(false) }
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -279,9 +357,10 @@ fun BrowserRootScreen(viewModel: BrowserViewModel) {
             it.downloadStatus == DownloadStatus.DOWNLOADING || it.downloadStatus == DownloadStatus.QUEUED
         }
     }
+    val hasDownloadIntent = hasActiveDownload || state.pendingDownloadConfirmation != null
 
-    LaunchedEffect(state.readerTtsState.isSpeaking, state.isWebMediaPlaying, hasActiveDownload) {
-        if ((state.readerTtsState.isSpeaking || state.isWebMediaPlaying || hasActiveDownload) &&
+    LaunchedEffect(state.readerTtsState.isSpeaking, state.isWebMediaPlaying, hasDownloadIntent) {
+        if ((state.readerTtsState.isSpeaking || state.isWebMediaPlaying || hasDownloadIntent) &&
             !askedNotificationPermission &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
         ) {
@@ -371,7 +450,7 @@ fun BrowserRootScreen(viewModel: BrowserViewModel) {
     )
     val visibleTabCount = if (activeTab.isIncognito) state.incognitoTabs.size else state.normalTabs.size
 
-    // Hardware-accelerated tab switch transition (zero WebView detach flicker)
+    // Fast, subtle browser tab switch fade (zero bounce or zoom)
     val tabTransitionProgress = remember { Animatable(1f) }
     var lastRenderedTabId by remember { mutableStateOf(activeTab.id) }
     LaunchedEffect(activeTab.id) {
@@ -380,10 +459,7 @@ fun BrowserRootScreen(viewModel: BrowserViewModel) {
             tabTransitionProgress.snapTo(0f)
             tabTransitionProgress.animateTo(
                 targetValue = 1f,
-                animationSpec = spring(
-                    dampingRatio = 0.86f,
-                    stiffness = Spring.StiffnessMediumLow
-                )
+                animationSpec = tween(durationMillis = 110)
             )
         }
     }
@@ -423,7 +499,25 @@ fun BrowserRootScreen(viewModel: BrowserViewModel) {
             onFindQueryChange = { viewModel.updateFindInPageQuery(it) },
             onFindNext = { viewModel.findNextMatch(it) },
             onCloseFind = { viewModel.closeFindInPage() },
-            onSwipeSwitchTab = { dir -> viewModel.swipeSwitchTab(dir) }
+            onSwipeSwitchTab = { dir -> viewModel.swipeSwitchTab(dir) },
+            swipeTabsEnabled = state.preferences.swipeTabsEnabled,
+            swipeUpUrlBarForTabs = state.preferences.swipeUpUrlBarForTabs,
+            quickAction1 = state.preferences.toolbarQuickAction1,
+            quickAction2 = state.preferences.toolbarQuickAction2,
+            onQuickActionClick = { action ->
+                when (action) {
+                    ToolbarShortcutAction.NEW_TAB -> viewModel.createNewTab(isIncognito = activeTab.isIncognito)
+                    ToolbarShortcutAction.READER_MODE -> viewModel.openReaderView()
+                    ToolbarShortcutAction.SHARE -> {
+                        if (activeTab.url.isNotBlank()) shareUrl(activeTab.url, activeTab.title)
+                    }
+                    ToolbarShortcutAction.TRANSLATE -> viewModel.translateActivePage()
+                    ToolbarShortcutAction.BURN_SESSION -> viewModel.burnSessionData()
+                    ToolbarShortcutAction.HOME -> viewModel.goHome()
+                    ToolbarShortcutAction.BOOKMARK -> viewModel.toggleBookmarkActiveTab(pinToSpeedDial = false)
+                    ToolbarShortcutAction.NONE -> Unit
+                }
+            }
         )
     }
 
@@ -446,7 +540,6 @@ fun BrowserRootScreen(viewModel: BrowserViewModel) {
         ) { innerPadding ->
             val topSafeInset = isBottomBar || (!state.isChromeVisible && !state.findInPage.isActive)
             val bottomSafeInset = !isBottomBar && activeTab.isStartPage
-            val animDirection = state.tabTransitionDirection
             val showAutofillBar = !activeTab.isStartPage &&
                 !activeTab.hasError &&
                 state.preferences.passwordManagerEnabled &&
@@ -466,30 +559,8 @@ fun BrowserRootScreen(viewModel: BrowserViewModel) {
                         .fillMaxSize()
                         .graphicsLayer {
                             val p = tabTransitionProgress.value
-                            val inv = (1f - p).coerceIn(0f, 1f)
-                            if (inv > 0.001f) {
-                                when {
-                                    animDirection > 0 -> {
-                                        translationX = size.width * 0.24f * inv
-                                        val s = 0.965f + 0.035f * p
-                                        scaleX = s
-                                        scaleY = s
-                                        alpha = 0.50f + 0.50f * p
-                                    }
-                                    animDirection < 0 -> {
-                                        translationX = -size.width * 0.24f * inv
-                                        val s = 0.965f + 0.035f * p
-                                        scaleX = s
-                                        scaleY = s
-                                        alpha = 0.50f + 0.50f * p
-                                    }
-                                    else -> {
-                                        val s = 0.93f + 0.07f * p
-                                        scaleX = s
-                                        scaleY = s
-                                        alpha = 0.42f + 0.58f * p
-                                    }
-                                }
+                            if (p < 0.999f) {
+                                alpha = 0.72f + 0.28f * p
                             }
                         }
                 ) {
@@ -580,14 +651,8 @@ fun BrowserRootScreen(viewModel: BrowserViewModel) {
                 // Floating One-Tap "Back to Main Tab" Pill when a popup or link opened a new tab
                 AnimatedVisibility(
                     visible = parentTabForReturn != null && !activeTab.isPopupReturnDismissed && !showAutofillBar,
-                    enter = slideInVertically(
-                        animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow),
-                        initialOffsetY = { it / 2 }
-                    ) + fadeIn(tween(180)),
-                    exit = slideOutVertically(
-                        animationSpec = tween(160),
-                        targetOffsetY = { it / 2 }
-                    ) + fadeOut(tween(140)),
+                    enter = fadeIn(tween(140)),
+                    exit = fadeOut(tween(110)),
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .then(if (!isBottomBar) Modifier.navigationBarsPadding() else Modifier)
@@ -604,26 +669,11 @@ fun BrowserRootScreen(viewModel: BrowserViewModel) {
             }
         }
 
-        // Animated Full-Screen Overlays (smooth zoom + fade for Tab Switcher & overlays)
+        // Fast, simple cross-fade for full-screen overlays
         AnimatedContent(
             targetState = state.activeOverlay,
             transitionSpec = {
-                when {
-                    targetState == ActiveOverlay.TAB_SWITCHER -> {
-                        (scaleIn(initialScale = 0.94f, animationSpec = spring(dampingRatio = 0.88f, stiffness = Spring.StiffnessMediumLow)) + fadeIn(tween(180)))
-                            .togetherWith(fadeOut(tween(140)))
-                    }
-                    initialState == ActiveOverlay.TAB_SWITCHER && targetState == ActiveOverlay.NONE -> {
-                        fadeIn(tween(140))
-                            .togetherWith(scaleOut(targetScale = 0.94f, animationSpec = tween(160)) + fadeOut(tween(150)))
-                    }
-                    targetState == ActiveOverlay.NONE -> {
-                        fadeIn(tween(140)).togetherWith(fadeOut(tween(150)))
-                    }
-                    else -> {
-                        fadeIn(tween(180)).togetherWith(fadeOut(tween(140)))
-                    }
-                }
+                fadeIn(tween(130)).togetherWith(fadeOut(tween(100)))
             },
             label = "overlay_transition"
         ) { overlay ->
@@ -1476,7 +1526,7 @@ private fun SafeBrowsingWarningScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "Fevro Safe Browsing detected signs of phishing, malware, or deceptive spoofing on this address. Continuing may put your passwords or personal data at risk.",
+                            text = "Fevro's on-device threat guard (and system WebView Safe Browsing where available) flagged signs of phishing, wallet-draining, malware, or spoofing on this address. Continuing may put your wallet, passwords, or personal data at risk.",
                             style = MaterialTheme.typography.bodySmall,
                             color = Color(0xFFFCA5A5),
                             textAlign = TextAlign.Center

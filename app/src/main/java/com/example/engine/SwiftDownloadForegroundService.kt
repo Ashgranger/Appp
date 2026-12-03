@@ -110,6 +110,13 @@ class SwiftDownloadForegroundService : Service() {
         return START_NOT_STICKY
     }
 
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        // Android 15+ enforces a 6-hour limit on dataSync foreground services; pause active
+        // transfers and stop cleanly so the OS never throws RemoteServiceException.
+        DownloadForegroundHub.requestPauseAll()
+        stopServiceCleanly()
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     private fun buildProgressNotification(state: DownloadForegroundState): Notification {

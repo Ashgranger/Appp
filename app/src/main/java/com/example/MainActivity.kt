@@ -1,7 +1,14 @@
 package com.example
 
+import android.app.PictureInPictureParams
+import android.app.SearchManager
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
+import android.util.Rational
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -21,6 +28,7 @@ import com.example.ui.BrowserRootScreen
 import com.example.ui.theme.SwiftWebTheme
 import com.example.viewmodel.ActiveOverlay
 import com.example.viewmodel.BrowserViewModel
+import java.io.ByteArrayOutputStream
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
@@ -41,7 +49,7 @@ class MainActivity : ComponentActivity() {
                 AppLanguage.fromTag(state.preferences.appLanguageTag)
             }
             val effectiveLanguage = remember(selectedLanguage, configuration) {
-                val deviceLocale = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
+                val deviceLocale = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                     configuration.locales.get(0) ?: Locale.getDefault()
                 } else {
                     @Suppress("DEPRECATION")
@@ -79,7 +87,23 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         handleIncomingIntent(intent)
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            viewModel.shouldEnterPictureInPicture() &&
+            packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+        ) {
+            runCatching {
+                val params = PictureInPictureParams.Builder()
+                    .setAspectRatio(Rational(16, 9))
+                    .build()
+                enterPictureInPictureMode(params)
+            }
+        }
     }
 
     override fun onStop() {
@@ -101,13 +125,70 @@ class MainActivity : ComponentActivity() {
             ACTION_OPEN_DOWNLOADS -> {
                 viewModel.openDownloads()
             }
+            Intent.ACTION_WEB_SEARCH -> {
+                val query = intent.getStringExtra(SearchManager.QUERY)?.trim()
+                if (!query.isNullOrEmpty()) {
+                    viewModel.submitOmnibox(query)
+                }
+            }
+            Intent.ACTION_PROCESS_TEXT -> {
+                val selectedText = intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()?.trim()
+                if (!selectedText.isNullOrEmpty()) {
+                    viewModel.submitOmnibox(selectedText)
+                }
+            }
+            Intent.ACTION_SEND -> {
+                val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()
+                if (!sharedText.isNullOrEmpty()) {
+                    viewModel.submitOmnibox(sharedText)
+                }
+            }
             Intent.ACTION_VIEW -> {
-                val incomingUrl = intent.dataString
-                if (!incomingUrl.isNullOrBlank()) {
-                    viewModel.navigateActiveTab(incomingUrl)
+                val uri = intent.data
+                val scheme = uri?.scheme?.lowercase(Locale.ROOT)
+                if (uri != null && (scheme == "content" || scheme == "file")) {
+                    openLocalHtmlUri(uri)
+                } else {
+                    val incomingUrl = intent.dataString
+                    if (!incomingUrl.isNullOrBlank()) {
+                        viewModel.navigateActiveTab(incomingUrl)
+                    }
                 }
             }
         }
+    }
+
+    private fun openLocalHtmlUri(uri: Uri) {
+        val maxBytes = 2 * 1024 * 1024 // 2 MB cap to guard memory
+        val html = runCatching {
+            contentResolver.openInputStream(uri)?.use { input ->
+                val out = ByteArrayOutputStream()
+                val buffer = ByteArray(8192)
+                var total = 0
+                while (total < maxBytes) {
+                    val read = input.read(buffer, 0, minOf(buffer.size, maxBytes - total))
+                    if (read <= 0) break
+                    out.write(buffer, 0, read)
+                    total += read
+                }
+                out.toString(Charsets.UTF_8.name())
+            }
+        }.getOrNull()
+
+        if (!html.isNullOrBlank()) {
+            val displayName = resolveUriDisplayName(uri) ?: uri.lastPathSegment ?: "Local Document"
+            viewModel.openLocalHtmlContent(displayName, html)
+        } else {
+            viewModel.showMessage("Could not open local HTML file")
+        }
+    }
+
+    private fun resolveUriDisplayName(uri: Uri): String? {
+        return runCatching {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+        }.getOrNull()
     }
 
     companion object {
@@ -117,4 +198,5 @@ class MainActivity : ComponentActivity() {
         const val ACTION_OPEN_DOWNLOADS = "com.example.action.OPEN_DOWNLOADS"
     }
 }
+
 

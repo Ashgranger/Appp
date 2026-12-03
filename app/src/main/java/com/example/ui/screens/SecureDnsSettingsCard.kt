@@ -130,6 +130,11 @@ internal fun SecureDnsSettingsSection(
                 modifier = Modifier.padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                Text(
+                    text = "In-app Secure DNS encrypts downloads, search suggestions, news feeds, and filter updates. Because Android WebView uses Chromium's system DNS stack, enable Android Private DNS below to encrypt webpage DNS lookups too.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),

@@ -427,11 +427,28 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Toggle(
             id = "safe_browsing",
             title = "Safe Browsing Warnings",
-            subtitle = "Warn before visiting dangerous, phishing, or deceptive websites",
+            subtitle = "On-device phishing, homograph & crypto-drainer checks, plus WebView Safe Browsing when supported",
             section = SettingsSection.SHIELD,
-            keywords = "safe browsing phishing malware warning security",
+            keywords = "safe browsing phishing malware crypto wallet drainer warning security",
             checked = preferences.safeBrowsingWarningsEnabled,
             onCheckedChange = { v -> onUpdatePreferences { it.copy(safeBrowsingWarningsEnabled = v) } }
+        ),
+        SettingsSearchResult.Toggle(
+            id = "swipe_up_url_tabs",
+            title = "Swipe Up on URL Bar for Tabs",
+            subtitle = "Swipe up from the address bar to open the Tab Switcher",
+            section = SettingsSection.GENERAL,
+            keywords = "gesture swipe up url address bar tab switcher navigation",
+            checked = preferences.swipeUpUrlBarForTabs,
+            onCheckedChange = { v -> onUpdatePreferences { it.copy(swipeUpUrlBarForTabs = v) } }
+        ),
+        SettingsSearchResult.Action(
+            id = "toolbar_quick_actions",
+            title = "Toolbar Quick Action Shortcuts",
+            subtitle = "Active: ${preferences.toolbarQuickAction1.label}, ${preferences.toolbarQuickAction2.label}",
+            section = SettingsSection.GENERAL,
+            keywords = "toolbar shortcut button quick action reader share translate burn new tab bottom bar",
+            onClick = { onOpenCustomization() }
         ),
         SettingsSearchResult.Toggle(
             id = "https_only",

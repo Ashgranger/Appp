@@ -80,6 +80,7 @@ import com.example.data.ReaderPaperTheme
 import com.example.data.StartPageWallpaper
 import com.example.data.TabLayoutMode
 import com.example.data.ThemeMode
+import com.example.data.ToolbarShortcutAction
 import com.example.localization.LocalAppStrings
 import com.example.ui.theme.AccentPreset
 import com.example.ui.theme.MonoCodeStyle
@@ -673,12 +674,82 @@ fun CustomizationScreen(
                         }
                         item {
                             SettingSwitchRow(
+                                title = "Swipe Up on URL Bar for Tabs",
+                                subtitle = "Swipe up from the address bar to open the Tab Switcher",
+                                checked = preferences.swipeUpUrlBarForTabs,
+                                onCheckedChange = { v -> onUpdatePreferences { it.copy(swipeUpUrlBarForTabs = v) } },
+                                tag = "custom_swipe_up_url_tabs"
+                            )
+                        }
+                        item {
+                            SettingSwitchRow(
                                 title = "Pull-to-Refresh Web Pages",
                                 subtitle = "Swipe down from top of a page to reload (disable for web apps with pull gestures)",
                                 checked = preferences.pullToRefreshEnabled,
                                 onCheckedChange = { v -> onUpdatePreferences { it.copy(pullToRefreshEnabled = v) } },
                                 tag = "custom_pull_to_refresh"
                             )
+                        }
+
+                        item { SettingsSectionTitle("Toolbar Quick Action Shortcuts") }
+                        item {
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Text(
+                                        text = "Choose up to 2 quick buttons displayed next to the address bar while browsing.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = "Shortcut 1 (${preferences.toolbarQuickAction1.label})",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState())
+                                    ) {
+                                        ToolbarShortcutAction.entries.forEach { action ->
+                                            FilterChip(
+                                                selected = preferences.toolbarQuickAction1 == action,
+                                                onClick = { onUpdatePreferences { it.copy(toolbarQuickAction1 = action) } },
+                                                label = { Text(action.label) },
+                                                modifier = Modifier.testTag("custom_shortcut_1_${action.name.lowercase()}")
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = "Shortcut 2 (${preferences.toolbarQuickAction2.label})",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState())
+                                    ) {
+                                        ToolbarShortcutAction.entries.forEach { action ->
+                                            FilterChip(
+                                                selected = preferences.toolbarQuickAction2 == action,
+                                                onClick = { onUpdatePreferences { it.copy(toolbarQuickAction2 = action) } },
+                                                label = { Text(action.label) },
+                                                modifier = Modifier.testTag("custom_shortcut_2_${action.name.lowercase()}")
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
 
                         item { SettingsSectionTitle("Default Tab Switcher Layout") }

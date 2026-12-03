@@ -2,7 +2,7 @@ package com.example.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -13,7 +13,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -61,8 +61,12 @@ import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Tab
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.TrendingUp
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.FilterChip
@@ -102,6 +106,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.OmniboxPosition
 import com.example.data.SearchQueryHistoryEntity
+import com.example.data.ToolbarShortcutAction
 import com.example.localization.LocalAppStrings
 import com.example.ui.theme.MonoCodeStyle
 import com.example.ui.theme.ShieldEmerald
@@ -138,15 +143,26 @@ fun BrowserOmniboxBar(
     onFindQueryChange: (String) -> Unit,
     onFindNext: (Boolean) -> Unit,
     onCloseFind: () -> Unit,
-    onSwipeSwitchTab: (Int) -> Unit = {}
+    onSwipeSwitchTab: (Int) -> Unit = {},
+    swipeTabsEnabled: Boolean = true,
+    swipeUpUrlBarForTabs: Boolean = true,
+    quickAction1: ToolbarShortcutAction = ToolbarShortcutAction.NEW_TAB,
+    quickAction2: ToolbarShortcutAction = ToolbarShortcutAction.NONE,
+    onQuickActionClick: (ToolbarShortcutAction) -> Unit = {}
 ) {
     val isBottom = position == OmniboxPosition.BOTTOM
-    val swipeThresholdPx = with(LocalDensity.current) { 52.dp.toPx() }
+    val swipeThresholdPx = with(LocalDensity.current) { 48.dp.toPx() }
+    val activeQuickActions = remember(quickAction1, quickAction2) {
+        buildList {
+            if (quickAction1 != ToolbarShortcutAction.NONE) add(quickAction1)
+            if (quickAction2 != ToolbarShortcutAction.NONE && quickAction2 != quickAction1) add(quickAction2)
+        }
+    }
 
     AnimatedVisibility(
         visible = visible || findInPage.isActive,
-        enter = expandVertically(spring()) + fadeIn(),
-        exit = shrinkVertically(spring()) + fadeOut()
+        enter = expandVertically(tween(150)) + fadeIn(tween(130)),
+        exit = shrinkVertically(tween(150)) + fadeOut(tween(120))
     ) {
         Surface(
             color = MaterialTheme.colorScheme.surface,
@@ -197,21 +213,31 @@ fun BrowserOmniboxBar(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp)
-                            .pointerInput(tab.id, tabCount) {
-                                if (tabCount <= 1) return@pointerInput
-                                var totalDrag = 0f
+                            .pointerInput(tab.id, tabCount, swipeTabsEnabled, swipeUpUrlBarForTabs) {
+                                if (!swipeUpUrlBarForTabs && (!swipeTabsEnabled || tabCount <= 1)) return@pointerInput
+                                var totalX = 0f
+                                var totalY = 0f
                                 var triggered = false
-                                detectHorizontalDragGestures(
+                                detectDragGestures(
                                     onDragStart = {
-                                        totalDrag = 0f
+                                        totalX = 0f
+                                        totalY = 0f
                                         triggered = false
                                     },
-                                    onHorizontalDrag = { _, dragAmount ->
-                                        totalDrag += dragAmount
-                                        if (!triggered && kotlin.math.abs(totalDrag) >= swipeThresholdPx) {
-                                            triggered = true
-                                            // Swipe left -> next tab (+1), swipe right -> previous tab (-1)
-                                            onSwipeSwitchTab(if (totalDrag < 0f) 1 else -1)
+                                    onDrag = { _, dragAmount ->
+                                        totalX += dragAmount.x
+                                        totalY += dragAmount.y
+                                        if (!triggered) {
+                                            val absX = kotlin.math.abs(totalX)
+                                            val absY = kotlin.math.abs(totalY)
+                                            if (swipeUpUrlBarForTabs && totalY <= -swipeThresholdPx && absY > absX * 1.15f) {
+                                                triggered = true
+                                                onTabSwitcherClick()
+                                            } else if (swipeTabsEnabled && tabCount > 1 && absX >= swipeThresholdPx && absX > absY * 1.2f) {
+                                                triggered = true
+                                                // Swipe left -> next tab (+1), swipe right -> previous tab (-1)
+                                                onSwipeSwitchTab(if (totalX < 0f) 1 else -1)
+                                            }
                                         }
                                     }
                                 )
@@ -386,11 +412,43 @@ fun BrowserOmniboxBar(
                             }
                         }
 
+                        // Customizable 1-2 Quick Action Shortcuts next to the URL bar
+                        activeQuickActions.forEach { action ->
+                            val icon = when (action) {
+                                ToolbarShortcutAction.NEW_TAB -> Icons.Rounded.Add
+                                ToolbarShortcutAction.READER_MODE -> Icons.Filled.Article
+                                ToolbarShortcutAction.SHARE -> Icons.Rounded.Share
+                                ToolbarShortcutAction.TRANSLATE -> Icons.Rounded.Translate
+                                ToolbarShortcutAction.BURN_SESSION -> Icons.Rounded.LocalFireDepartment
+                                ToolbarShortcutAction.HOME -> Icons.Rounded.Home
+                                ToolbarShortcutAction.BOOKMARK -> Icons.Filled.Bookmark
+                                ToolbarShortcutAction.NONE -> Icons.Rounded.Add
+                            }
+                            val tint = when (action) {
+                                ToolbarShortcutAction.BURN_SESSION -> MaterialTheme.colorScheme.error
+                                ToolbarShortcutAction.READER_MODE -> if (tab.isReaderEligible) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                else -> MaterialTheme.colorScheme.onSurface
+                            }
+                            IconButton(
+                                onClick = { onQuickActionClick(action) },
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .testTag("toolbar_quick_action_${action.name.lowercase()}")
+                            ) {
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = action.label,
+                                    tint = tint,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                        }
+
                         // Compact Tab Switcher Counter (long-press opens new tab)
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
-                                .size(48.dp)
+                                .size(44.dp)
                                 .clip(CircleShape)
                                 .combinedClickable(
                                     onClick = onTabSwitcherClick,
@@ -468,6 +526,27 @@ fun BrowserOmniboxBar(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp)
+                            .pointerInput(tab.id, swipeUpUrlBarForTabs) {
+                                if (!swipeUpUrlBarForTabs) return@pointerInput
+                                var totalX = 0f
+                                var totalY = 0f
+                                var triggered = false
+                                detectDragGestures(
+                                    onDragStart = {
+                                        totalX = 0f
+                                        totalY = 0f
+                                        triggered = false
+                                    },
+                                    onDrag = { _, dragAmount ->
+                                        totalX += dragAmount.x
+                                        totalY += dragAmount.y
+                                        if (!triggered && totalY <= -swipeThresholdPx && kotlin.math.abs(totalY) > kotlin.math.abs(totalX) * 1.15f) {
+                                            triggered = true
+                                            onTabSwitcherClick()
+                                        }
+                                    }
+                                )
+                            }
                             .padding(horizontal = 8.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically

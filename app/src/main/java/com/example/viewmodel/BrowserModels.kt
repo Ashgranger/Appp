@@ -202,6 +202,7 @@ data class PendingFileChooserRequest(
     val id: String,
     val acceptTypes: List<String>,
     val allowMultiple: Boolean,
+    val isCaptureEnabled: Boolean = false,
     val title: String = ""
 )
 

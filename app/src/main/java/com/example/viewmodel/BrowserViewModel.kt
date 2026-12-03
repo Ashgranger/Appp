@@ -737,6 +737,50 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         )
     }
 
+    fun openLocalHtmlContent(title: String, html: String) {
+        val tab = _uiState.value.activeTab ?: return
+        val safeTitle = title.ifBlank { "Local Document" }.take(120)
+        _uiState.update { state ->
+            state.copy(
+                activeOverlay = ActiveOverlay.NONE,
+                activeSheet = ActiveBottomSheet.NONE,
+                isChromeVisible = true,
+                findInPage = FindInPageState(),
+                autofillMatchesForActiveTab = emptyList(),
+                autofillBannerDismissedForHost = null,
+                tabs = state.tabs.map {
+                    if (it.id == tab.id) {
+                        it.copy(
+                            url = "about:local-html",
+                            title = safeTitle,
+                            isLoading = true,
+                            progress = 20,
+                            hasError = false,
+                            errorDescription = "",
+                            isSecurityBlocked = false,
+                            securityBlockTitle = "",
+                            isSafeBrowsingWarning = false,
+                            safeBrowsingThreatBadge = "",
+                            safeBrowsingUrl = "",
+                            isReaderEligible = false
+                        )
+                    } else it
+                }
+            )
+        }
+        sessionManager.loadLocalHtml(
+            tabId = tab.id,
+            isIncognito = tab.isIncognito,
+            isDesktopMode = tab.isDesktopMode,
+            textZoomPercent = tab.textZoomPercent,
+            html = html
+        )
+    }
+
+    fun shouldEnterPictureInPicture(): Boolean {
+        return _fullscreenCustomView.value != null || _uiState.value.isWebMediaPlaying
+    }
+
     fun goHome() {
         val tab = _uiState.value.activeTab ?: return
         val customHome = _uiState.value.preferences.customHomepageUrl.trim()

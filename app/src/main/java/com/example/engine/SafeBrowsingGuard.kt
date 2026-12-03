@@ -125,6 +125,108 @@ object SafeBrowsingGuard {
             )
         }
 
+        // 4. Crypto & Wallet-Connect Phishing Guard (runs locally on all devices, including Fire OS)
+        evaluateCryptoWalletPhishing(host, path, trimmed)?.let { return it }
+
+        return null
+    }
+
+    private val officialCryptoBrands: Map<String, Set<String>> = mapOf(
+        "metamask" to setOf("metamask.io"),
+        "phantom" to setOf("phantom.app", "phantom.com"),
+        "trustwallet" to setOf("trustwallet.com"),
+        "ledger" to setOf("ledger.com", "ledgerlive.com"),
+        "trezor" to setOf("trezor.io"),
+        "coinbase" to setOf("coinbase.com"),
+        "binance" to setOf("binance.com", "binance.us", "bnbchain.org"),
+        "uniswap" to setOf("uniswap.org"),
+        "walletconnect" to setOf("walletconnect.com", "walletconnect.network", "reown.com"),
+        "opensea" to setOf("opensea.io"),
+        "exodus" to setOf("exodus.com"),
+        "rabby" to setOf("rabby.io"),
+        "keplr" to setOf("keplr.app"),
+        "solflare" to setOf("solflare.com"),
+        "pancakeswap" to setOf("pancakeswap.finance"),
+        "etherscan" to setOf("etherscan.io"),
+        "kraken" to setOf("kraken.com"),
+        "bybit" to setOf("bybit.com")
+    )
+
+    private val cryptoScamKeywords = listOf(
+        "wallet-connect",
+        "walletconnect",
+        "connect-wallet",
+        "connectwallet",
+        "verify-wallet",
+        "sync-wallet",
+        "restore-wallet",
+        "recover-wallet",
+        "seed-phrase",
+        "seedphrase",
+        "claim-airdrop",
+        "airdrop-claim",
+        "dapp-rectify",
+        "dapp-sync",
+        "rectify-node",
+        "validate-wallet",
+        "drain-protect"
+    )
+
+    private val highRiskScamTlds = setOf(
+        ".xyz", ".top", ".click", ".vip", ".icu", ".shop", ".site", ".online", ".live", ".cc", ".buzz", ".work", ".cfd", ".sbs"
+    )
+
+    private fun hostMatchesOfficialDomain(host: String, officialDomains: Set<String>): Boolean {
+        val clean = host.removePrefix("www.")
+        return officialDomains.any { official ->
+            clean == official || clean.endsWith(".$official")
+        }
+    }
+
+    private fun evaluateCryptoWalletPhishing(
+        host: String,
+        path: String,
+        fullUrl: String
+    ): SafeBrowsingThreatInfo? {
+        if (host.isBlank()) return null
+        val cleanHost = host.removePrefix("www.")
+
+        // A. Direct brand impersonation (brand name appears in host/subdomain, but domain is NOT official)
+        for ((brand, officialDomains) in officialCryptoBrands) {
+            if (cleanHost.contains(brand) && !hostMatchesOfficialDomain(cleanHost, officialDomains)) {
+                val isHighRiskAction = cryptoScamKeywords.any { cleanHost.contains(it) || path.contains(it) } ||
+                    cleanHost.contains("-") ||
+                    highRiskScamTlds.any { cleanHost.endsWith(it) } ||
+                    cleanHost.count { it == '.' } >= 2
+                if (isHighRiskAction) {
+                    return SafeBrowsingThreatInfo(
+                        title = "Suspected Crypto Wallet Phishing",
+                        badge = "Crypto Phishing Risk",
+                        description = "This domain ($cleanHost) appears to impersonate ${brand.replaceFirstChar { it.uppercase() }}. Never enter your recovery seed phrase, private keys, or approve unknown wallet signatures here.",
+                        url = fullUrl
+                    )
+                }
+            }
+        }
+
+        // B. Classic wallet-drainer / fake airdrop / seed-phrase recovery domains
+        val matchedHostScam = cryptoScamKeywords.any { cleanHost.contains(it) }
+        val matchedPathScam = (path.contains("seed-phrase") || path.contains("restore-wallet") ||
+            path.contains("verify-wallet") || path.contains("sync-wallet") || path.contains("claim-airdrop")) &&
+            (highRiskScamTlds.any { cleanHost.endsWith(it) } || cleanHost.contains("wallet") || cleanHost.contains("dapp") || cleanHost.contains("airdrop"))
+
+        if (matchedHostScam || matchedPathScam) {
+            val isOfficialWalletConnect = hostMatchesOfficialDomain(cleanHost, officialCryptoBrands["walletconnect"].orEmpty())
+            if (!isOfficialWalletConnect) {
+                return SafeBrowsingThreatInfo(
+                    title = "Wallet-Connect Phishing Warning",
+                    badge = "Crypto Phishing Risk",
+                    description = "This site ($cleanHost) matches known wallet-drainer or fake airdrop phishing patterns. Never share your 12/24-word seed phrase or sign unverified token approvals.",
+                    url = fullUrl
+                )
+            }
+        }
+
         return null
     }
 }

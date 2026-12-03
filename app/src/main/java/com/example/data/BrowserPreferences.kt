@@ -81,9 +81,20 @@ enum class SecureDnsProvider(val label: String, val subtitle: String, val dohEnd
     SYSTEM("System Default", "Use device & Android Private DNS", null),
     CLOUDFLARE("Cloudflare", "1.1.1.1 • Fast privacy DNS", "https://cloudflare-dns.com/dns-query"),
     GOOGLE("Google Public DNS", "8.8.8.8 • Reliable global DNS", "https://dns.google/resolve"),
-    QUAD9("Quad9 Security", "9.9.9.9 • Malware-blocking DNS", "https://dns.quad9.net:5053/dns-query"),
+    QUAD9("Quad9 Security", "9.9.9.9 • Malware-blocking DNS", "https://dns.quad9.net/dns-query"),
     ADGUARD("AdGuard DNS", "Ad & tracker filtering DNS", "https://dns.adguard-dns.com/resolve"),
     CUSTOM("Custom DoH", "Custom HTTPS DNS resolver", null)
+}
+
+enum class ToolbarShortcutAction(val label: String) {
+    NONE("None"),
+    NEW_TAB("New Tab"),
+    READER_MODE("Reader Mode"),
+    SHARE("Share"),
+    TRANSLATE("Translate"),
+    BURN_SESSION("Burn Session"),
+    HOME("Home"),
+    BOOKMARK("Bookmark")
 }
 
 enum class DarkWebpageMode(val label: String, val subtitle: String) {
@@ -130,9 +141,12 @@ data class BrowserPreferencesState(
     val omniboxPosition: OmniboxPosition = OmniboxPosition.BOTTOM,
     val autoHideToolbarOnScroll: Boolean = true,
     val swipeTabsEnabled: Boolean = true,
+    val swipeUpUrlBarForTabs: Boolean = true,
     val swipeNavigateEnabled: Boolean = true,
     val pullToRefreshEnabled: Boolean = true,
     val tabLayoutMode: TabLayoutMode = TabLayoutMode.GRID,
+    val toolbarQuickAction1: ToolbarShortcutAction = ToolbarShortcutAction.NEW_TAB,
+    val toolbarQuickAction2: ToolbarShortcutAction = ToolbarShortcutAction.NONE,
     // Speed & Rendering Engine
     val turboModeEnabled: Boolean = true,
     val imageLoadingPolicy: ImageLoadingPolicy = ImageLoadingPolicy.LAZY_OPTIMIZED,
@@ -155,7 +169,7 @@ data class BrowserPreferencesState(
     val filterUpdateWifiOnly: Boolean = false,
     // Privacy, Headers & Search
     val safeBrowsingWarningsEnabled: Boolean = true,
-    val httpsOnlyMode: Boolean = false,
+    val httpsOnlyMode: Boolean = true,
     val blockThirdPartyCookies: Boolean = true,
     val sendDoNotTrack: Boolean = true,
     val sendGlobalPrivacyControl: Boolean = true,
@@ -224,9 +238,12 @@ class BrowserPreferencesStore(private val context: Context) {
         val OMNIBOX_POSITION = stringPreferencesKey("omnibox_position")
         val AUTO_HIDE_TOOLBAR = booleanPreferencesKey("auto_hide_toolbar")
         val SWIPE_TABS = booleanPreferencesKey("swipe_tabs")
+        val SWIPE_UP_URL_TABS = booleanPreferencesKey("swipe_up_url_tabs")
         val SWIPE_NAVIGATE = booleanPreferencesKey("swipe_navigate")
         val PULL_TO_REFRESH = booleanPreferencesKey("pull_to_refresh")
         val TAB_LAYOUT_MODE = stringPreferencesKey("tab_layout_mode")
+        val TOOLBAR_QUICK_ACTION_1 = stringPreferencesKey("toolbar_quick_action_1")
+        val TOOLBAR_QUICK_ACTION_2 = stringPreferencesKey("toolbar_quick_action_2")
 
         val TURBO_MODE = booleanPreferencesKey("turbo_mode")
         val IMAGE_POLICY = stringPreferencesKey("image_policy")
@@ -313,9 +330,12 @@ class BrowserPreferencesStore(private val context: Context) {
         omniboxPosition = p[Keys.OMNIBOX_POSITION]?.let { runCatching { OmniboxPosition.valueOf(it) }.getOrNull() } ?: OmniboxPosition.BOTTOM,
         autoHideToolbarOnScroll = p[Keys.AUTO_HIDE_TOOLBAR] ?: true,
         swipeTabsEnabled = p[Keys.SWIPE_TABS] ?: true,
+        swipeUpUrlBarForTabs = p[Keys.SWIPE_UP_URL_TABS] ?: true,
         swipeNavigateEnabled = p[Keys.SWIPE_NAVIGATE] ?: true,
         pullToRefreshEnabled = p[Keys.PULL_TO_REFRESH] ?: true,
         tabLayoutMode = p[Keys.TAB_LAYOUT_MODE]?.let { runCatching { TabLayoutMode.valueOf(it) }.getOrNull() } ?: TabLayoutMode.GRID,
+        toolbarQuickAction1 = p[Keys.TOOLBAR_QUICK_ACTION_1]?.let { runCatching { ToolbarShortcutAction.valueOf(it) }.getOrNull() } ?: ToolbarShortcutAction.NEW_TAB,
+        toolbarQuickAction2 = p[Keys.TOOLBAR_QUICK_ACTION_2]?.let { runCatching { ToolbarShortcutAction.valueOf(it) }.getOrNull() } ?: ToolbarShortcutAction.NONE,
         turboModeEnabled = p[Keys.TURBO_MODE] ?: true,
         imageLoadingPolicy = p[Keys.IMAGE_POLICY]?.let { runCatching { ImageLoadingPolicy.valueOf(it) }.getOrNull() } ?: ImageLoadingPolicy.LAZY_OPTIMIZED,
         cssPerfOptimizationEnabled = p[Keys.CSS_PERF_OPT] ?: true,
@@ -335,7 +355,7 @@ class BrowserPreferencesStore(private val context: Context) {
         filterUpdateCadence = p[Keys.FILTER_CADENCE]?.let { runCatching { FilterUpdateCadence.valueOf(it) }.getOrNull() } ?: FilterUpdateCadence.DAILY,
         filterUpdateWifiOnly = p[Keys.FILTER_WIFI_ONLY] ?: false,
         safeBrowsingWarningsEnabled = p[Keys.SAFE_BROWSING_WARNINGS] ?: true,
-        httpsOnlyMode = p[Keys.HTTPS_ONLY] ?: false,
+        httpsOnlyMode = p[Keys.HTTPS_ONLY] ?: true,
         blockThirdPartyCookies = p[Keys.BLOCK_3P_COOKIES] ?: true,
         sendDoNotTrack = p[Keys.SEND_DNT] ?: true,
         sendGlobalPrivacyControl = p[Keys.SEND_GPC] ?: true,
@@ -398,9 +418,12 @@ class BrowserPreferencesStore(private val context: Context) {
             p[Keys.OMNIBOX_POSITION] = updated.omniboxPosition.name
             p[Keys.AUTO_HIDE_TOOLBAR] = updated.autoHideToolbarOnScroll
             p[Keys.SWIPE_TABS] = updated.swipeTabsEnabled
+            p[Keys.SWIPE_UP_URL_TABS] = updated.swipeUpUrlBarForTabs
             p[Keys.SWIPE_NAVIGATE] = updated.swipeNavigateEnabled
             p[Keys.PULL_TO_REFRESH] = updated.pullToRefreshEnabled
             p[Keys.TAB_LAYOUT_MODE] = updated.tabLayoutMode.name
+            p[Keys.TOOLBAR_QUICK_ACTION_1] = updated.toolbarQuickAction1.name
+            p[Keys.TOOLBAR_QUICK_ACTION_2] = updated.toolbarQuickAction2.name
             p[Keys.TURBO_MODE] = updated.turboModeEnabled
             p[Keys.IMAGE_POLICY] = updated.imageLoadingPolicy.name
             p[Keys.CSS_PERF_OPT] = updated.cssPerfOptimizationEnabled
