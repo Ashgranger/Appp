@@ -3,6 +3,7 @@ package com.example.engine
 import android.annotation.SuppressLint
 import android.app.DownloadManager
 import android.content.Context
+import android.content.MutableContextWrapper
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.net.Uri
@@ -12,6 +13,7 @@ import android.os.Environment
 import android.os.SystemClock
 import android.print.PrintAttributes
 import android.print.PrintManager
+import android.view.ContextThemeWrapper
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -41,6 +43,7 @@ import androidx.webkit.ProfileStore
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import com.example.R
 import com.example.data.BrowserPreferencesState
 import com.example.data.DarkWebpageMode
 import com.example.data.ImageLoadingPolicy
@@ -152,33 +155,115 @@ class WebViewSessionManager(
             (prefs.themeMode == ThemeMode.SYSTEM && systemNight)
     }
 
+    /**
+     * Whether WebViews should advertise dark color scheme (`prefers-color-scheme: dark`,
+     * `UI_MODE_NIGHT_YES`, and `android:isLightTheme = false`) so dark-capable sites like
+     * Google Search, YouTube, Wikipedia, and GitHub automatically render their native dark theme.
+     */
+    private fun shouldUseDarkWebContext(prefs: BrowserPreferencesState): Boolean {
+        return isAppInDarkTheme(prefs) ||
+            prefs.darkWebpageMode == DarkWebpageMode.ALWAYS ||
+            prefs.forceDarkWebPages
+    }
+
+    private fun isForceDarkOverride(prefs: BrowserPreferencesState): Boolean {
+        return prefs.forceDarkWebPages || prefs.darkWebpageMode == DarkWebpageMode.ALWAYS
+    }
+
+    /**
+     * Whether Chromium should darken websites (either via WebSettingsCompat.setForceDark or
+     * WebSettingsCompat.setAlgorithmicDarkeningAllowed).
+     */
     private fun isEffectiveDarkWebPage(prefs: BrowserPreferencesState): Boolean {
         return when (prefs.darkWebpageMode) {
             DarkWebpageMode.ALWAYS -> true
-            DarkWebpageMode.AUTO -> isAppInDarkTheme(prefs)
+            DarkWebpageMode.AUTO -> isAppInDarkTheme(prefs) || prefs.forceDarkWebPages
             DarkWebpageMode.OFF -> prefs.forceDarkWebPages
         }
     }
 
-    private fun shouldUseCssDarkFallback(prefs: BrowserPreferencesState): Boolean {
-        if (!isEffectiveDarkWebPage(prefs)) return false
-        val supportsAlgo = WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)
-        // Chromium algorithmic darkening handles dark web pages natively whenever the app is in dark mode.
-        // Apply the smart CSS fallback only on legacy WebViews without ALGORITHMIC_DARKENING or when
-        // DarkWebpageMode.ALWAYS is explicitly forced while the app itself is in Light theme.
-        return !supportsAlgo || !isAppInDarkTheme(prefs)
+    private fun hasNativeWebViewDarkening(): Boolean {
+        return WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING) ||
+            WebViewFeature.isFeatureSupported(WebViewFeature.FORCE_DARK)
+    }
+
+    private fun buildForceDarkInjectionScript(prefs: BrowserPreferencesState): String {
+        val enabled = isEffectiveDarkWebPage(prefs)
+        val overrideCss = isForceDarkOverride(prefs)
+        val nativeActive = hasNativeWebViewDarkening()
+        if (!enabled) {
+            return RenderingOptimizerScripts.buildForceDarkScript(enabled = false)
+        }
+        // Always run when Force Dark override is on (to neutralize light-only color-scheme opt-outs)
+        // or when the device's WebView lacks native Force Dark / Algorithmic Darkening.
+        if (!overrideCss && nativeActive) {
+            return RenderingOptimizerScripts.buildForceDarkScript(enabled = false)
+        }
+        return RenderingOptimizerScripts.buildForceDarkScript(
+            enabled = true,
+            overrideSiteCss = overrideCss,
+            nativeDarkeningActive = nativeActive
+        )
+    }
+
+    private fun buildNightConfiguration(useDark: Boolean): Configuration {
+        return Configuration(context.resources.configuration).apply {
+            uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or
+                if (useDark) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO
+        }
+    }
+
+    private fun buildWebViewContext(useDark: Boolean): Context {
+        val configContext = context.createConfigurationContext(buildNightConfiguration(useDark))
+        val themeRes = if (useDark) R.style.Theme_Fevro_WebView_Dark else R.style.Theme_Fevro_WebView_Light
+        return ContextThemeWrapper(configContext, themeRes)
+    }
+
+    private fun syncWebViewDarkContext(webView: WebView, wantDark: Boolean): Boolean {
+        val bgColor = if (wantDark) 0xFF0B101B.toInt() else 0xFFFFFFFF.toInt()
+        webView.setBackgroundColor(bgColor)
+        val audioWebView = webView as? BackgroundAudioWebView ?: return false
+        if (audioWebView.isDarkThemeContext == wantDark) return false
+        audioWebView.isDarkThemeContext = wantDark
+        val wrapper = audioWebView.context as? MutableContextWrapper
+        if (wrapper != null) {
+            wrapper.baseContext = buildWebViewContext(wantDark)
+        }
+        runCatching {
+            audioWebView.dispatchConfigurationChanged(buildNightConfiguration(wantDark))
+        }
+        return true
+    }
+
+    fun refreshThemeForCurrentPreferences() {
+        updatePreferences(currentPrefs)
     }
 
     fun updatePreferences(prefs: BrowserPreferencesState) {
         val prevDebug = currentPrefs.webViewDebuggingEnabled
+        val prevDarkWebPage = isEffectiveDarkWebPage(currentPrefs)
+        val prevForceDarkOverride = isForceDarkOverride(currentPrefs)
         currentPrefs = prefs
         SecureDnsResolver.configure(prefs.secureDnsProvider, prefs.customDnsUrl)
         if (prevDebug != prefs.webViewDebuggingEnabled || prefs.webViewDebuggingEnabled) {
             runCatching { WebView.setWebContentsDebuggingEnabled(prefs.webViewDebuggingEnabled) }
         }
-        val useCssDark = shouldUseCssDarkFallback(prefs)
+        val wantDarkContext = shouldUseDarkWebContext(prefs)
+        val newDarkWebPage = isEffectiveDarkWebPage(prefs)
+        val newForceDarkOverride = isForceDarkOverride(prefs)
+        val forceDarkJs = buildForceDarkInjectionScript(prefs)
+
+        // Discard standby prewarmed WebView if its theme context no longer matches
+        (prewarmedWebView as? BackgroundAudioWebView)?.let { standby ->
+            if (standby.isDarkThemeContext != wantDarkContext) {
+                runCatching { standby.destroy() }
+                prewarmedWebView = null
+            }
+        }
+
         pool.forEach { (tabId, webView) ->
             val isIncognito = webView.tag == INCOGNITO_TAG
+            val darkContextFlipped = syncWebViewDarkContext(webView, wantDarkContext)
             applySettingsToWebView(
                 webView = webView,
                 prefs = prefs,
@@ -188,10 +273,13 @@ class WebViewSessionManager(
             )
             val host = currentHostByTab[tabId] ?: SwiftShieldEngine.normalizeHost(webView.url.orEmpty())
             applyHostPermissionsToWebView(webView, host, isIncognito)
-            webView.evaluateJavascript(
-                RenderingOptimizerScripts.buildForceDarkScript(useCssDark),
-                null
-            )
+            webView.evaluateJavascript(forceDarkJs, null)
+            val currentUrl = webView.url.orEmpty()
+            if ((darkContextFlipped || prevDarkWebPage != newDarkWebPage || prevForceDarkOverride != newForceDarkOverride) &&
+                currentUrl.startsWith("http")
+            ) {
+                webView.loadUrl(currentUrl, buildPrivacyRequestHeaders())
+            }
         }
     }
 
@@ -412,7 +500,9 @@ class WebViewSessionManager(
     private fun buildPrivacyRequestHeaders(): Map<String, String> {
         val prefs = currentPrefs
         val selectedLang = AppLanguage.fromTag(prefs.appLanguageTag)
+        val wantDark = shouldUseDarkWebContext(prefs)
         return buildMap {
+            put("Sec-CH-Prefers-Color-Scheme", if (wantDark) "dark" else "light")
             if (prefs.sendDoNotTrack) put("DNT", "1")
             if (prefs.sendGlobalPrivacyControl) put("Sec-GPC", "1")
             if (selectedLang != AppLanguage.SYSTEM) {
@@ -730,11 +820,14 @@ class WebViewSessionManager(
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun createRawWebView(): WebView {
-        return BackgroundAudioWebView(context).apply {
+        val useDark = shouldUseDarkWebContext(currentPrefs)
+        val mutableContext = MutableContextWrapper(buildWebViewContext(useDark))
+        return BackgroundAudioWebView(mutableContext, initialDarkTheme = useDark).apply {
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
+            setBackgroundColor(if (useDark) 0xFF0B101B.toInt() else 0xFFFFFFFF.toInt())
             // Rely on activity hardware acceleration (LAYER_TYPE_NONE) so Android cleanly falls back on virtualized GPUs
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
@@ -807,10 +900,39 @@ class WebViewSessionManager(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             s.safeBrowsingEnabled = prefs.safeBrowsingWarningsEnabled
         }
-        // Non-deprecated Jetpack Webkit algorithmic darkening (backward-compatible across Android versions)
+        syncWebViewDarkContext(webView, shouldUseDarkWebContext(prefs))
+        val forceDarkOverride = isForceDarkOverride(prefs)
+        val darkWebEnabled = isEffectiveDarkWebPage(prefs)
+        // Explicit WebSettingsCompat.setForceDark + strategy to force websites into dark theme regardless of site CSS
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.FORCE_DARK)) {
+            runCatching {
+                @Suppress("DEPRECATION")
+                val mode = when {
+                    forceDarkOverride -> WebSettingsCompat.FORCE_DARK_ON
+                    darkWebEnabled -> WebSettingsCompat.FORCE_DARK_ON
+                    prefs.darkWebpageMode == DarkWebpageMode.AUTO -> WebSettingsCompat.FORCE_DARK_AUTO
+                    else -> WebSettingsCompat.FORCE_DARK_OFF
+                }
+                @Suppress("DEPRECATION")
+                WebSettingsCompat.setForceDark(s, mode)
+            }
+        }
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.FORCE_DARK_STRATEGY)) {
+            runCatching {
+                @Suppress("DEPRECATION")
+                val strategy = if (forceDarkOverride) {
+                    WebSettingsCompat.DARK_STRATEGY_USER_AGENT_DARKENING_ONLY
+                } else {
+                    WebSettingsCompat.DARK_STRATEGY_PREFER_WEB_THEME_OVER_USER_AGENT_DARKENING
+                }
+                @Suppress("DEPRECATION")
+                WebSettingsCompat.setForceDarkStrategy(s, strategy)
+            }
+        }
+        // Pair with Jetpack WebKit algorithmic darkening for Android 13+ (API 33+)
         if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
             runCatching {
-                WebSettingsCompat.setAlgorithmicDarkeningAllowed(s, isEffectiveDarkWebPage(prefs))
+                WebSettingsCompat.setAlgorithmicDarkeningAllowed(s, darkWebEnabled)
             }
         }
         webView.setLayerType(
@@ -1341,8 +1463,8 @@ class WebViewSessionManager(
                         )
                     }
                     injectShieldScripts(view, tabId, finalUrl)
-                    if (shouldUseCssDarkFallback(prefs)) {
-                        view.evaluateJavascript(RenderingOptimizerScripts.buildForceDarkScript(true), null)
+                    if (isEffectiveDarkWebPage(prefs)) {
+                        view.evaluateJavascript(buildForceDarkInjectionScript(prefs), null)
                     }
                     view.evaluateJavascript(MEDIA_OBSERVER_JS, null)
                     if (prefs.enableWebRtcProtection || prefs.enableAntiFingerprinting) {
@@ -1556,9 +1678,15 @@ class WebViewSessionManager(
  * Custom WebView subclass that keeps HTML5 audio/video playing when the app is
  * backgrounded or the screen locks while active media playback is ongoing.
  */
-private class BackgroundAudioWebView(context: Context) : WebView(context) {
+private class BackgroundAudioWebView(
+    context: Context,
+    initialDarkTheme: Boolean = false
+) : WebView(context) {
     @Volatile
     var keepPlayingInBackground: Boolean = false
+
+    @Volatile
+    var isDarkThemeContext: Boolean = initialDarkTheme
 
     override fun onWindowVisibilityChanged(visibility: Int) {
         if (visibility != View.VISIBLE && keepPlayingInBackground) {

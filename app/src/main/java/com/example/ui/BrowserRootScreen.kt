@@ -946,10 +946,10 @@ fun BrowserRootScreen(viewModel: BrowserViewModel) {
                     onOpenFindInPage = { viewModel.openFindInPage() },
                     onToggleForceDark = {
                         viewModel.updatePreferences { prefs ->
-                            val enable = prefs.darkWebpageMode == DarkWebpageMode.OFF && !prefs.forceDarkWebPages
+                            val enable = !prefs.forceDarkWebPages
                             prefs.copy(
                                 forceDarkWebPages = enable,
-                                darkWebpageMode = if (enable) DarkWebpageMode.ALWAYS else DarkWebpageMode.OFF
+                                darkWebpageMode = if (enable) DarkWebpageMode.ALWAYS else DarkWebpageMode.AUTO
                             )
                         }
                     },

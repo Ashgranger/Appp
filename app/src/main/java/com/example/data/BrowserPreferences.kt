@@ -128,7 +128,7 @@ data class BrowserPreferencesState(
     val startPageWallpaper: StartPageWallpaper = StartPageWallpaper.NONE,
     val customWallpaperUri: String = "",
     val wallpaperDimAmount: Int = 35,
-    val darkWebpageMode: DarkWebpageMode = DarkWebpageMode.OFF,
+    val darkWebpageMode: DarkWebpageMode = DarkWebpageMode.AUTO,
     val startPageShowHero: Boolean = true,
     val startPageShowStats: Boolean = true,
     val startPageShowMostVisited: Boolean = true,
@@ -318,7 +318,7 @@ class BrowserPreferencesStore(private val context: Context) {
         customWallpaperUri = p[Keys.CUSTOM_WALLPAPER_URI] ?: "",
         wallpaperDimAmount = (p[Keys.WALLPAPER_DIM] ?: 35).coerceIn(0, 80),
         darkWebpageMode = p[Keys.DARK_WEBPAGE_MODE]?.let { runCatching { DarkWebpageMode.valueOf(it) }.getOrNull() }
-            ?: if (p[Keys.FORCE_DARK] == true) DarkWebpageMode.ALWAYS else DarkWebpageMode.OFF,
+            ?: if (p[Keys.FORCE_DARK] == true) DarkWebpageMode.ALWAYS else DarkWebpageMode.AUTO,
         startPageShowHero = p[Keys.START_SHOW_HERO] ?: true,
         startPageShowStats = p[Keys.START_SHOW_STATS] ?: true,
         startPageShowMostVisited = p[Keys.START_SHOW_MOST_VISITED] ?: true,

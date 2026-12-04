@@ -678,12 +678,50 @@ object RenderingOptimizerScripts {
     /**
      * Toggles smart algorithmic dark styling on bright web pages while skipping sites
      * that are already natively dark and preserving images, videos, and canvas media.
+     * When [overrideSiteCss] is true, strips `color-scheme: light` / `only light` opt-outs
+     * so sites cannot bypass WebView Force Dark / Algorithmic Darkening.
      */
-    fun buildForceDarkScript(enabled: Boolean): String {
+    fun buildForceDarkScript(
+        enabled: Boolean,
+        overrideSiteCss: Boolean = false,
+        nativeDarkeningActive: Boolean = false
+    ): String {
         return if (enabled) {
             """
             (function() {
               try {
+                var overrideCss = $overrideSiteCss;
+                var nativeActive = $nativeDarkeningActive;
+                var optedOut = false;
+                var metas = document.querySelectorAll('meta[name="color-scheme"], meta[name="supported-color-schemes"]');
+                for (var i = 0; i < metas.length; i++) {
+                  var c = (metas[i].getAttribute('content') || '').toLowerCase();
+                  if (c.indexOf('light') !== -1 && (c.indexOf('only') !== -1 || c.indexOf('dark') === -1)) {
+                    optedOut = true;
+                    if (overrideCss) metas[i].setAttribute('content', 'dark');
+                  }
+                }
+                var rootScheme = '';
+                try { rootScheme = (window.getComputedStyle(document.documentElement).colorScheme || '').toLowerCase(); } catch (e) {}
+                if (rootScheme.indexOf('only light') !== -1 || (rootScheme.indexOf('light') !== -1 && rootScheme.indexOf('dark') === -1)) {
+                  optedOut = true;
+                }
+                if (overrideCss) {
+                  var schemeStyle = document.getElementById('swiftweb-force-dark-scheme');
+                  if (!schemeStyle) {
+                    schemeStyle = document.createElement('style');
+                    schemeStyle.id = 'swiftweb-force-dark-scheme';
+                    schemeStyle.textContent = ':root, html, body { color-scheme: dark !important; }';
+                    (document.head || document.documentElement).appendChild(schemeStyle);
+                  }
+                }
+                // When native WebView algorithmic/force darkening is already active and the page did
+                // not opt out with light-only CSS, let Chromium darken natively without double-inverting.
+                if (nativeActive && !optedOut) {
+                  var existing = document.getElementById('swiftweb-force-dark');
+                  if (existing) existing.remove();
+                  return;
+                }
                 if (document.getElementById('swiftweb-force-dark')) return;
                 var isDarkBg = function(el) {
                   if (!el) return false;
@@ -694,9 +732,7 @@ object RenderingOptimizerScripts {
                   var lum = (0.299 * parseInt(m[1], 10)) + (0.587 * parseInt(m[2], 10)) + (0.114 * parseInt(m[3], 10));
                   return lum < 88;
                 };
-                var schemeMeta = document.querySelector('meta[name="color-scheme"]');
-                var declaresDarkOnly = schemeMeta && /dark/i.test(schemeMeta.content || '') && !/light/i.test(schemeMeta.content || '');
-                if (declaresDarkOnly || isDarkBg(document.body) || isDarkBg(document.documentElement)) return;
+                if (isDarkBg(document.body) || isDarkBg(document.documentElement)) return;
                 var s = document.createElement('style');
                 s.id = 'swiftweb-force-dark';
                 s.textContent = 'html { color-scheme: dark !important; filter: invert(0.92) hue-rotate(180deg) !important; background: #0B101B !important; } ' +
@@ -710,6 +746,8 @@ object RenderingOptimizerScripts {
             (function() {
               var el = document.getElementById('swiftweb-force-dark');
               if (el) el.remove();
+              var sc = document.getElementById('swiftweb-force-dark-scheme');
+              if (sc) sc.remove();
             })();
             """.trimIndent()
         }

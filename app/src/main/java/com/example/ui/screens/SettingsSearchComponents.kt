@@ -126,9 +126,29 @@ internal fun buildSearchableSettings(
             title = "Dark Web Pages",
             subtitle = "Algorithmic dark mode for websites (Off, Auto, or Always)",
             section = SettingsSection.GENERAL,
-            keywords = "dark mode webpage algorithmic darkening force dark night reading theme",
+            keywords = "dark mode webpage algorithmic darkening night reading theme",
             badgeText = darkWebLabel,
             onClick = { onJumpToSection(SettingsSection.GENERAL) }
+        ),
+        SettingsSearchResult.Toggle(
+            id = "force_dark_mode",
+            title = "Force Dark Mode",
+            subtitle = "Force all websites into dark theme regardless of their own CSS",
+            section = SettingsSection.GENERAL,
+            keywords = "force dark css override webview setForceDark night mode invert",
+            checked = preferences.forceDarkWebPages,
+            onCheckedChange = { enabled ->
+                onUpdatePreferences {
+                    it.copy(
+                        forceDarkWebPages = enabled,
+                        darkWebpageMode = when {
+                            enabled -> DarkWebpageMode.ALWAYS
+                            it.darkWebpageMode == DarkWebpageMode.ALWAYS -> DarkWebpageMode.AUTO
+                            else -> it.darkWebpageMode
+                        }
+                    )
+                }
+            }
         ),
         SettingsSearchResult.Action(
             id = "wallpaper_and_theme",
@@ -677,14 +697,6 @@ internal fun buildSearchableSettings(
             keywords = "site permissions camera mic microphone location reset overrides",
             badgeText = "${diagnostics.sitePermissionOverridesCount}",
             onClick = onRequestResetSitePermissions
-        ),
-        SettingsSearchResult.Action(
-            id = "engine_diagnostics",
-            title = "Engine Diagnostics & Runtime Info",
-            subtitle = "View Chromium WebView version, active DNS, tabs, and Shield metrics",
-            section = SettingsSection.ADVANCED,
-            keywords = "diagnostics version webview chromium stats info about",
-            onClick = { onJumpToSection(SettingsSection.ADVANCED) }
         ),
         SettingsSearchResult.Action(
             id = "reset_all_settings",

@@ -601,6 +601,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         refreshDefaultBrowserStatus()
     }
 
+    fun onSystemUiModeChanged() {
+        sessionManager.refreshThemeForCurrentPreferences()
+    }
+
     fun refreshDefaultBrowserStatus() {
         val isDefault = DefaultBrowserHelper.isDefaultBrowser(getApplication())
         _uiState.update { state ->

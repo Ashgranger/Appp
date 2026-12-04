@@ -48,7 +48,7 @@
             android:value="false" />
         <activity
             android:name=".MainActivity"
-            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize|locale|layoutDirection"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize|locale|layoutDirection|uiMode"
             android:exported="true"
             android:label="@string/app_name"
             android:launchMode="singleTop"

@@ -2,8 +2,10 @@ package com.example
 
 import android.app.PictureInPictureParams
 import android.app.SearchManager
+import android.app.UiModeManager
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -21,6 +23,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.ThemeMode
 import com.example.localization.AppLanguage
 import com.example.localization.LocalAppStrings
 import com.example.localization.appStringsFor
@@ -64,6 +67,18 @@ class MainActivity : ComponentActivity() {
                 AppLanguage.syncSystemAppLocale(this@MainActivity, selectedLanguage)
             }
 
+            LaunchedEffect(state.preferences.themeMode) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    val uiModeManager = getSystemService(UiModeManager::class.java)
+                    val targetNightMode = when (state.preferences.themeMode) {
+                        ThemeMode.DARK, ThemeMode.AMOLED -> UiModeManager.MODE_NIGHT_YES
+                        ThemeMode.LIGHT -> UiModeManager.MODE_NIGHT_NO
+                        ThemeMode.SYSTEM -> UiModeManager.MODE_NIGHT_AUTO
+                    }
+                    runCatching { uiModeManager?.setApplicationNightMode(targetNightMode) }
+                }
+            }
+
             CompositionLocalProvider(
                 LocalAppStrings provides appStrings,
                 LocalLayoutDirection provides layoutDirection
@@ -89,6 +104,11 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleIncomingIntent(intent)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        viewModel.onSystemUiModeChanged()
     }
 
     override fun onUserLeaveHint() {

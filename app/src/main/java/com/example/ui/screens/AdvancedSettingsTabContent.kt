@@ -1,7 +1,5 @@
 package com.example.ui.screens
 
-import android.os.Build
-import android.webkit.WebView
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -14,28 +12,19 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.BugReport
-import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Security
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.BrowserPreferencesState
 import com.example.data.MixedContentPolicy
-import com.example.ui.theme.MonoCodeStyle
-import com.example.ui.theme.ShieldEmerald
 
 data class EngineDiagnosticsInfo(
     val openTabsCount: Int,
@@ -186,15 +175,6 @@ internal fun LazyListScope.advancedSettingsSection(
         }
     }
 
-    item { SettingsSectionTitle("Engine Diagnostics") }
-    item {
-        EngineDiagnosticsCard(
-            diagnostics = diagnostics,
-            webViewDebugEnabled = preferences.webViewDebuggingEnabled,
-            activeDnsLabel = preferences.secureDnsProvider.label
-        )
-    }
-
     item { SettingsSectionTitle("Reset") }
     item {
         OutlinedButton(
@@ -213,81 +193,5 @@ internal fun LazyListScope.advancedSettingsSection(
             Spacer(Modifier.width(8.dp))
             Text("Reset All Browser Settings to Defaults", color = MaterialTheme.colorScheme.error)
         }
-    }
-}
-
-@Composable
-private fun EngineDiagnosticsCard(
-    diagnostics: EngineDiagnosticsInfo,
-    webViewDebugEnabled: Boolean,
-    activeDnsLabel: String
-) {
-    val webViewPackage = remember {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            runCatching { WebView.getCurrentWebViewPackage() }.getOrNull()
-        } else null
-    }
-    val providerName = webViewPackage?.packageName ?: "Android System WebView"
-    val providerVersion = webViewPackage?.versionName ?: "System Managed"
-
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Icon(
-                    imageVector = if (webViewDebugEnabled) Icons.Rounded.BugReport else Icons.Rounded.Memory,
-                    contentDescription = null,
-                    tint = ShieldEmerald,
-                    modifier = Modifier.size(18.dp)
-                )
-                Text(
-                    text = "Chromium WebView Runtime",
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
-                )
-            }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-            DiagnosticMetricRow("Engine Package", providerName)
-            DiagnosticMetricRow("Engine Version", providerVersion)
-            DiagnosticMetricRow("Secure DNS", activeDnsLabel)
-            DiagnosticMetricRow("Android API", "API ${Build.VERSION.SDK_INT} (${Build.VERSION.RELEASE})")
-            DiagnosticMetricRow("Open Tabs", diagnostics.openTabsCount.toString())
-            DiagnosticMetricRow("Active Shield Rules", diagnostics.activeFilterRules.toString())
-            DiagnosticMetricRow("Lifetime Blocked", diagnostics.lifetimeTrackersBlocked.toString())
-            DiagnosticMetricRow("Downloads Stored", diagnostics.downloadsCount.toString())
-            DiagnosticMetricRow("Offline Reading List", diagnostics.readingListCount.toString())
-            DiagnosticMetricRow("Encrypted Logins", diagnostics.savedPasswordsCount.toString())
-        }
-    }
-}
-
-@Composable
-private fun DiagnosticMetricRow(label: String, value: String) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Text(
-            text = value,
-            style = MonoCodeStyle,
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
     }
 }

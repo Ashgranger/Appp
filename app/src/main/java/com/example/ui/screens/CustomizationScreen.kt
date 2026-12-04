@@ -487,7 +487,7 @@ fun CustomizationScreen(
                                             onUpdatePreferences {
                                                 it.copy(
                                                     darkWebpageMode = mode,
-                                                    forceDarkWebPages = mode != DarkWebpageMode.OFF
+                                                    forceDarkWebPages = mode == DarkWebpageMode.ALWAYS
                                                 )
                                             }
                                         },
@@ -495,6 +495,26 @@ fun CustomizationScreen(
                                     )
                                 }
                             }
+                        }
+                        item {
+                            SettingSwitchRow(
+                                title = "Force Dark Mode",
+                                subtitle = "Force all websites into dark theme regardless of their own CSS",
+                                checked = preferences.forceDarkWebPages,
+                                onCheckedChange = { enabled ->
+                                    onUpdatePreferences {
+                                        it.copy(
+                                            forceDarkWebPages = enabled,
+                                            darkWebpageMode = when {
+                                                enabled -> DarkWebpageMode.ALWAYS
+                                                it.darkWebpageMode == DarkWebpageMode.ALWAYS -> DarkWebpageMode.AUTO
+                                                else -> it.darkWebpageMode
+                                            }
+                                        )
+                                    }
+                                },
+                                tag = "custom_force_dark_mode"
+                            )
                         }
                     }
 
