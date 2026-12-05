@@ -441,7 +441,9 @@ fun NewsLoadingPlaceholder(modifier: Modifier = Modifier) {
 @Composable
 fun NewsErrorCard(
     message: String,
+    isOnline: Boolean = true,
     onRetry: () -> Unit,
+    onOpenNetworkSettings: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -457,27 +459,59 @@ fun NewsErrorCard(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Icon(
-                imageVector = Icons.Rounded.CloudOff,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(28.dp)
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(46.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.CloudOff,
+                    contentDescription = if (isOnline) "News unavailable" else "Offline",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(24.dp)
+                )
+            }
+            Text(
+                text = if (!isOnline) "Stories paused while offline" else "Couldn't refresh stories",
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface,
+                textAlign = TextAlign.Center
             )
             Text(
-                text = message,
+                text = if (!isOnline) {
+                    "Your feed will update automatically as soon as your connection returns."
+                } else {
+                    message
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
             )
             Spacer(Modifier.height(2.dp))
-            Button(
-                onClick = onRetry,
-                shape = RoundedCornerShape(50),
-                modifier = Modifier.testTag("news_retry_button")
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Try Again")
+                if (!isOnline && onOpenNetworkSettings != null) {
+                    androidx.compose.material3.OutlinedButton(
+                        onClick = onOpenNetworkSettings,
+                        shape = RoundedCornerShape(50),
+                        modifier = Modifier.testTag("news_network_settings_button")
+                    ) {
+                        Text("Network Settings")
+                    }
+                }
+                Button(
+                    onClick = onRetry,
+                    shape = RoundedCornerShape(50),
+                    modifier = Modifier.testTag("news_retry_button")
+                ) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Try Again")
+                }
             }
         }
     }

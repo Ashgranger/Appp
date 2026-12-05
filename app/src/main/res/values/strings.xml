@@ -29,4 +29,17 @@
     <string name="shortcut_incognito_long">Open a private tab</string>
     <string name="shortcut_reading_list_short">Reading List</string>
     <string name="shortcut_reading_list_long">Open offline Reading List</string>
+    <string name="offline_title">You\u2019re offline</string>
+    <string name="offline_subtitle">Check your Wi-Fi or mobile data. Fevro will automatically load this page once you\u2019re back online.</string>
+    <string name="offline_status_waiting">Offline \u2022 Auto-reloads when connected</string>
+    <string name="offline_status_checking">Checking connection\u2026</string>
+    <string name="offline_status_reconnected">Back online \u2022 Ready to browse</string>
+    <string name="offline_network_settings">Network Settings</string>
+    <string name="offline_try_again">Try Again</string>
+    <string name="offline_load_page_now">Load Page Now</string>
+    <string name="offline_banner_message">No internet connection</string>
+    <string name="offline_banner_reconnected">Back online</string>
+    <string name="offline_read_saved_title">Read while offline</string>
+    <string name="offline_game_title">Fevro Hop</string>
+    <string name="offline_game_subtitle">Tap to leap over signal spires while you wait</string>
 </resources>

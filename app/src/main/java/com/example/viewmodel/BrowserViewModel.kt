@@ -32,6 +32,7 @@ import com.example.data.TabLayoutMode
 import com.example.engine.BrowserMediaCommand
 import com.example.engine.BrowserMediaHub
 import com.example.engine.BrowserMediaSource
+import com.example.engine.NetworkConnectivityMonitor
 import com.example.engine.NewsCategory
 import com.example.engine.NewsFeedService
 import com.example.engine.OmniboxMathEvaluator
@@ -73,6 +74,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     val downloadEngine = SwiftDownloadEngine(application, database.downloadDao())
     val sessionManager = WebViewSessionManager(application, shieldEngine, this)
     val readerTtsController = ReaderTtsController(application)
+    private val networkMonitor = NetworkConnectivityMonitor(application)
     private val searchSuggestionService = SearchSuggestionService()
     private val newsFeedService = NewsFeedService()
 
@@ -94,6 +96,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private var isSessionRestored = false
     private var pendingBlockedIncrements = 0L
     private var blockedFlushJob: Job? = null
+    private var reconnectedBannerJob: Job? = null
+    private var autoReloadJob: Job? = null
 
     init {
         val initialTab = TabSession(orderIndex = 0)
@@ -162,12 +166,111 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         refreshDefaultBrowserStatus()
 
         observeLocalStores()
+        observeNetworkConnectivity()
         viewModelScope.launch {
             val prefs = repository.preferencesFlow.first()
             if (prefs.startPageShowNews) {
                 refreshNewsFeed(forceRefresh = false)
             }
         }
+    }
+
+    private fun observeNetworkConnectivity() {
+        val initial = networkMonitor.refreshNow()
+        _uiState.update {
+            it.copy(
+                isOnline = initial.isOnline,
+                networkTransportLabel = initial.transportLabel
+            )
+        }
+        viewModelScope.launch {
+            var previousOnline = initial.isOnline
+            networkMonitor.state.collect { status ->
+                val wentOffline = previousOnline && !status.isOnline
+                val cameBackOnline = !previousOnline && status.isOnline
+                previousOnline = status.isOnline
+
+                if (wentOffline) {
+                    reconnectedBannerJob?.cancel()
+                    autoReloadJob?.cancel()
+                    _uiState.update {
+                        it.copy(
+                            isOnline = false,
+                            networkTransportLabel = status.transportLabel,
+                            showReconnectedBanner = false,
+                            offlineBannerDismissed = false
+                        )
+                    }
+                } else if (cameBackOnline) {
+                    _uiState.update {
+                        it.copy(
+                            isOnline = true,
+                            networkTransportLabel = status.transportLabel,
+                            showReconnectedBanner = true,
+                            offlineBannerDismissed = false
+                        )
+                    }
+                    reconnectedBannerJob?.cancel()
+                    reconnectedBannerJob = viewModelScope.launch {
+                        delay(2400)
+                        _uiState.update { it.copy(showReconnectedBanner = false) }
+                    }
+
+                    // Auto-reload queued offline tab once network routing settles (unless user is mid-game)
+                    autoReloadJob?.cancel()
+                    autoReloadJob = viewModelScope.launch {
+                        delay(400)
+                        val current = _uiState.value
+                        val active = current.activeTab
+                        if (current.isOnline &&
+                            active != null &&
+                            active.hasError &&
+                            active.isOfflineError &&
+                            !current.isPlayingOfflineGame
+                        ) {
+                            reloadActiveTab()
+                        }
+                        if (current.isOnline &&
+                            current.preferences.startPageShowNews &&
+                            current.newsError != null &&
+                            current.newsArticles.isEmpty()
+                        ) {
+                            refreshNewsFeed(forceRefresh = true)
+                        }
+                    }
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            isOnline = status.isOnline,
+                            networkTransportLabel = status.transportLabel
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun dismissOfflineBanner() {
+        _uiState.update { it.copy(offlineBannerDismissed = true) }
+    }
+
+    fun setPlayingOfflineGame(playing: Boolean) {
+        _uiState.update { it.copy(isPlayingOfflineGame = playing) }
+    }
+
+    fun retryOfflineActiveTab() {
+        val status = networkMonitor.refreshNow()
+        _uiState.update {
+            it.copy(
+                isOnline = status.isOnline,
+                networkTransportLabel = status.transportLabel
+            )
+        }
+        if (!status.isOnline && !networkMonitor.hasAnyNetworkInterface()) {
+            showMessage("Still offline — turn on Wi-Fi or mobile data")
+            return
+        }
+        reloadActiveTab()
     }
 
     private suspend fun restorePersistedSession() {
@@ -762,6 +865,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                             popupsBlockedCount = 0,
                             hasError = false,
                             errorDescription = "",
+                            errorCode = 0,
+                            isOfflineError = false,
                             isSecurityBlocked = false,
                             securityBlockTitle = "",
                             isSafeBrowsingWarning = false,
@@ -803,6 +908,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                             progress = 20,
                             hasError = false,
                             errorDescription = "",
+                            errorCode = 0,
+                            isOfflineError = false,
                             isSecurityBlocked = false,
                             securityBlockTitle = "",
                             isSafeBrowsingWarning = false,
@@ -830,7 +937,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun goHome() {
         val tab = _uiState.value.activeTab ?: return
         val customHome = _uiState.value.preferences.customHomepageUrl.trim()
-        if (customHome.isNotEmpty() && !tab.isIncognito) {
+        if (customHome.isNotEmpty() && !tab.isIncognito && _uiState.value.isOnline) {
             navigateActiveTab(resolveInputToUrl(customHome))
             return
         }
@@ -851,6 +958,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                             progress = 0,
                             hasError = false,
                             errorDescription = "",
+                            errorCode = 0,
+                            isOfflineError = false,
                             isSecurityBlocked = false,
                             securityBlockTitle = "",
                             isReaderEligible = false
@@ -951,10 +1060,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun reloadActiveTab() {
         val tab = _uiState.value.activeTab ?: return
         if (tab.isStartPage) return
+        val shouldLoadByUrl = tab.hasError && (tab.url.startsWith("http://", true) || tab.url.startsWith("https://", true))
         updateTab(tab.id) {
             it.copy(
                 hasError = false,
                 errorDescription = "",
+                errorCode = 0,
+                isOfflineError = false,
                 isSecurityBlocked = false,
                 securityBlockTitle = "",
                 isLoading = true,
@@ -964,7 +1076,17 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 popupsBlockedCount = 0
             )
         }
-        sessionManager.reload(tab.id)
+        if (shouldLoadByUrl) {
+            sessionManager.loadUrl(
+                tabId = tab.id,
+                url = tab.url,
+                isIncognito = tab.isIncognito,
+                isDesktopMode = tab.isDesktopMode,
+                textZoomPercent = tab.textZoomPercent
+            )
+        } else {
+            sessionManager.reload(tab.id)
+        }
     }
 
     fun markClipboardUrlConsumed(url: String) {
@@ -2740,6 +2862,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 progress = 15,
                 hasError = false,
                 errorDescription = "",
+                errorCode = 0,
+                isOfflineError = false,
                 isSecurityBlocked = false,
                 securityBlockTitle = "",
                 isReaderEligible = false
@@ -2838,13 +2962,27 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    override fun onPageError(tabId: String, description: String) {
+    override fun onPageError(tabId: String, description: String, errorCode: Int) {
+        val connectivity = networkMonitor.refreshNow()
+        val offlineError = NetworkConnectivityMonitor.isOfflinePageError(
+            isDeviceOnline = connectivity.isOnline,
+            errorCode = errorCode,
+            description = description
+        )
+        _uiState.update {
+            it.copy(
+                isOnline = connectivity.isOnline,
+                networkTransportLabel = connectivity.transportLabel
+            )
+        }
         updateTab(tabId) {
             it.copy(
                 isLoading = false,
                 progress = 0,
                 hasError = true,
                 errorDescription = description,
+                errorCode = errorCode,
+                isOfflineError = offlineError,
                 isSecurityBlocked = false,
                 securityBlockTitle = ""
             )
@@ -3134,6 +3272,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     override fun onCleared() {
         super.onCleared()
+        networkMonitor.release()
         downloadEngine.release()
         readerTtsController.release()
         BrowserMediaHub.stopMedia(getApplication())

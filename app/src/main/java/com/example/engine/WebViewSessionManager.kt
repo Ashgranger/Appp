@@ -70,7 +70,7 @@ interface WebViewSessionListener {
     fun onTrackerBlocked(tabId: String, url: String)
     fun onTrackingParamsStripped(tabId: String, count: Int)
     fun onPopupOrRedirectBlocked(tabId: String, url: String)
-    fun onPageError(tabId: String, description: String)
+    fun onPageError(tabId: String, description: String, errorCode: Int = 0)
     fun onSslCertificateError(tabId: String, url: String, reason: String)
     fun onSafeBrowsingThreat(tabId: String, threat: SafeBrowsingThreatInfo)
     fun onSitePermissionPromptRequested(prompt: PendingSitePermissionPrompt)
@@ -1623,9 +1623,10 @@ class WebViewSessionManager(
                 error: WebResourceError?
             ) {
                 if (request?.isForMainFrame == true) {
+                    val code = error?.errorCode ?: 0
                     val desc = error?.description?.toString()?.takeIf { it.isNotBlank() }
                         ?: "Unable to reach this page"
-                    listener.onPageError(tabId, desc)
+                    listener.onPageError(tabId, desc, code)
                 }
             }
 

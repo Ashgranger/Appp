@@ -128,6 +128,8 @@ fun StartPageView(
     onConsumeClipboardUrl: (String) -> Unit = {},
     onOpenCustomization: () -> Unit,
     onOpenSettings: () -> Unit,
+    isOnline: Boolean = true,
+    onOpenNetworkSettings: () -> Unit = {},
     applyTopStatusBarPadding: Boolean = false
 ) {
     var showAddDialog by remember { mutableStateOf(false) }
@@ -689,7 +691,9 @@ fun StartPageView(
                             item(key = "news_error_card") {
                                 NewsErrorCard(
                                     message = newsError,
-                                    onRetry = onRefreshNews
+                                    isOnline = isOnline,
+                                    onRetry = onRefreshNews,
+                                    onOpenNetworkSettings = onOpenNetworkSettings
                                 )
                             }
                         }

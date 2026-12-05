@@ -103,12 +103,14 @@ import com.example.data.ToolbarShortcutAction
 import com.example.engine.SwiftShieldEngine
 import com.example.localization.LocalAppStrings
 import com.example.ui.components.BrowserOmniboxBar
+import com.example.ui.components.NetworkStatusBanner
 import com.example.ui.components.OmniboxSearchOverlay
 import com.example.ui.components.WebViewViewportWithRefreshAndProgress
 import com.example.ui.screens.CustomizationScreen
 import com.example.ui.screens.DownloadsScreen
 import com.example.ui.screens.EngineDiagnosticsInfo
 import com.example.ui.screens.LibraryAndDownloadsScreen
+import com.example.ui.screens.OfflineBrowsingScreen
 import com.example.ui.screens.PasswordVaultScreen
 import com.example.ui.screens.ReaderViewOverlay
 import com.example.ui.screens.ReadingListScreen
@@ -618,6 +620,8 @@ fun BrowserRootScreen(
                                 onConsumeClipboardUrl = { viewModel.markClipboardUrlConsumed(it) },
                                 onOpenCustomization = { viewModel.openCustomization(CustomizationSection.START_PAGE) },
                                 onOpenSettings = { viewModel.openSettings(SettingsSection.GENERAL) },
+                                isOnline = state.isOnline,
+                                onOpenNetworkSettings = { openDeviceNetworkSettings(context) },
                                 applyTopStatusBarPadding = topSafeInset
                             )
                         }
@@ -631,6 +635,21 @@ fun BrowserRootScreen(
                                 flaggedReason = activeTab.safeBrowsingFlaggedReason,
                                 onBackToSafety = { viewModel.safeBrowsingBackToSafety() },
                                 onProceedAnyway = { viewModel.safeBrowsingProceedAnyway() }
+                            )
+                        }
+                        activeTab.hasError && activeTab.isOfflineError && !activeTab.isSecurityBlocked -> {
+                            OfflineBrowsingScreen(
+                                url = activeTab.url,
+                                displayHost = activeTab.displayHost,
+                                isOnline = state.isOnline,
+                                transportLabel = state.networkTransportLabel,
+                                readingList = state.readingList,
+                                onRetry = { viewModel.retryOfflineActiveTab() },
+                                onOpenNetworkSettings = { openDeviceNetworkSettings(context) },
+                                onGoHome = { viewModel.goHome() },
+                                onOpenReadingList = { viewModel.openReadingList() },
+                                onOpenOfflineArticle = { viewModel.openOfflineReadingListItem(it) },
+                                onGameActiveChanged = { viewModel.setPlayingOfflineGame(it) }
                             )
                         }
                         activeTab.hasError -> {
@@ -665,6 +684,28 @@ fun BrowserRootScreen(
                         }
                     }
                 }
+
+                // Floating Graceful Connectivity Pill while browsing live pages or Start Page
+                val isShowingFullOfflinePage = activeTab.hasError && activeTab.isOfflineError && !activeTab.isSecurityBlocked
+                val showNetworkPill = !isInPictureInPictureMode &&
+                    state.activeOverlay == ActiveOverlay.NONE &&
+                    !isShowingFullOfflinePage &&
+                    ((!state.isOnline && !state.offlineBannerDismissed) || state.showReconnectedBanner)
+
+                NetworkStatusBanner(
+                    visible = showNetworkPill,
+                    isOnline = state.isOnline,
+                    transportLabel = state.networkTransportLabel,
+                    savedReadingCount = state.readingList.size,
+                    slideFromTop = true,
+                    onOpenNetworkSettings = { openDeviceNetworkSettings(context) },
+                    onOpenReadingList = { viewModel.openReadingList() },
+                    onDismiss = { viewModel.dismissOfflineBanner() },
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .then(if (topSafeInset && activeTab.isStartPage) Modifier.statusBarsPadding() else Modifier)
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                )
 
                 // Floating One-Tap "Back to Main Tab" Pill when a popup or link opened a new tab
                 AnimatedVisibility(
@@ -1600,5 +1641,23 @@ private fun SafeBrowsingWarningScreen(
                 }
             }
         }
+    }
+}
+
+private fun openDeviceNetworkSettings(context: android.content.Context) {
+    val candidates = buildList {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            add(Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY))
+        }
+        add(Intent(Settings.ACTION_WIRELESS_SETTINGS))
+        add(Intent(Settings.ACTION_WIFI_SETTINGS))
+    }
+    for (intent in candidates) {
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val launched = runCatching {
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
+        if (launched) return
     }
 }

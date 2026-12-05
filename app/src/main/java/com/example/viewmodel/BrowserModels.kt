@@ -72,6 +72,8 @@ data class TabSession(
     val popupsBlockedCount: Int = 0,
     val hasError: Boolean = false,
     val errorDescription: String = "",
+    val errorCode: Int = 0,
+    val isOfflineError: Boolean = false,
     val isSecurityBlocked: Boolean = false,
     val securityBlockTitle: String = "",
     val isSafeBrowsingWarning: Boolean = false,
@@ -355,6 +357,12 @@ data class BrowserUiState(
     val tabTransitionDirection: Int = 0,
     // System Default Browser status
     val isDefaultBrowser: Boolean = false,
+    // Live Network Connectivity State
+    val isOnline: Boolean = true,
+    val networkTransportLabel: String = "Online",
+    val showReconnectedBanner: Boolean = false,
+    val offlineBannerDismissed: Boolean = false,
+    val isPlayingOfflineGame: Boolean = false,
     // Snackbar / Undo messages
     val snackbarMessage: String? = null,
     val canUndoClosedTabs: Boolean = false,
