@@ -18,10 +18,12 @@ import android.os.Bundle
 import android.provider.OpenableColumns
 import android.util.Rational
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.annotation.RequiresApi
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -100,6 +102,29 @@ class MainActivity : ComponentActivity() {
                 AppLanguage.syncSystemAppLocale(this@MainActivity, selectedLanguage)
             }
 
+            val systemDark = isSystemInDarkTheme()
+            val useDarkTheme = when {
+                isIncognito -> true
+                state.preferences.themeMode == ThemeMode.DARK || state.preferences.themeMode == ThemeMode.AMOLED -> true
+                state.preferences.themeMode == ThemeMode.LIGHT -> false
+                else -> systemDark
+            }
+
+            LaunchedEffect(useDarkTheme) {
+                val barStyle = if (useDarkTheme) {
+                    SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                } else {
+                    SystemBarStyle.light(
+                        android.graphics.Color.TRANSPARENT,
+                        android.graphics.Color.TRANSPARENT
+                    )
+                }
+                enableEdgeToEdge(
+                    statusBarStyle = barStyle,
+                    navigationBarStyle = barStyle
+                )
+            }
+
             LaunchedEffect(state.preferences.themeMode) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     val uiModeManager = getSystemService(UiModeManager::class.java)
@@ -110,6 +135,7 @@ class MainActivity : ComponentActivity() {
                     }
                     runCatching { uiModeManager?.setApplicationNightMode(targetNightMode) }
                 }
+                viewModel.onSystemUiModeChanged()
             }
 
             // Keep floating PiP window RemoteActions (Rewind 10s, Play/Pause, Forward 10s) and

@@ -153,7 +153,7 @@ enum class StartupBehavior(val label: String, val subtitle: String) {
 data class BrowserPreferencesState(
     // Appearance & Customization
     val appLanguageTag: String = AppLanguage.SYSTEM.tag,
-    val themeMode: ThemeMode = ThemeMode.DARK,
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val useDynamicColor: Boolean = false,
     val accentPreset: AccentPreset = AccentPreset.OBSIDIAN,
     val startPageWallpaper: StartPageWallpaper = StartPageWallpaper.SUNSET,
@@ -346,7 +346,7 @@ class BrowserPreferencesStore(private val context: Context) {
 
     private fun readState(p: Preferences): BrowserPreferencesState = BrowserPreferencesState(
         appLanguageTag = AppLanguage.fromTag(p[Keys.APP_LANGUAGE_TAG]).tag,
-        themeMode = p[Keys.THEME_MODE]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() } ?: ThemeMode.DARK,
+        themeMode = p[Keys.THEME_MODE]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() } ?: ThemeMode.SYSTEM,
         useDynamicColor = p[Keys.USE_DYNAMIC_COLOR] ?: false,
         accentPreset = p[Keys.ACCENT_PRESET]?.let { runCatching { AccentPreset.valueOf(it) }.getOrNull() } ?: AccentPreset.OBSIDIAN,
         startPageWallpaper = p[Keys.START_WALLPAPER]?.let { runCatching { StartPageWallpaper.valueOf(it) }.getOrNull() } ?: StartPageWallpaper.SUNSET,

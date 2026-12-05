@@ -656,7 +656,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun recordScreenView(screenName: String) {
-        analyticsTracker.recordScreenView(screenName)
+        val isIncognito = _uiState.value.activeTab?.isIncognito == true
+        analyticsTracker.recordScreenView(screenName, isIncognito = isIncognito)
     }
 
     fun setAppLanguage(language: AppLanguage) {
@@ -884,7 +885,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val state = _uiState.value
         val current = state.activeTab ?: return
         val parent = state.activeParentTab ?: return
-        analyticsTracker.recordFeatureUsed("return_to_parent_tab")
+        analyticsTracker.recordFeatureUsed(
+            "return_to_parent_tab",
+            isIncognito = current.isIncognito || parent.isIncognito
+        )
 
         if (!closeCurrentChild) {
             selectTab(parent.id, directionHint = -1)
@@ -1068,7 +1072,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val nextIndex = (state.tabs.maxOfOrNull { it.orderIndex } ?: -1) + 1
         val sanitized = if (url.isNotBlank()) shieldEngine.sanitizeTrackingParameters(url) else null
         val targetUrl = sanitized?.cleanUrl ?: url
-        if ((sanitized?.strippedCount ?: 0) > 0) {
+        if (!isIncognito && (sanitized?.strippedCount ?: 0) > 0) {
             recordBlockedTelemetry(sanitized!!.strippedCount.toLong())
         }
         val resolvedParentId = parentTabId?.takeIf { pid -> state.tabs.any { it.id == pid } }
@@ -1125,9 +1129,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 }
             }
         }
+        val previousIncognito = previousState.activeTab?.isIncognito == true
+        val targetTabIncognito = previousState.tabs.firstOrNull { it.id == tabId }?.isIncognito == true
         if (wasTabChanged) {
             analyticsTracker.recordTabSwitched(
-                source = if (directionHint != null) "swipe" else "switcher"
+                source = if (directionHint != null) "swipe" else "switcher",
+                isIncognito = previousIncognito || targetTabIncognito
             )
         }
         _uiState.update { state ->
@@ -1610,7 +1617,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             showMessage("Open an article page to use Reading Mode")
             return
         }
-        analyticsTracker.recordFeatureUsed("reader_view")
+        analyticsTracker.recordFeatureUsed("reader_view", isIncognito = tab.isIncognito)
         readerTtsController.stopAndHide()
         _uiState.update {
             it.copy(
@@ -1653,7 +1660,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             showMessage("Open a webpage to save it offline")
             return
         }
-        analyticsTracker.recordFeatureUsed("reading_list_save")
+        analyticsTracker.recordFeatureUsed("reading_list_save", isIncognito = tab.isIncognito)
         _uiState.update { it.copy(activeSheet = ActiveBottomSheet.NONE) }
         sessionManager.extractReaderArticle(tab.id) { jsonStr ->
             val parsed = parseReaderJson(jsonStr, tab.url, tab.title)
@@ -1676,7 +1683,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun saveCurrentReaderArticleToReadingList() {
         val article = _uiState.value.readerArticle ?: return
-        analyticsTracker.recordFeatureUsed("reading_list_save")
+        val isIncognito = _uiState.value.activeTab?.isIncognito == true
+        analyticsTracker.recordFeatureUsed("reading_list_save", isIncognito = isIncognito)
         persistArticleToReadingList(article)
     }
 
@@ -1783,7 +1791,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     // --- Reader Mode Text-to-Speech ---
 
     fun toggleReaderTtsBar() {
-        analyticsTracker.recordFeatureUsed("reader_tts")
+        val isIncognito = _uiState.value.activeTab?.isIncognito == true
+        analyticsTracker.recordFeatureUsed("reader_tts", isIncognito = isIncognito)
         readerTtsController.toggleBarVisibility(_uiState.value.readerArticle)
     }
 
@@ -1815,7 +1824,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             showMessage("Open a website to manage per-site permissions")
             return
         }
-        analyticsTracker.recordFeatureUsed("site_permissions")
+        analyticsTracker.recordFeatureUsed("site_permissions", isIncognito = tab.isIncognito)
         _uiState.update {
             it.copy(
                 activeSheet = ActiveBottomSheet.SITE_PERMISSIONS,
@@ -1918,7 +1927,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     // --- Long-Press Home Screen Launcher Shortcuts ---
 
     fun handleLauncherShortcut(action: String) {
-        analyticsTracker.recordFeatureUsed("launcher_shortcut")
+        analyticsTracker.recordFeatureUsed(
+            "launcher_shortcut",
+            isIncognito = action == MainActivity.ACTION_SHORTCUT_INCOGNITO
+        )
         when (action) {
             MainActivity.ACTION_SHORTCUT_NEW_TAB -> {
                 createNewTab(url = "", isIncognito = false, switchToTab = true)
@@ -2207,7 +2219,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             isIncognito = isIncognito,
             onStarted = { fileName ->
                 val isApk = isApkDownload(fileName, mimeType.orEmpty())
-                analyticsTracker.recordDownloadStarted(fileName, mimeType.orEmpty(), isApk)
+                analyticsTracker.recordDownloadStarted(
+                    fileName = fileName,
+                    mimeType = mimeType.orEmpty(),
+                    isApk = isApk,
+                    isIncognito = isIncognito
+                )
                 showMessage("Downloading $fileName")
             },
             onPausedForWifi = { fileName ->
@@ -2227,7 +2244,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             isIncognito = pending.isIncognito,
             onStarted = { fileName ->
                 val isApk = isApkDownload(fileName, pending.mimeType.orEmpty())
-                analyticsTracker.recordDownloadStarted(fileName, pending.mimeType.orEmpty(), isApk)
+                analyticsTracker.recordDownloadStarted(
+                    fileName = fileName,
+                    mimeType = pending.mimeType.orEmpty(),
+                    isApk = isApk,
+                    isIncognito = pending.isIncognito
+                )
                 showMessage("Downloading $fileName")
             },
             onPausedForWifi = { fileName ->
@@ -2498,7 +2520,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun setBottomSheet(sheet: ActiveBottomSheet) {
         if (sheet == ActiveBottomSheet.SHIELD_PANEL) {
-            analyticsTracker.recordFeatureUsed("shield_panel")
+            val isIncognito = _uiState.value.activeTab?.isIncognito == true
+            analyticsTracker.recordFeatureUsed("shield_panel", isIncognito = isIncognito)
         }
         _uiState.update { it.copy(activeSheet = sheet, isChromeVisible = true) }
     }
@@ -2763,15 +2786,23 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         updateTab(tabId) { it.copy(title = title) }
     }
 
+    private fun isTabIncognito(tabId: String): Boolean {
+        return _uiState.value.tabs.firstOrNull { it.id == tabId }?.isIncognito == true
+    }
+
     override fun onTrackerBlocked(tabId: String, url: String) {
         updateTab(tabId) { it.copy(blockedCount = it.blockedCount + 1) }
-        recordBlockedTelemetry(1L)
+        if (!isTabIncognito(tabId)) {
+            recordBlockedTelemetry(1L)
+        }
     }
 
     override fun onTrackingParamsStripped(tabId: String, count: Int) {
         if (count <= 0) return
         updateTab(tabId) { it.copy(strippedParamsCount = it.strippedParamsCount + count) }
-        recordBlockedTelemetry(count.toLong())
+        if (!isTabIncognito(tabId)) {
+            recordBlockedTelemetry(count.toLong())
+        }
     }
 
     override fun onPopupOrRedirectBlocked(tabId: String, url: String) {
@@ -2781,7 +2812,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 blockedCount = it.blockedCount + 1
             )
         }
-        recordBlockedTelemetry(1L)
+        if (!isTabIncognito(tabId)) {
+            recordBlockedTelemetry(1L)
+        }
     }
 
     private fun recordBlockedTelemetry(increment: Long) {
@@ -2836,7 +2869,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     override fun onSafeBrowsingThreat(tabId: String, threat: SafeBrowsingThreatInfo) {
-        analyticsTracker.recordFeatureUsed("safe_browsing_blocked")
+        analyticsTracker.recordFeatureUsed(
+            "safe_browsing_blocked",
+            isIncognito = isTabIncognito(tabId)
+        )
         updateTab(tabId) {
             it.copy(
                 url = threat.url.ifBlank { it.url },
@@ -2922,7 +2958,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             isIncognito = isIncognito,
             onStarted = { fileName ->
                 val isApk = isApkDownload(fileName, mimeType.orEmpty())
-                analyticsTracker.recordDownloadStarted(fileName, mimeType.orEmpty(), isApk)
+                analyticsTracker.recordDownloadStarted(
+                    fileName = fileName,
+                    mimeType = mimeType.orEmpty(),
+                    isApk = isApk,
+                    isIncognito = isIncognito
+                )
                 showMessage("Downloading $fileName")
             },
             onPausedForWifi = { fileName ->

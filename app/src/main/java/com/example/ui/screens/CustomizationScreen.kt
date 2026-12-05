@@ -99,6 +99,7 @@ import com.example.data.ThemeMode
 import com.example.data.ToolbarShortcutAction
 import com.example.localization.LocalAppStrings
 import com.example.ui.theme.AccentPreset
+import com.example.ui.theme.LocalIsDarkTheme
 import com.example.ui.theme.MonoCodeStyle
 import com.example.viewmodel.CustomizationSection
 import kotlin.math.roundToInt
@@ -290,10 +291,10 @@ fun CustomizationScreen(
                         item { SettingsSectionTitle("Theme Mode") }
                         item {
                             val orderedModes = listOf(
-                                ThemeMode.DARK,
-                                ThemeMode.AMOLED,
                                 ThemeMode.SYSTEM,
-                                ThemeMode.LIGHT
+                                ThemeMode.LIGHT,
+                                ThemeMode.DARK,
+                                ThemeMode.AMOLED
                             )
                             Surface(
                                 shape = RoundedCornerShape(20.dp),
@@ -638,7 +639,10 @@ fun CustomizationScreen(
                                                 horizontalArrangement = Arrangement.SpaceBetween,
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                Text("Background Dim", style = MaterialTheme.typography.labelMedium)
+                                                Text(
+                                                    text = if (LocalIsDarkTheme.current) "Background Dim" else "Wallpaper Softness",
+                                                    style = MaterialTheme.typography.labelMedium
+                                                )
                                                 Text("${preferences.wallpaperDimAmount}%", style = MonoCodeStyle)
                                             }
                                             Slider(
@@ -1242,13 +1246,17 @@ private fun BrowserAppearancePreviewCard(preferences: BrowserPreferencesState) {
 
                         if (isTopBar) miniOmnibox()
 
+                        val isDarkPreview = LocalIsDarkTheme.current
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(
-                                    if (hasWallpaper) Color.Black.copy(alpha = 0.24f)
-                                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                                    when {
+                                        hasWallpaper && isDarkPreview -> Color.Black.copy(alpha = 0.24f)
+                                        hasWallpaper && !isDarkPreview -> Color.White.copy(alpha = 0.72f)
+                                        else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                                    }
                                 )
                                 .padding(10.dp),
                             verticalArrangement = Arrangement.spacedBy(7.dp)
@@ -1258,7 +1266,12 @@ private fun BrowserAppearancePreviewCard(preferences: BrowserPreferencesState) {
                                     .fillMaxWidth(0.45f)
                                     .height(9.dp)
                                     .clip(RoundedCornerShape(5.dp))
-                                    .background(if (hasWallpaper) Color.White.copy(alpha = 0.88f) else accent.copy(alpha = 0.75f))
+                                    .background(
+                                        when {
+                                            hasWallpaper && isDarkPreview -> Color.White.copy(alpha = 0.88f)
+                                            else -> accent.copy(alpha = 0.78f)
+                                        }
+                                    )
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 repeat(4) {
@@ -1268,8 +1281,11 @@ private fun BrowserAppearancePreviewCard(preferences: BrowserPreferencesState) {
                                             .height(22.dp)
                                             .clip(RoundedCornerShape(8.dp))
                                             .background(
-                                                if (hasWallpaper) Color.White.copy(alpha = 0.16f)
-                                                else MaterialTheme.colorScheme.surface.copy(alpha = 0.7f)
+                                                when {
+                                                    hasWallpaper && isDarkPreview -> Color.White.copy(alpha = 0.16f)
+                                                    hasWallpaper && !isDarkPreview -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)
+                                                    else -> MaterialTheme.colorScheme.surface.copy(alpha = 0.85f)
+                                                }
                                             )
                                     )
                                 }

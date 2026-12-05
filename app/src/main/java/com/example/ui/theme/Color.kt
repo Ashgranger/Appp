@@ -2,16 +2,16 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Core Neutrals — Light ("Frost Alabaster" crisp browser surfaces)
-val LightCanvas = Color(0xFFF6F7FA)
+// Core Neutrals — Light ("Frost Alabaster" crisp daylight browser surfaces)
+val LightCanvas = Color(0xFFF6F8FC)
 val LightSurface = Color(0xFFFFFFFF)
-val LightSurfaceVariant = Color(0xFFEAEEF5)
-val LightSurfaceContainer = Color(0xFFF0F3F8)
-val LightSurfaceContainerHigh = Color(0xFFE5EAF2)
+val LightSurfaceVariant = Color(0xFFEDF1F7)
+val LightSurfaceContainer = Color(0xFFF1F4F9)
+val LightSurfaceContainerHigh = Color(0xFFE9EEF6)
 val LightInk = Color(0xFF0F172A)
-val LightInkMuted = Color(0xFF526071)
-val LightOutline = Color(0xFFC2CDDC)
-val LightOutlineSubtle = Color(0xFFDFE5EE)
+val LightInkMuted = Color(0xFF475569)
+val LightOutline = Color(0xFFCBD5E1)
+val LightOutlineSubtle = Color(0xFFE2E8F0)
 
 // Core Neutrals — Dark ("Carbon Obsidian" refined dark browser palette)
 val DarkCanvas = Color(0xFF0C0E14)

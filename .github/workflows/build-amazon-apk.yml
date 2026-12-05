@@ -1,4 +1,4 @@
-name: Build Amazon Release APK
+name: Build Release AAB & APK
 
 on:
   push:
@@ -8,7 +8,7 @@ permissions:
   contents: write
 
 jobs:
-  build-apk:
+  build-release:
     runs-on: ubuntu-latest
 
     steps:
@@ -77,7 +77,9 @@ jobs:
             echo "KEYSTORE_PATH=/tmp/fevro-release.jks" >> "$GITHUB_ENV"
             echo "STORE_PASSWORD=$SECRET_STORE_PASSWORD" >> "$GITHUB_ENV"
             echo "KEY_PASSWORD=$SECRET_KEY_PASSWORD" >> "$GITHUB_ENV"
+            keytool -list -v -keystore /tmp/fevro-release.jks -alias upload -storepass "$SECRET_STORE_PASSWORD" | grep -E "SHA1:|SHA256:" || true
           else
+            echo "::warning::KEYSTORE_BASE64 secret is not set. Generating a temporary one-off signing key — builds signed this way cannot update previously installed versions without uninstalling first."
             GENERATED_PASS=$(openssl rand -hex 16)
             keytool -genkeypair -v \
               -keystore /tmp/fevro-release.jks \
@@ -94,34 +96,47 @@ jobs:
             echo "KEY_PASSWORD=$GENERATED_PASS" >> "$GITHUB_ENV"
           fi
 
-      - name: Build Fevro Browser Release APK
+      - name: Build Fevro Browser Release AAB and APK
         shell: bash
-        run: gradle :app:assembleRelease --no-daemon --stacktrace
+        run: gradle :app:bundleRelease :app:assembleRelease --no-daemon --stacktrace
 
-      - name: Prepare Release APK output
+      - name: Prepare Release AAB and APK outputs
         shell: bash
         run: |
           mkdir -p release-output
+          cp app/build/outputs/bundle/release/app-release.aab release-output/fevro-browser-release.aab
           cp app/build/outputs/apk/release/app-release.apk release-output/fevro-browser-release.apk
-          ls -lh release-output/fevro-browser-release.apk
+          ls -lh release-output/
 
-      - name: Upload APK Artifact
+      - name: Upload Release AAB Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fevro-browser-release-aab
+          path: release-output/fevro-browser-release.aab
+          if-no-files-found: error
+
+      - name: Upload Release APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: fevro-browser-release-apk
           path: release-output/fevro-browser-release.apk
           if-no-files-found: error
 
-      - name: Publish Direct Download APK to GitHub Releases
+      - name: Publish Direct Download AAB and APK to GitHub Releases
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="latest-apk"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" release-output/fevro-browser-release.apk --clobber
+            gh release upload "$TAG" \
+              release-output/fevro-browser-release.aab \
+              release-output/fevro-browser-release.apk \
+              --clobber
           else
-            gh release create "$TAG" release-output/fevro-browser-release.apk \
-              --title "Fevro Browser Release APK (Amazon Appstore)" \
-              --notes "Tap fevro-browser-release.apk below to download directly and upload to Amazon Appstore."
+            gh release create "$TAG" \
+              release-output/fevro-browser-release.aab \
+              release-output/fevro-browser-release.apk \
+              --title "Fevro Browser Release AAB & APK" \
+              --notes "Download fevro-browser-release.aab (Android App Bundle) or fevro-browser-release.apk below."
           fi

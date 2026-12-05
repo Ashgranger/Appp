@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -90,6 +91,7 @@ import com.example.ui.components.NewsCategoryStrip
 import com.example.ui.components.NewsErrorCard
 import com.example.ui.components.NewsLoadingPlaceholder
 import com.example.localization.LocalAppStrings
+import com.example.ui.theme.LocalIsDarkTheme
 import com.example.ui.theme.MonoCodeStyle
 import com.example.ui.theme.ShieldEmerald
 import com.example.viewmodel.MostVisitedSite
@@ -125,7 +127,8 @@ fun StartPageView(
     consumedClipboardUrls: Set<String> = emptySet(),
     onConsumeClipboardUrl: (String) -> Unit = {},
     onOpenCustomization: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    applyTopStatusBarPadding: Boolean = false
 ) {
     var showAddDialog by remember { mutableStateOf(false) }
     var editingBookmark by remember { mutableStateOf<BookmarkEntity?>(null) }
@@ -156,6 +159,7 @@ fun StartPageView(
         }
     }
 
+    val isDarkTheme = LocalIsDarkTheme.current
     val ambientPrimary = if (isIncognito) Color(0xFFA855F7) else MaterialTheme.colorScheme.primary
     val ambientSecondary = if (isIncognito) Color(0xFF6366F1) else ShieldEmerald
 
@@ -171,7 +175,7 @@ fun StartPageView(
                     drawCircle(
                         brush = Brush.radialGradient(
                             colors = listOf(
-                                ambientPrimary.copy(alpha = if (isIncognito) 0.14f else 0.08f),
+                                ambientPrimary.copy(alpha = if (isIncognito) 0.14f else if (isDarkTheme) 0.08f else 0.07f),
                                 Color.Transparent
                             ),
                             center = Offset(size.width * 0.25f, size.height * 0.04f),
@@ -181,7 +185,7 @@ fun StartPageView(
                     drawCircle(
                         brush = Brush.radialGradient(
                             colors = listOf(
-                                ambientSecondary.copy(alpha = if (isIncognito) 0.08f else 0.05f),
+                                ambientSecondary.copy(alpha = if (isIncognito) 0.08f else if (isDarkTheme) 0.05f else 0.06f),
                                 Color.Transparent
                             ),
                             center = Offset(size.width * 0.88f, size.height * 0.24f),
@@ -197,12 +201,14 @@ fun StartPageView(
                 wallpaper = preferences.startPageWallpaper,
                 customUri = preferences.customWallpaperUri,
                 dimAlpha = dimAlpha,
+                isDarkTheme = isDarkTheme,
                 modifier = Modifier.fillMaxSize()
             )
         }
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
+                .then(if (applyTopStatusBarPadding) Modifier.statusBarsPadding() else Modifier)
                 .widthIn(max = 680.dp),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -216,8 +222,13 @@ fun StartPageView(
                 ) {
                     Surface(
                         shape = RoundedCornerShape(50),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                        color = if (isDarkTheme) {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.68f)
+                        } else {
+                            MaterialTheme.colorScheme.surface.copy(alpha = 0.90f)
+                        },
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        shadowElevation = if (isDarkTheme) 0.dp else 2.dp
                     ) {
                         Row(
                             modifier = Modifier.padding(3.dp),
@@ -244,8 +255,9 @@ fun StartPageView(
                     Surface(
                         onClick = onOpenSettings,
                         shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surface,
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = if (isDarkTheme) 0.92f else 0.95f),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        shadowElevation = if (isDarkTheme) 0.dp else 2.dp,
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
                             .size(40.dp)
@@ -268,19 +280,23 @@ fun StartPageView(
                 Surface(
                     onClick = onOpenOmnibox,
                     shape = RoundedCornerShape(28.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    color = if (isDarkTheme) {
+                        MaterialTheme.colorScheme.surfaceContainerHigh
+                    } else {
+                        MaterialTheme.colorScheme.surface.copy(alpha = 0.96f)
+                    },
                     border = BorderStroke(
                         width = 1.dp,
                         brush = Brush.linearGradient(
                             colors = listOf(
-                                ambientPrimary.copy(alpha = 0.48f),
-                                MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
-                                ambientSecondary.copy(alpha = 0.34f)
+                                ambientPrimary.copy(alpha = if (isDarkTheme) 0.48f else 0.34f),
+                                MaterialTheme.colorScheme.outline.copy(alpha = if (isDarkTheme) 0.45f else 0.55f),
+                                ambientSecondary.copy(alpha = if (isDarkTheme) 0.34f else 0.28f)
                             )
                         )
                     ),
-                    tonalElevation = 3.dp,
-                    shadowElevation = 4.dp,
+                    tonalElevation = if (isDarkTheme) 3.dp else 0.dp,
+                    shadowElevation = if (isDarkTheme) 4.dp else 6.dp,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(56.dp)
@@ -409,7 +425,7 @@ fun StartPageView(
                             Text(
                                 text = strings.mostVisited,
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.85f)
                             )
                             if (preferences.dismissedMostVisitedHosts.isNotEmpty()) {
                                 TextButton(
@@ -632,7 +648,11 @@ fun StartPageView(
                             Surface(
                                 onClick = { onToggleShowNews(false) },
                                 shape = RoundedCornerShape(50),
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                color = if (isDarkTheme) {
+                                    MaterialTheme.colorScheme.surfaceContainerHigh
+                                } else {
+                                    MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)
+                                },
                                 border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant),
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
@@ -1027,27 +1047,41 @@ private fun MostVisitedTile(
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val isDark = LocalIsDarkTheme.current
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(5.dp),
         modifier = modifier
-            .width(58.dp)
+            .width(62.dp)
             .minimumInteractiveComponentSize()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(14.dp))
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .padding(vertical = 4.dp, horizontal = 2.dp)
             .testTag("most_visited_${site.host}")
     ) {
-        FavoriteSiteIcon(
-            title = site.title,
-            url = site.url,
-            size = 28.dp,
-            showOuterBubble = false
-        )
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surface.copy(alpha = if (isDark) 0.72f else 0.90f),
+            border = BorderStroke(
+                width = 0.8.dp,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.55f else 0.85f)
+            ),
+            shadowElevation = if (isDark) 0.dp else 1.5.dp,
+            modifier = Modifier.size(44.dp)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                FavoriteSiteIcon(
+                    title = site.title,
+                    url = site.url,
+                    size = 24.dp,
+                    showOuterBubble = false
+                )
+            }
+        }
         Text(
             text = site.title,
             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-            color = MaterialTheme.colorScheme.onSurface,
+            color = MaterialTheme.colorScheme.onBackground,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center,
@@ -1064,26 +1098,40 @@ private fun SpeedDialTile(
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val isDark = LocalIsDarkTheme.current
     Column(
         modifier = modifier
             .minimumInteractiveComponentSize()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(14.dp))
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-            .padding(vertical = 6.dp, horizontal = 4.dp)
+            .padding(vertical = 5.dp, horizontal = 4.dp)
             .testTag("speed_dial_${bookmark.id}"),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
-        FavoriteSiteIcon(
-            title = bookmark.title,
-            url = bookmark.url,
-            size = 28.dp,
-            showOuterBubble = false
-        )
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surface.copy(alpha = if (isDark) 0.72f else 0.90f),
+            border = BorderStroke(
+                width = 0.8.dp,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.55f else 0.85f)
+            ),
+            shadowElevation = if (isDark) 0.dp else 1.5.dp,
+            modifier = Modifier.size(44.dp)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                FavoriteSiteIcon(
+                    title = bookmark.title,
+                    url = bookmark.url,
+                    size = 24.dp,
+                    showOuterBubble = false
+                )
+            }
+        }
         Text(
             text = bookmark.title,
             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-            color = MaterialTheme.colorScheme.onSurface,
+            color = MaterialTheme.colorScheme.onBackground,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center,
@@ -1098,31 +1146,39 @@ private fun AddFavoriteGridTile(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val isDark = LocalIsDarkTheme.current
     Column(
         modifier = modifier
             .minimumInteractiveComponentSize()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(14.dp))
             .combinedClickable(onClick = onClick)
-            .padding(vertical = 6.dp, horizontal = 4.dp)
+            .padding(vertical = 5.dp, horizontal = 4.dp)
             .testTag("speed_dial_add_grid_tile"),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier.size(28.dp)
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surface.copy(alpha = if (isDark) 0.58f else 0.82f),
+            border = BorderStroke(
+                width = 0.8.dp,
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+            ),
+            modifier = Modifier.size(44.dp)
         ) {
-            Icon(
-                imageVector = Icons.Rounded.Add,
-                contentDescription = "Pin new favorite",
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(20.dp)
-            )
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Rounded.Add,
+                    contentDescription = "Pin new favorite",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
         }
         Text(
             text = "Add",
             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.8f),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center,

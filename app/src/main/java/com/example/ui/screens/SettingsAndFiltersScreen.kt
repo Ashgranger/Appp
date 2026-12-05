@@ -584,10 +584,10 @@ fun SettingsAndFiltersScreen(
                                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
                                             listOf(
-                                                ThemeMode.DARK to "Dark",
-                                                ThemeMode.AMOLED to "AMOLED",
                                                 ThemeMode.SYSTEM to "System",
-                                                ThemeMode.LIGHT to "Light"
+                                                ThemeMode.LIGHT to "Light",
+                                                ThemeMode.DARK to "Dark",
+                                                ThemeMode.AMOLED to "AMOLED"
                                             ).forEach { (mode, label) ->
                                                 val selected = preferences.themeMode == mode
                                                 Surface(

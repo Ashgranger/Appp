@@ -952,11 +952,10 @@ class WebViewSessionManager(
         if (WebViewFeature.isFeatureSupported(WebViewFeature.FORCE_DARK)) {
             runCatching {
                 @Suppress("DEPRECATION")
-                val mode = when {
-                    forceDarkOverride -> WebSettingsCompat.FORCE_DARK_ON
-                    darkWebEnabled -> WebSettingsCompat.FORCE_DARK_ON
-                    prefs.darkWebpageMode == DarkWebpageMode.AUTO -> WebSettingsCompat.FORCE_DARK_AUTO
-                    else -> WebSettingsCompat.FORCE_DARK_OFF
+                val mode = if (forceDarkOverride || darkWebEnabled) {
+                    WebSettingsCompat.FORCE_DARK_ON
+                } else {
+                    WebSettingsCompat.FORCE_DARK_OFF
                 }
                 @Suppress("DEPRECATION")
                 WebSettingsCompat.setForceDark(s, mode)

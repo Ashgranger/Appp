@@ -11,13 +11,17 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import com.example.data.ThemeMode
+
+val LocalIsDarkTheme = compositionLocalOf { false }
 
 val SwiftWebShapes = Shapes(
     extraSmall = RoundedCornerShape(6.dp),
@@ -65,6 +69,7 @@ private fun buildLightScheme(accent: AccentPreset) = lightColorScheme(
     onBackground = LightInk,
     surface = LightSurface,
     onSurface = LightInk,
+    surfaceTint = Color.Transparent,
     surfaceVariant = LightSurfaceVariant,
     onSurfaceVariant = LightInkMuted,
     surfaceContainerLowest = LightSurface,
@@ -72,9 +77,12 @@ private fun buildLightScheme(accent: AccentPreset) = lightColorScheme(
     surfaceContainer = LightSurfaceContainer,
     surfaceContainerHigh = LightSurfaceContainerHigh,
     surfaceContainerHighest = Color(0xFFDCE3EE),
+    inverseSurface = Color(0xFF1E293B),
+    inverseOnSurface = Color(0xFFF8FAFC),
     outline = LightOutline,
     outlineVariant = LightOutlineSubtle,
-    error = DangerCrimson
+    error = DangerCrimson,
+    onError = Color.White
 )
 
 private fun buildDarkScheme(accent: AccentPreset, isAmoled: Boolean) = darkColorScheme(
@@ -104,7 +112,7 @@ private fun buildDarkScheme(accent: AccentPreset, isAmoled: Boolean) = darkColor
 
 @Composable
 fun SwiftWebTheme(
-    themeMode: ThemeMode = ThemeMode.DARK,
+    themeMode: ThemeMode = ThemeMode.SYSTEM,
     useDynamicColor: Boolean = false,
     accentPreset: AccentPreset = AccentPreset.OBSIDIAN,
     isIncognito: Boolean = false,
@@ -127,7 +135,7 @@ fun SwiftWebTheme(
                 val base = dynamicDarkColorScheme(context)
                 if (isAmoled) base.copy(background = AmoledCanvas, surface = AmoledSurface) else base
             } else {
-                dynamicLightColorScheme(context)
+                dynamicLightColorScheme(context).copy(surfaceTint = Color.Transparent)
             }
         }
         useDark -> buildDarkScheme(accentPreset, isAmoled)
@@ -146,10 +154,12 @@ fun SwiftWebTheme(
         }
     }
 
-    MaterialTheme(
-        colorScheme = colorScheme,
-        typography = Typography,
-        shapes = SwiftWebShapes,
-        content = content
-    )
+    CompositionLocalProvider(LocalIsDarkTheme provides useDark) {
+        MaterialTheme(
+            colorScheme = colorScheme,
+            typography = Typography,
+            shapes = SwiftWebShapes,
+            content = content
+        )
+    }
 }

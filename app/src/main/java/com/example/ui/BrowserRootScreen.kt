@@ -560,7 +560,7 @@ fun BrowserRootScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
-                    .then(if (topSafeInset) Modifier.statusBarsPadding() else Modifier)
+                    .then(if (topSafeInset && !activeTab.isStartPage) Modifier.statusBarsPadding() else Modifier)
                     .then(if (bottomSafeInset) Modifier.navigationBarsPadding() else Modifier)
             ) {
                 Box(
@@ -617,7 +617,8 @@ fun BrowserRootScreen(
                                 consumedClipboardUrls = state.consumedClipboardUrls,
                                 onConsumeClipboardUrl = { viewModel.markClipboardUrlConsumed(it) },
                                 onOpenCustomization = { viewModel.openCustomization(CustomizationSection.START_PAGE) },
-                                onOpenSettings = { viewModel.openSettings(SettingsSection.GENERAL) }
+                                onOpenSettings = { viewModel.openSettings(SettingsSection.GENERAL) },
+                                applyTopStatusBarPadding = topSafeInset
                             )
                         }
                         activeTab.hasError && activeTab.isSafeBrowsingWarning -> {

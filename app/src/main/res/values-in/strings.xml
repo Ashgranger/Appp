@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Fevro Browser</string>
+    <string name="app_name">Fevro</string>
     <string name="search_or_enter_url">Cari atau masukkan alamat web</string>
     <string name="incognito_search_hint">Pencarian privat atau URL</string>
     <string name="new_tab">Tab Baru</string>

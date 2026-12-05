@@ -42,27 +42,40 @@ if [ -f debug.keystore.base64 ] && [ ! -f debug.keystore ]; then
   base64 -d debug.keystore.base64 > debug.keystore
 fi
 
-GENERATED_PASS=$(openssl rand -hex 16)
-rm -f /tmp/fevro-release.jks
-keytool -genkeypair -v \
-  -keystore /tmp/fevro-release.jks \
-  -storetype PKCS12 \
-  -keyalg RSA \
-  -keysize 2048 \
-  -validity 10000 \
-  -alias upload \
-  -storepass "$GENERATED_PASS" \
-  -keypass "$GENERATED_PASS" \
-  -dname "CN=Fevro Browser, OU=Mobile, O=Fevro, C=US"
+KEYSTORE_PATH="${KEYSTORE_PATH:-$(pwd)/my-upload-key.jks}"
+if [ -f "$KEYSTORE_PATH" ]; then
+  if [ -z "${STORE_PASSWORD:-}" ] || [ -z "${KEY_PASSWORD:-}" ]; then
+    echo "ERROR: Found existing keystore at $KEYSTORE_PATH."
+    echo "Set STORE_PASSWORD and KEY_PASSWORD environment variables to sign updates with the same key."
+    exit 1
+  fi
+  echo "==> Reusing existing release keystore at $KEYSTORE_PATH"
+else
+  if [ -z "${STORE_PASSWORD:-}" ] || [ -z "${KEY_PASSWORD:-}" ]; then
+    echo "ERROR: No keystore found at $KEYSTORE_PATH."
+    echo "Provide your existing keystore via KEYSTORE_PATH, or set STORE_PASSWORD and KEY_PASSWORD to generate a permanent one once and back it up."
+    exit 1
+  fi
+  echo "==> Creating persistent release keystore at $KEYSTORE_PATH (BACK THIS FILE UP — required for all future updates!)"
+  keytool -genkeypair -v \
+    -keystore "$KEYSTORE_PATH" \
+    -storetype PKCS12 \
+    -keyalg RSA \
+    -keysize 2048 \
+    -validity 10000 \
+    -alias upload \
+    -storepass "$STORE_PASSWORD" \
+    -keypass "$KEY_PASSWORD" \
+    -dname "CN=Fevro Browser, OU=Mobile, O=Fevro, C=US"
+fi
 
 echo "==> Building Fevro Browser Release APK..."
-KEYSTORE_PATH=/tmp/fevro-release.jks \
-STORE_PASSWORD="$GENERATED_PASS" \
-KEY_PASSWORD="$GENERATED_PASS" \
+KEYSTORE_PATH="$KEYSTORE_PATH" \
+STORE_PASSWORD="$STORE_PASSWORD" \
+KEY_PASSWORD="$KEY_PASSWORD" \
 "$GRADLE_BIN" :app:assembleRelease --no-daemon
 
 cp app/build/outputs/apk/release/app-release.apk ./fevro-browser-release.apk
-rm -f /tmp/fevro-release.jks
 
 echo ""
 echo "DONE! Right-click 'fevro-browser-release.apk' in the left explorer and click Download."

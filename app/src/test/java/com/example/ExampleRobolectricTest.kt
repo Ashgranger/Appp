@@ -28,10 +28,10 @@ import org.robolectric.annotation.Config
 class ExampleRobolectricTest {
 
     @Test
-    fun `app name matches Fevro Browser`() {
+    fun `app name matches Fevro`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val appName = context.getString(R.string.app_name)
-        assertEquals("Fevro Browser", appName)
+        assertEquals("Fevro", appName)
     }
 
     @Test
@@ -203,6 +203,37 @@ class ExampleRobolectricTest {
         assertEquals(0, afterReset.totalSessions)
         assertEquals(0, afterReset.totalDownloadsStarted)
         assertEquals(0, afterReset.totalPagesVisited)
+    }
+
+    @Test
+    fun `analytics tracker emits zero events for incognito tabs and activity`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val loggedEvents = mutableListOf<Pair<String, android.os.Bundle?>>()
+        val tracker = AppAnalyticsTracker(context) { name, params ->
+            loggedEvents.add(name to params)
+        }
+        tracker.resetLocalStats()
+
+        tracker.recordTabOpened(isIncognito = true, isPopupChild = false)
+        tracker.recordTabOpened(isIncognito = true, isPopupChild = true)
+        tracker.recordTabSwitched(source = "switcher", isIncognito = true)
+        tracker.recordSearch(engineId = "google", isIncognito = true)
+        tracker.recordPageVisit(isIncognito = true)
+        tracker.recordFeatureUsed(feature = "reader_view", isIncognito = true)
+        tracker.recordScreenView(screenName = "web_browser", isIncognito = true)
+        tracker.recordAdsBlocked(increment = 25L, isIncognito = true)
+        tracker.recordDownloadStarted("secret.pdf", "application/pdf", isApk = false, isIncognito = true)
+
+        assertTrue(loggedEvents.isEmpty())
+        assertEquals(0, tracker.metricsFlow.value.totalDownloadsStarted)
+        assertEquals(0, tracker.metricsFlow.value.totalPagesVisited)
+
+        tracker.recordTabOpened(isIncognito = false, isPopupChild = false)
+        assertEquals(1, loggedEvents.size)
+        val (eventName, params) = loggedEvents.single()
+        assertEquals("tab_opened", eventName)
+        assertEquals("manual", params?.getString("source"))
+        assertFalse(params?.containsKey("mode") == true)
     }
 
     @Test

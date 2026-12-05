@@ -47,7 +47,10 @@ data class AppUsageMetrics(
  *   for the in-app Usage & App Insights screen.
  * - Strictly excludes Incognito browsing and never logs URLs, hostnames, search terms, filenames, or credentials.
  */
-class AppAnalyticsTracker(context: Context) {
+class AppAnalyticsTracker(
+    context: Context,
+    private val eventSink: ((String, Bundle?) -> Unit)? = null
+) {
 
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -131,15 +134,16 @@ class AppAnalyticsTracker(context: Context) {
 
     @Synchronized
     fun recordTabOpened(isIncognito: Boolean, isPopupChild: Boolean) {
+        if (isIncognito) return
         val params = Bundle().apply {
-            putString("mode", if (isIncognito) "incognito" else "standard")
             putString("source", if (isPopupChild) "popup_link" else "manual")
         }
         logFirebaseEvent(EVENT_TAB_OPENED, params)
     }
 
     @Synchronized
-    fun recordTabSwitched(source: String = "switcher") {
+    fun recordTabSwitched(source: String = "switcher", isIncognito: Boolean = false) {
+        if (isIncognito) return
         val params = Bundle().apply {
             putString("source", source.take(32))
         }
@@ -147,7 +151,8 @@ class AppAnalyticsTracker(context: Context) {
     }
 
     @Synchronized
-    fun recordFeatureUsed(feature: String) {
+    fun recordFeatureUsed(feature: String, isIncognito: Boolean = false) {
+        if (isIncognito) return
         val params = Bundle().apply {
             putString("feature", feature.take(36))
         }
@@ -155,7 +160,8 @@ class AppAnalyticsTracker(context: Context) {
     }
 
     @Synchronized
-    fun recordScreenView(screenName: String) {
+    fun recordScreenView(screenName: String, isIncognito: Boolean = false) {
+        if (isIncognito) return
         val cleanName = screenName.take(40)
         if (cleanName.isBlank()) return
         val params = Bundle().apply {
@@ -166,8 +172,8 @@ class AppAnalyticsTracker(context: Context) {
     }
 
     @Synchronized
-    fun recordAdsBlocked(increment: Long) {
-        if (increment <= 0L) return
+    fun recordAdsBlocked(increment: Long, isIncognito: Boolean = false) {
+        if (isIncognito || increment <= 0L) return
         pendingBlockedMilestoneCount += increment
         if (pendingBlockedMilestoneCount >= ADS_BLOCKED_MILESTONE_BATCH) {
             val reported = pendingBlockedMilestoneCount
@@ -180,7 +186,13 @@ class AppAnalyticsTracker(context: Context) {
     }
 
     @Synchronized
-    fun recordDownloadStarted(fileName: String, mimeType: String, isApk: Boolean) {
+    fun recordDownloadStarted(
+        fileName: String,
+        mimeType: String,
+        isApk: Boolean,
+        isIncognito: Boolean = false
+    ) {
+        if (isIncognito) return
         val nextTotal = prefs.getInt(KEY_DOWNLOADS_STARTED, 0) + 1
         val nextApk = prefs.getInt(KEY_APK_DOWNLOADS_STARTED, 0) + if (isApk) 1 else 0
         prefs.edit()
@@ -224,6 +236,7 @@ class AppAnalyticsTracker(context: Context) {
     }
 
     private fun logFirebaseEvent(name: String, params: Bundle? = null) {
+        eventSink?.invoke(name, params)
         runCatching {
             firebaseAnalytics?.logEvent(name, params)
         }
