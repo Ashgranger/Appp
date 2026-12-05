@@ -118,6 +118,7 @@ fun StartPageView(
     onDeleteSpeedDial: (Long) -> Unit,
     onSelectNewsCategory: (NewsCategory) -> Unit,
     onRefreshNews: () -> Unit,
+    onToggleShowNews: (Boolean) -> Unit = {},
     isDefaultBrowser: Boolean,
     onRequestSetDefaultBrowser: () -> Unit,
     onDismissDefaultBrowserPrompt: () -> Unit,
@@ -262,53 +263,53 @@ fun StartPageView(
                 }
             }
 
-            // 2. Clean Floating Search Capsule (no banner logo or title)
+            // 2. Refined Floating Search Capsule
             item(key = "start_search_capsule") {
                 Surface(
                     onClick = onOpenOmnibox,
                     shape = RoundedCornerShape(28.dp),
-                    color = MaterialTheme.colorScheme.surface,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
                     border = BorderStroke(
                         width = 1.dp,
                         brush = Brush.linearGradient(
                             colors = listOf(
-                                ambientPrimary.copy(alpha = 0.42f),
-                                MaterialTheme.colorScheme.outlineVariant,
-                                ambientSecondary.copy(alpha = 0.30f)
+                                ambientPrimary.copy(alpha = 0.48f),
+                                MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
+                                ambientSecondary.copy(alpha = 0.34f)
                             )
                         )
                     ),
-                    tonalElevation = 2.dp,
-                    shadowElevation = 2.dp,
+                    tonalElevation = 3.dp,
+                    shadowElevation = 4.dp,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(54.dp)
+                        .height(56.dp)
                         .testTag("start_compact_search_button")
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(start = 8.dp, end = 12.dp),
+                            .padding(start = 9.dp, end = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
                                 .size(38.dp)
                                 .clip(CircleShape)
-                                .background(ambientPrimary.copy(alpha = 0.14f))
+                                .background(ambientPrimary.copy(alpha = 0.16f))
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Search,
+                                imageVector = if (isIncognito) Icons.Rounded.VisibilityOff else Icons.Rounded.Search,
                                 contentDescription = "Search or enter URL",
                                 tint = ambientPrimary,
                                 modifier = Modifier.size(20.dp)
                             )
                         }
                         Text(
-                            text = strings.searchOrEnterWebsite,
-                            style = MaterialTheme.typography.bodyMedium,
+                            text = if (isIncognito) strings.privateSearchOrUrl else strings.searchOrEnterWebsite,
+                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Normal),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -316,14 +317,15 @@ fun StartPageView(
                         )
                         Surface(
                             shape = RoundedCornerShape(50),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f)
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                            border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant)
                         ) {
                             Text(
                                 text = activeSearchEngineName,
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
                             )
                         }
                     }
@@ -612,14 +614,49 @@ fun StartPageView(
                     }
                 }
 
-                // 5. Scroll-Down Live News Feed Section (optional via Start Page setting)
+                // 5. Scroll-Down Live News Feed Section (spaced slightly lower with a compact Off toggle)
                 if (preferences.startPageShowNews) {
                     item(key = "news_category_strip") {
-                        NewsCategoryStrip(
-                            selectedCategory = selectedNewsCategory,
-                            onSelectCategory = onSelectNewsCategory,
-                            modifier = Modifier.padding(top = 8.dp)
-                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 24.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            NewsCategoryStrip(
+                                selectedCategory = selectedNewsCategory,
+                                onSelectCategory = onSelectNewsCategory,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Surface(
+                                onClick = { onToggleShowNews(false) },
+                                shape = RoundedCornerShape(50),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("start_hide_news_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.VisibilityOff,
+                                        contentDescription = "Turn off news feed",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = "Off",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     when {
@@ -637,18 +674,7 @@ fun StartPageView(
                             }
                         }
                         newsArticles.isNotEmpty() -> {
-                            val featured = newsArticles.first()
-                            val remaining = newsArticles.drop(1)
-
-                            item(key = "news_featured_${featured.id}") {
-                                FeaturedNewsCard(
-                                    article = featured,
-                                    onClick = { onNavigateUrl(featured.url) },
-                                    onLongClick = { selectedArticleForMenu = featured }
-                                )
-                            }
-
-                            items(remaining, key = { it.id }) { article ->
+                            items(newsArticles, key = { it.id }) { article ->
                                 CompactNewsCard(
                                     article = article,
                                     onClick = { onNavigateUrl(article.url) },

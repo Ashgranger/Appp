@@ -4,6 +4,7 @@ import android.net.Uri
 import android.webkit.WebResourceResponse
 import com.example.data.BrowserPreferencesState
 import java.io.ByteArrayInputStream
+import java.util.concurrent.ConcurrentHashMap
 
 data class SanitizedUrlResult(
     val cleanUrl: String,
@@ -51,6 +52,9 @@ class SwiftShieldEngine {
     @Volatile
     private var turboMode: Boolean = true
 
+    // Bounded lock-free cache for pure third-party domain block decisions (avoids repeated suffix walks on IO threads)
+    private val hostBlockCache = ConcurrentHashMap<String, Boolean>(512)
+
     init {
         rebuildActiveSet()
     }
@@ -93,6 +97,7 @@ class SwiftShieldEngine {
         if (blockAnnoyances) merged.addAll(BASELINE_ANNOYANCE_DOMAINS)
         merged.addAll(dynamicDomains)
         activeBlockSet = merged
+        hostBlockCache.clear()
     }
 
     fun isSiteProtected(pageHost: String?): Boolean {
@@ -178,12 +183,25 @@ class SwiftShieldEngine {
      */
     fun shouldBlock(requestUrl: String, pageHost: String?): Boolean {
         if (!globalEnabled) return false
+        val uri = runCatching { Uri.parse(requestUrl) }.getOrNull() ?: return false
+        return shouldBlock(uri, pageHost)
+    }
+
+    /**
+     * Fast-path overload accepting an already-parsed [Uri] from `WebResourceRequest.url`
+     * to avoid redundant URI parsing on every sub-resource request.
+     */
+    fun shouldBlock(uri: Uri, pageHost: String?): Boolean {
+        if (!globalEnabled) return false
+        val scheme = uri.scheme
+        if (scheme != null && !scheme.equals("http", true) && !scheme.equals("https", true)) {
+            return false
+        }
         val normalizedPageHost = pageHost?.let { normalizeHost(it) }.orEmpty()
         if (normalizedPageHost.isNotEmpty() && allowlistedHosts.contains(normalizedPageHost)) {
             return false
         }
 
-        val uri = runCatching { Uri.parse(requestUrl) }.getOrNull() ?: return false
         val reqHost = uri.host?.lowercase()?.removePrefix("www.") ?: return false
         val path = uri.path?.lowercase().orEmpty()
         val query = uri.query?.lowercase().orEmpty()
@@ -215,16 +233,27 @@ class SwiftShieldEngine {
             return false
         }
 
-        // O(domain labels) exact and parent-suffix domain check
-        if (matchesDomainSet(reqHost, activeBlockSet)) return true
-
-        // Subdomain prefix heuristics for aggressive third-party ad/tracker subdomains
-        val firstLabel = reqHost.substringBefore('.')
-        if (blockAds && firstLabel in AD_SUBDOMAIN_LABELS) {
-            return true
+        // Cached O(1) domain & subdomain check for third-party hosts
+        val cachedHostBlock = hostBlockCache[reqHost]
+        if (cachedHostBlock == true) return true
+        if (cachedHostBlock == null) {
+            val firstLabel = reqHost.substringBefore('.')
+            val hostBlocked = matchesDomainSet(reqHost, activeBlockSet) ||
+                (blockAds && firstLabel in AD_SUBDOMAIN_LABELS) ||
+                (blockTrackers && firstLabel in TRACKER_SUBDOMAIN_LABELS)
+            if (hostBlockCache.size > 2048) {
+                hostBlockCache.clear()
+            }
+            hostBlockCache[reqHost] = hostBlocked
+            if (hostBlocked) return true
         }
-        if (blockTrackers && firstLabel in TRACKER_SUBDOMAIN_LABELS) {
-            return true
+
+        // Fast skip for common static image/font/media extensions with no query params
+        if (query.isEmpty() && (path.endsWith(".woff2") || path.endsWith(".woff") || path.endsWith(".ttf") ||
+                path.endsWith(".webp") || path.endsWith(".avif") || path.endsWith(".png") ||
+                path.endsWith(".jpg") || path.endsWith(".jpeg") || path.endsWith(".mp4") || path.endsWith(".m3u8"))
+        ) {
+            return false
         }
 
         // URL path & script heuristics for third-party ad, VAST/VPAID video-ad, and tracker resources

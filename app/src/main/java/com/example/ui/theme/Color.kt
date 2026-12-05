@@ -2,30 +2,32 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Core Neutrals — Light
-val LightCanvas = Color(0xFFF6F8FC)
+// Core Neutrals — Light ("Frost Alabaster" crisp browser surfaces)
+val LightCanvas = Color(0xFFF6F7FA)
 val LightSurface = Color(0xFFFFFFFF)
-val LightSurfaceVariant = Color(0xFFEDF2F8)
-val LightSurfaceContainer = Color(0xFFF1F5FA)
-val LightInk = Color(0xFF0C1425)
-val LightInkMuted = Color(0xFF526077)
-val LightOutline = Color(0xFFC8D3E1)
-val LightOutlineSubtle = Color(0xFFE3EAF3)
+val LightSurfaceVariant = Color(0xFFEAEEF5)
+val LightSurfaceContainer = Color(0xFFF0F3F8)
+val LightSurfaceContainerHigh = Color(0xFFE5EAF2)
+val LightInk = Color(0xFF0F172A)
+val LightInkMuted = Color(0xFF526071)
+val LightOutline = Color(0xFFC2CDDC)
+val LightOutlineSubtle = Color(0xFFDFE5EE)
 
-// Core Neutrals — Dark
-val DarkCanvas = Color(0xFF090D16)
-val DarkSurface = Color(0xFF121A29)
-val DarkSurfaceVariant = Color(0xFF1A2538)
-val DarkSurfaceContainer = Color(0xFF151F31)
-val DarkInk = Color(0xFFF3F6FB)
-val DarkInkMuted = Color(0xFF94A3B8)
-val DarkOutline = Color(0xFF334155)
-val DarkOutlineSubtle = Color(0xFF223047)
+// Core Neutrals — Dark ("Carbon Obsidian" refined dark browser palette)
+val DarkCanvas = Color(0xFF0C0E14)
+val DarkSurface = Color(0xFF151922)
+val DarkSurfaceVariant = Color(0xFF1F2432)
+val DarkSurfaceContainer = Color(0xFF181C27)
+val DarkSurfaceContainerHigh = Color(0xFF23293A)
+val DarkInk = Color(0xFFF4F6FA)
+val DarkInkMuted = Color(0xFF98A2B6)
+val DarkOutline = Color(0xFF343C4F)
+val DarkOutlineSubtle = Color(0xFF252B3B)
 
 // Pure AMOLED Black
 val AmoledCanvas = Color(0xFF000000)
-val AmoledSurface = Color(0xFF0B0E16)
-val AmoledSurfaceVariant = Color(0xFF151B27)
+val AmoledSurface = Color(0xFF0C0E14)
+val AmoledSurfaceVariant = Color(0xFF171B26)
 
 // Shield & Telemetry Semantic Accents
 val ShieldEmerald = Color(0xFF10B981)
@@ -33,21 +35,22 @@ val ShieldEmeraldDark = Color(0xFF34D399)
 val WarningAmber = Color(0xFFF59E0B)
 val DangerCrimson = Color(0xFFEF4444)
 
-// Incognito Stealth Violet Palette
-val IncognitoCanvas = Color(0xFF0E0A17)
-val IncognitoSurface = Color(0xFF191227)
-val IncognitoSurfaceVariant = Color(0xFF251B3A)
-val IncognitoPrimary = Color(0xFFC084FC)
-val IncognitoOnPrimary = Color(0xFF22073D)
-val IncognitoPrimaryContainer = Color(0xFF3B225E)
-val IncognitoOnPrimaryContainer = Color(0xFFF5EBFF)
+// Incognito Velvet-Indigo Palette
+val IncognitoCanvas = Color(0xFF0D0A14)
+val IncognitoSurface = Color(0xFF171224)
+val IncognitoSurfaceVariant = Color(0xFF231B38)
+val IncognitoPrimary = Color(0xFFC490FF)
+val IncognitoOnPrimary = Color(0xFF21073B)
+val IncognitoPrimaryContainer = Color(0xFF3A225C)
+val IncognitoOnPrimaryContainer = Color(0xFFF4EBFF)
 val IncognitoInk = Color(0xFFF6F3FF)
-val IncognitoInkMuted = Color(0xFFA89AC7)
-val IncognitoOutline = Color(0xFF433263)
+val IncognitoInkMuted = Color(0xFFA89BC7)
+val IncognitoOutline = Color(0xFF433264)
 
-// 6 User-Selectable Accent Presets
+// 10 Curated Accent Presets (Dark Obsidian at top + vibrant daylight/jewel tones)
 enum class AccentPreset(
     val displayName: String,
+    val swatchColor: Color,
     val lightPrimary: Color,
     val lightContainer: Color,
     val lightOnContainer: Color,
@@ -55,58 +58,104 @@ enum class AccentPreset(
     val darkContainer: Color,
     val darkOnContainer: Color
 ) {
+    OBSIDIAN(
+        displayName = "Obsidian Dark",
+        swatchColor = Color(0xFF1A202E),
+        lightPrimary = Color(0xFF1E2433),
+        lightContainer = Color(0xFFE2E8F0),
+        lightOnContainer = Color(0xFF0F172A),
+        darkPrimary = Color(0xFFD0D9E8),
+        darkContainer = Color(0xFF252C3D),
+        darkOnContainer = Color(0xFFF1F5F9)
+    ),
     COBALT(
-        displayName = "Electric Cobalt",
+        displayName = "Sapphire",
+        swatchColor = Color(0xFF2563EB),
         lightPrimary = Color(0xFF2563EB),
         lightContainer = Color(0xFFDBEAFE),
-        lightOnContainer = Color(0xFF1E3A8A),
-        darkPrimary = Color(0xFF60A5FA),
-        darkContainer = Color(0xFF1E3A8A),
-        darkOnContainer = Color(0xFFDBEAFE)
+        lightOnContainer = Color(0xFF172F75),
+        darkPrimary = Color(0xFF6EA8FE),
+        darkContainer = Color(0xFF1B346E),
+        darkOnContainer = Color(0xFFDCEBFF)
     ),
-    EMERALD(
-        displayName = "Emerald Pulse",
-        lightPrimary = Color(0xFF059669),
-        lightContainer = Color(0xFFD1FAE5),
-        lightOnContainer = Color(0xFF064E3B),
-        darkPrimary = Color(0xFF34D399),
-        darkContainer = Color(0xFF065F46),
-        darkOnContainer = Color(0xFFD1FAE5)
+    SUNSET(
+        displayName = "Sunset Coral",
+        swatchColor = Color(0xFFEA580C),
+        lightPrimary = Color(0xFFEA580C),
+        lightContainer = Color(0xFFFFEDD5),
+        lightOnContainer = Color(0xFF7C2D12),
+        darkPrimary = Color(0xFFFB923C),
+        darkContainer = Color(0xFF6B2810),
+        darkOnContainer = Color(0xFFFFEDD5)
     ),
     CRIMSON(
-        displayName = "Crimson Spark",
+        displayName = "Velvet Rose",
+        swatchColor = Color(0xFFE11D48),
         lightPrimary = Color(0xFFE11D48),
         lightContainer = Color(0xFFFFE4E6),
         lightOnContainer = Color(0xFF881337),
         darkPrimary = Color(0xFFFB7185),
-        darkContainer = Color(0xFF881337),
+        darkContainer = Color(0xFF7A1434),
         darkOnContainer = Color(0xFFFFE4E6)
     ),
-    AMBER(
-        displayName = "Solar Amber",
-        lightPrimary = Color(0xFFD97706),
-        lightContainer = Color(0xFFFEF3C7),
-        lightOnContainer = Color(0xFF78350F),
-        darkPrimary = Color(0xFFFBBF24),
-        darkContainer = Color(0xFF78350F),
-        darkOnContainer = Color(0xFFFEF3C7)
+    ORCHID(
+        displayName = "Neon Orchid",
+        swatchColor = Color(0xFFC026D3),
+        lightPrimary = Color(0xFFC026D3),
+        lightContainer = Color(0xFFFAE8FF),
+        lightOnContainer = Color(0xFF701A75),
+        darkPrimary = Color(0xFFE879F9),
+        darkContainer = Color(0xFF5D1769),
+        darkOnContainer = Color(0xFFFAE8FF)
     ),
     VIOLET(
-        displayName = "Royal Violet",
-        lightPrimary = Color(0xFF7C3AED),
+        displayName = "Electric Indigo",
+        swatchColor = Color(0xFF6D28D9),
+        lightPrimary = Color(0xFF6D28D9),
         lightContainer = Color(0xFFEDE9FE),
         lightOnContainer = Color(0xFF4C1D95),
         darkPrimary = Color(0xFFA78BFA),
-        darkContainer = Color(0xFF4C1D95),
+        darkContainer = Color(0xFF3E1C7A),
         darkOnContainer = Color(0xFFEDE9FE)
     ),
+    SKY(
+        displayName = "Arctic Sky",
+        swatchColor = Color(0xFF0284C7),
+        lightPrimary = Color(0xFF0284C7),
+        lightContainer = Color(0xFFE0F2FE),
+        lightOnContainer = Color(0xFF0C4A6E),
+        darkPrimary = Color(0xFF38BDF8),
+        darkContainer = Color(0xFF0D4466),
+        darkOnContainer = Color(0xFFE0F2FE)
+    ),
     TEAL(
-        displayName = "Cyber Teal",
+        displayName = "Glacial Teal",
+        swatchColor = Color(0xFF0891B2),
         lightPrimary = Color(0xFF0891B2),
         lightContainer = Color(0xFFCFFAFE),
         lightOnContainer = Color(0xFF164E63),
         darkPrimary = Color(0xFF22D3EE),
-        darkContainer = Color(0xFF164E63),
+        darkContainer = Color(0xFF13485C),
         darkOnContainer = Color(0xFFCFFAFE)
+    ),
+    EMERALD(
+        displayName = "Mint Emerald",
+        swatchColor = Color(0xFF059669),
+        lightPrimary = Color(0xFF059669),
+        lightContainer = Color(0xFFD1FAE5),
+        lightOnContainer = Color(0xFF064E3B),
+        darkPrimary = Color(0xFF34D399),
+        darkContainer = Color(0xFF06543E),
+        darkOnContainer = Color(0xFFD1FAE5)
+    ),
+    AMBER(
+        displayName = "Royal Gold",
+        swatchColor = Color(0xFFD97706),
+        lightPrimary = Color(0xFFD97706),
+        lightContainer = Color(0xFFFEF3C7),
+        lightOnContainer = Color(0xFF78350F),
+        darkPrimary = Color(0xFFFBBF24),
+        darkContainer = Color(0xFF6B320E),
+        darkOnContainer = Color(0xFFFEF3C7)
     )
 }

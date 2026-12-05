@@ -216,15 +216,95 @@ class SwiftDownloadEngine(
         return dir
     }
 
-    private fun allocateUniqueFile(desiredName: String): File {
+    private fun parseContentDispositionFileName(contentDisposition: String?): String? {
+        if (contentDisposition.isNullOrBlank()) return null
+        // 1. RFC 5987 extended filename*=UTF-8''encoded-name
+        val extRegex = Regex("""filename\*\s*=\s*(?:[A-Za-z0-9_-]*'[^']*')([^;\r\n]+)""", RegexOption.IGNORE_CASE)
+        extRegex.find(contentDisposition)?.groupValues?.getOrNull(1)?.let { raw ->
+            val decoded = runCatching {
+                java.net.URLDecoder.decode(raw.trim().trim('"', '\''), "UTF-8")
+            }.getOrNull()
+            if (!decoded.isNullOrBlank()) return decoded
+        }
+        // 2. Quoted filename="..."
+        val quotedRegex = Regex("""filename\s*=\s*"([^"]+)"""", RegexOption.IGNORE_CASE)
+        quotedRegex.find(contentDisposition)?.groupValues?.getOrNull(1)?.let { raw ->
+            val trimmed = raw.trim()
+            if (trimmed.isNotBlank()) return trimmed
+        }
+        // 3. Unquoted filename=token
+        val plainRegex = Regex("""filename\s*=\s*([^;\r\n]+)""", RegexOption.IGNORE_CASE)
+        plainRegex.find(contentDisposition)?.groupValues?.getOrNull(1)?.let { raw ->
+            val trimmed = raw.trim().trim('"', '\'')
+            if (trimmed.isNotBlank()) return trimmed
+        }
+        return null
+    }
+
+    private fun resolveSmartFileName(
+        url: String,
+        contentDisposition: String?,
+        mimeType: String?
+    ): String {
+        val cleanMime = mimeType?.substringBefore(';')?.trim()?.lowercase()
+        val mimeExt = cleanMime
+            ?.takeIf { it.isNotBlank() && it != "application/octet-stream" }
+            ?.let { android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }
+            ?.takeIf { it.isNotBlank() }
+
+        val fromHeader = parseContentDispositionFileName(contentDisposition)
+        val fromUrlPath = runCatching {
+            val path = android.net.Uri.parse(url).lastPathSegment.orEmpty()
+            java.net.URLDecoder.decode(path, "UTF-8").substringBefore('?').substringBefore('#')
+        }.getOrNull()?.takeIf { it.isNotBlank() && !it.equals("download", true) && !it.equals("index", true) }
+
+        val rawCandidate = fromHeader
+            ?: fromUrlPath
+            ?: URLUtil.guessFileName(url, contentDisposition, cleanMime)
+
+        var safeName = File(rawCandidate).name
+            .replace(Regex("[\\\\/:*?\"<>|\\r\\n\\t]+"), "_")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .trimStart('.')
+            .take(120)
+
+        val lower = safeName.lowercase()
+        val isGeneric = safeName.isBlank() ||
+            lower == "download.bin" ||
+            lower == "download" ||
+            lower == "file.bin" ||
+            lower == "index.html" ||
+            lower.endsWith(".php") ||
+            lower.endsWith(".aspx")
+
+        if (isGeneric) {
+            val hostLabel = runCatching {
+                android.net.Uri.parse(url).host?.removePrefix("www.")?.substringBefore('.')
+            }.getOrNull()?.replace(Regex("[^a-zA-Z0-9_-]"), "")?.takeIf { it.isNotBlank() } ?: "fevro"
+            val stamp = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(java.util.Date())
+            val ext = mimeExt ?: "bin"
+            safeName = "${hostLabel}_download_$stamp.$ext"
+        } else {
+            val dotIdx = safeName.lastIndexOf('.')
+            val currentExt = if (dotIdx > 0 && dotIdx < safeName.lastIndex) safeName.substring(dotIdx + 1).lowercase() else ""
+            if ((currentExt.isBlank() || currentExt == "bin") && !mimeExt.isNullOrBlank()) {
+                val base = if (dotIdx > 0 && currentExt == "bin") safeName.substring(0, dotIdx) else safeName
+                safeName = "$base.$mimeExt"
+            }
+        }
+        return safeName
+    }
+
+    private fun allocateTargetFile(desiredName: String, allowOverwrite: Boolean): File {
         val baseOnly = File(desiredName).name
-        val safeName = baseOnly.replace(Regex("[^a-zA-Z0-9._\\- ]"), "_")
+        val safeName = baseOnly.replace(Regex("[^a-zA-Z0-9._\\- ()]"), "_")
             .trimStart('.')
             .ifBlank { "download.bin" }
         val dir = downloadsDir()
         val canonicalDir = dir.canonicalPath + File.separator
         var candidate = File(dir, safeName)
-        if (!candidate.exists()) {
+        if (allowOverwrite || !candidate.exists()) {
             require(candidate.canonicalPath.startsWith(canonicalDir)) { "Invalid download destination" }
             return candidate
         }
@@ -257,8 +337,29 @@ class SwiftDownloadEngine(
             ) {
                 return@launch
             }
-            val guessedName = URLUtil.guessFileName(cleanUrl, contentDisposition, mimeType)
-            val targetFile = runCatching { allocateUniqueFile(guessedName) }.getOrNull() ?: return@launch
+            val policy = currentPrefs.downloadDuplicatePolicy
+            val existingCompleted = downloadDao.findCompletedByUrl(cleanUrl)
+            if (existingCompleted != null && File(existingCompleted.localPath).exists()) {
+                when (policy) {
+                    com.example.data.DownloadDuplicatePolicy.SKIP_EXISTING -> {
+                        onStarted?.invoke("Already downloaded: ${existingCompleted.fileName}")
+                        return@launch
+                    }
+                    com.example.data.DownloadDuplicatePolicy.REPLACE -> {
+                        runCatching { File(existingCompleted.localPath).delete() }
+                        downloadDao.deleteById(existingCompleted.id)
+                    }
+                    com.example.data.DownloadDuplicatePolicy.AUTO_RENAME -> Unit
+                }
+            }
+
+            val smartName = resolveSmartFileName(cleanUrl, contentDisposition, mimeType)
+            val targetFile = runCatching {
+                allocateTargetFile(
+                    desiredName = smartName,
+                    allowOverwrite = policy == com.example.data.DownloadDuplicatePolicy.REPLACE
+                )
+            }.getOrNull() ?: return@launch
 
             val wifiBlocked = currentPrefs.downloadWifiOnly && !isOnUnmeteredOrWifi()
             val initialStatus = if (wifiBlocked) DownloadStatus.PAUSED.name else DownloadStatus.QUEUED.name
@@ -502,6 +603,40 @@ class SwiftDownloadEngine(
 
                     val isResumedPartial = response.code == 206 && existingBytes > 0L
                     val startOffset = if (isResumedPartial) existingBytes else 0L
+                    var activeFile = file
+                    var activeFileName = transfer.fileName
+
+                    // Smart live response auto-naming: refine filename/extension from final HTTP headers
+                    if (!isResumedPartial) {
+                        val respDisposition = response.header("Content-Disposition")
+                        val respMime = response.header("Content-Type")?.substringBefore(';')?.trim()
+                        val finalUrl = response.request.url.toString()
+                        val refinedName = resolveSmartFileName(finalUrl, respDisposition, respMime)
+                        val shouldRefine = !respDisposition.isNullOrBlank() ||
+                            activeFileName.endsWith(".bin", true) ||
+                            activeFileName.endsWith(".php", true) ||
+                            !activeFileName.contains('.')
+                        if (shouldRefine && !refinedName.equals(activeFileName, ignoreCase = true)) {
+                            val refinedTarget = runCatching {
+                                allocateTargetFile(
+                                    desiredName = refinedName,
+                                    allowOverwrite = currentPrefs.downloadDuplicatePolicy == com.example.data.DownloadDuplicatePolicy.REPLACE
+                                )
+                            }.getOrNull()
+                            if (refinedTarget != null) {
+                                activeFile = refinedTarget
+                                activeFileName = refinedTarget.name
+                                downloadDao.updateFileMetadata(
+                                    id = id,
+                                    fileName = activeFileName,
+                                    localPath = activeFile.absolutePath,
+                                    mimeType = respMime?.takeIf { it.isNotBlank() } ?: "application/octet-stream"
+                                )
+                                activeSnapshots[id] = ActiveTransferSnapshot(fileName = activeFileName)
+                            }
+                        }
+                    }
+
                     val contentLength = body.contentLength()
                     val totalBytes = if (contentLength > 0L) startOffset + contentLength else -1L
 
@@ -513,7 +648,7 @@ class SwiftDownloadEngine(
                     var bytesSinceLastEmit = 0L
 
                     body.byteStream().use { input ->
-                        FileOutputStream(file, isResumedPartial).use { output ->
+                        FileOutputStream(activeFile, isResumedPartial).use { output ->
                             var lastWifiCheck = System.currentTimeMillis()
                             while (isActive) {
                                 val read = input.read(buffer)
@@ -582,7 +717,7 @@ class SwiftDownloadEngine(
                         status = DownloadStatus.COMPLETED.name
                     )
                     clearSpeed(id)
-                    SwiftDownloadForegroundService.notifyDownloadCompleted(context, transfer.fileName)
+                    SwiftDownloadForegroundService.notifyDownloadCompleted(context, activeFileName)
                 }
             } catch (ce: CancellationException) {
                 val nextStatus = when {

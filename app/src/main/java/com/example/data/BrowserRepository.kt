@@ -204,8 +204,15 @@ class BrowserRepository(
         filterDao.setSubscriptionEnabled(id, enabled)
     }
 
-    suspend fun addCustomFilterSubscription(name: String, url: String): FilterSubscriptionEntity {
-        val cleanUrl = if (url.startsWith("http://") || url.startsWith("https://")) url.trim() else "https://${url.trim()}"
+    suspend fun addCustomFilterSubscription(name: String, url: String): FilterSubscriptionEntity? {
+        val trimmed = url.trim()
+        val cleanUrl = when {
+            trimmed.startsWith("https://", ignoreCase = true) -> trimmed
+            trimmed.startsWith("http://", ignoreCase = true) -> "https://" + trimmed.substring(7)
+            trimmed.contains("://") -> return null
+            else -> "https://$trimmed"
+        }
+        if (!SecureDnsResolver.isPublicRemoteHttpsUrl(cleanUrl)) return null
         val entity = FilterSubscriptionEntity(
             id = "custom_${UUID.randomUUID().toString().take(8)}",
             name = name.trim().ifBlank { "Custom Filter List" },
@@ -234,8 +241,9 @@ class BrowserRepository(
             if (respectWifiOnly && wifiOnlyEnabled && !isOnWifi()) {
                 return@withContext FilterUpdateSummary(0, 0, listOf("Skipped (Wi-Fi only enabled)"))
             }
+            val maxFilterListBytes = 5 * 1024 * 1024
             val subs = filterDao.getSubscriptions().filter {
-                it.isEnabled && it.sourceUrl.startsWith("https://", ignoreCase = true)
+                it.isEnabled && SecureDnsResolver.isPublicRemoteHttpsUrl(it.sourceUrl)
             }
             var updatedCount = 0
             var totalRules = 0
@@ -248,8 +256,20 @@ class BrowserRepository(
                         .header("User-Agent", "Browser-Shield/1.0")
                         .build()
                     httpClient.newCall(req).execute().use { response ->
-                        if (response.isSuccessful) {
-                            val bodyText = response.body?.string().orEmpty()
+                        if (response.isSuccessful && SecureDnsResolver.isPublicRemoteHttpsUrl(response.request.url.toString())) {
+                            val bodyText = response.body?.byteStream()?.use { stream ->
+                                val out = java.io.ByteArrayOutputStream()
+                                val buf = ByteArray(8192)
+                                var total = 0
+                                while (true) {
+                                    val read = stream.read(buf)
+                                    if (read < 0) break
+                                    total += read
+                                    if (total > maxFilterListBytes) break
+                                    out.write(buf, 0, read)
+                                }
+                                out.toString(Charsets.UTF_8.name())
+                            }.orEmpty()
                             val domains = SwiftShieldEngine.parseFilterListText(bodyText, maxRules = 12000)
                             if (domains.isNotEmpty()) {
                                 filterDao.replaceSubscriptionRules(
@@ -293,18 +313,20 @@ class BrowserRepository(
     }
 
     // --- Custom Search Engines ---
-    suspend fun addCustomSearchEngine(name: String, templateUrl: String): SearchEngine {
+    suspend fun addCustomSearchEngine(name: String, templateUrl: String): SearchEngine? {
+        val raw = templateUrl.trim()
+        if (raw.isBlank()) return null
+        val lower = raw.lowercase()
+        val hasScheme = raw.contains(":") && !raw.startsWith("http://", true) && !raw.startsWith("https://", true) &&
+            Regex("^[a-z][a-z0-9+.-]*:.*").matches(lower)
+        if (hasScheme) return null
+        val normalizedTemplate = if (raw.contains("{query}")) raw else "$raw{query}"
+        val fullUrl = when {
+            normalizedTemplate.startsWith("https://", ignoreCase = true) -> normalizedTemplate
+            normalizedTemplate.startsWith("http://", ignoreCase = true) -> normalizedTemplate
+            else -> "https://$normalizedTemplate"
+        }
         val id = "custom_${UUID.randomUUID().toString().take(8)}"
-        val normalizedTemplate = if (templateUrl.contains("{query}")) {
-            templateUrl.trim()
-        } else {
-            "${templateUrl.trim()}{query}"
-        }
-        val fullUrl = if (normalizedTemplate.startsWith("http://") || normalizedTemplate.startsWith("https://")) {
-            normalizedTemplate
-        } else {
-            "https://$normalizedTemplate"
-        }
         customEngineDao.upsert(CustomSearchEngineEntity(id = id, name = name.trim(), searchUrlTemplate = fullUrl))
         return SearchEngine(id = id, name = name.trim(), searchUrlTemplate = fullUrl, isCustom = true)
     }

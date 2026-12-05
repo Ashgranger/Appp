@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.CheckBox
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
@@ -138,6 +139,7 @@ fun TabSwitcherScreen(
     onCloseOthers: () -> Unit,
     onCloseAll: () -> Unit,
     onCreateGroup: (name: String, color: TabGroupColor, tabIds: Set<String>, isIncognito: Boolean) -> Unit,
+    onAutoGroupBySite: (isIncognito: Boolean) -> Unit = {},
     onAssignTabToGroup: (tabId: String, groupId: String?) -> Unit,
     onRenameRecolorGroup: (groupId: String, name: String, color: TabGroupColor) -> Unit,
     onToggleGroupCollapsed: (groupId: String) -> Unit,
@@ -270,6 +272,14 @@ fun TabSwitcherScreen(
                                                 setOfNotNull(segmentTabs.firstOrNull { it.id == activeTabId }?.id ?: segmentTabs.firstOrNull()?.id)
                                             }
                                             showCreateGroupDialog = true
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Auto-group Tabs by Site") },
+                                        leadingIcon = { Icon(Icons.Filled.AutoAwesome, contentDescription = null) },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            onAutoGroupBySite(isIncognitoSegment)
                                         }
                                     )
                                     DropdownMenuItem(
@@ -437,6 +447,33 @@ fun TabSwitcherScreen(
                                     text = "New",
                                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                     color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
+                        }
+
+                        // One-tap Auto-group by site pill
+                        Surface(
+                            onClick = { onAutoGroupBySite(isIncognitoSegment) },
+                            shape = RoundedCornerShape(50),
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f)),
+                            modifier = Modifier.testTag("tab_auto_group_site_chip")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.AutoAwesome,
+                                    contentDescription = "Auto-group by site",
+                                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "Auto-group",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer
                                 )
                             }
                         }

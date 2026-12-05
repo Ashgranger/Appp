@@ -85,6 +85,12 @@ interface DownloadDao {
     @Query("UPDATE downloads SET status = :status, errorMessage = :errorMessage WHERE id = :id")
     suspend fun updateStatus(id: Long, status: String, errorMessage: String = "")
 
+    @Query("UPDATE downloads SET fileName = :fileName, localPath = :localPath, mimeType = :mimeType WHERE id = :id")
+    suspend fun updateFileMetadata(id: Long, fileName: String, localPath: String, mimeType: String)
+
+    @Query("SELECT * FROM downloads WHERE url = :url AND status = 'COMPLETED' ORDER BY timestamp DESC LIMIT 1")
+    suspend fun findCompletedByUrl(url: String): DownloadEntity?
+
     @Query("SELECT * FROM downloads")
     suspend fun getAllOnce(): List<DownloadEntity>
 

@@ -34,24 +34,38 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoStories
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.LocalFireDepartment
+import androidx.compose.material.icons.rounded.MenuBook
+import androidx.compose.material.icons.rounded.Navigation
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
-import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -64,6 +78,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
@@ -183,19 +199,70 @@ fun CustomizationScreen(
                         }
                     }
 
-                    ScrollableTabRow(
-                        selectedTabIndex = section.ordinal,
-                        edgePadding = 12.dp
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         CustomizationSection.entries.forEach { sec ->
-                            Tab(
-                                selected = section == sec,
+                            val selected = section == sec
+                            val tabIcon = when (sec) {
+                                CustomizationSection.THEME -> Icons.Rounded.Palette
+                                CustomizationSection.START_PAGE -> Icons.Rounded.Home
+                                CustomizationSection.NAVIGATION -> Icons.Rounded.Navigation
+                                CustomizationSection.READER -> Icons.Rounded.MenuBook
+                            }
+                            Surface(
                                 onClick = { onSectionChange(sec) },
-                                text = { Text(strings.customizationTabLabel(sec)) },
+                                shape = RoundedCornerShape(50),
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+                                },
+                                border = if (selected) null else BorderStroke(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                                ),
                                 modifier = Modifier.testTag("customization_tab_${sec.name.lowercase()}")
-                            )
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = tabIcon,
+                                        contentDescription = null,
+                                        tint = if (selected) {
+                                            MaterialTheme.colorScheme.onPrimary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = strings.customizationTabLabel(sec),
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                        ),
+                                        color = if (selected) {
+                                            MaterialTheme.colorScheme.onPrimary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        maxLines = 1
+                                    )
+                                }
+                            }
                         }
                     }
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                    )
                 }
             }
         }
@@ -222,25 +289,77 @@ fun CustomizationScreen(
 
                         item { SettingsSectionTitle("Theme Mode") }
                         item {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            val orderedModes = listOf(
+                                ThemeMode.DARK,
+                                ThemeMode.AMOLED,
+                                ThemeMode.SYSTEM,
+                                ThemeMode.LIGHT
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(20.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f)),
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                ThemeMode.entries.forEach { mode ->
-                                    FilterChip(
-                                        selected = preferences.themeMode == mode,
-                                        onClick = { onUpdatePreferences { it.copy(themeMode = mode) } },
-                                        label = {
-                                            Text(
-                                                text = if (mode == ThemeMode.AMOLED) "AMOLED" else mode.label,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                maxLines = 1
-                                            )
-                                        },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("theme_mode_${mode.name.lowercase()}")
-                                    )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    orderedModes.forEach { mode ->
+                                        val selected = preferences.themeMode == mode
+                                        val modeIcon = when (mode) {
+                                            ThemeMode.DARK -> Icons.Rounded.DarkMode
+                                            ThemeMode.AMOLED -> Icons.Rounded.AutoAwesome
+                                            ThemeMode.SYSTEM -> Icons.Rounded.PhoneAndroid
+                                            ThemeMode.LIGHT -> Icons.Rounded.LightMode
+                                        }
+                                        Surface(
+                                            onClick = { onUpdatePreferences { it.copy(themeMode = mode) } },
+                                            shape = RoundedCornerShape(14.dp),
+                                            color = if (selected) {
+                                                MaterialTheme.colorScheme.primaryContainer
+                                            } else {
+                                                Color.Transparent
+                                            },
+                                            border = if (selected) {
+                                                BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f))
+                                            } else null,
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("theme_mode_${mode.name.lowercase()}")
+                                        ) {
+                                            Column(
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                                modifier = Modifier.padding(vertical = 10.dp, horizontal = 4.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = modeIcon,
+                                                    contentDescription = mode.label,
+                                                    tint = if (selected) {
+                                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                                    } else {
+                                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                                    },
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Text(
+                                                    text = if (mode == ThemeMode.AMOLED) "AMOLED" else mode.label,
+                                                    style = MaterialTheme.typography.labelSmall.copy(
+                                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                                    ),
+                                                    color = if (selected) {
+                                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                                    } else {
+                                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                                    },
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -260,61 +379,124 @@ fun CustomizationScreen(
                         item { SettingsSectionTitle("Accent Palette") }
                         item {
                             Surface(
-                                shape = RoundedCornerShape(18.dp),
+                                shape = RoundedCornerShape(20.dp),
                                 color = MaterialTheme.colorScheme.surface,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f)),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Row(
+                                Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(horizontal = 12.dp, vertical = 14.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
-                                    AccentPreset.entries.forEach { preset ->
-                                        val selected = preferences.accentPreset == preset && !preferences.useDynamicColor
-                                        Column(
-                                            horizontalAlignment = Alignment.CenterHorizontally,
-                                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .clickable {
-                                                    onUpdatePreferences {
-                                                        it.copy(accentPreset = preset, useDynamicColor = false)
-                                                    }
-                                                }
-                                                .padding(4.dp)
-                                                .testTag("accent_${preset.name.lowercase()}")
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 4.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "Active Accent",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Surface(
+                                            shape = RoundedCornerShape(50),
+                                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.8f)
                                         ) {
-                                            Box(
-                                                contentAlignment = Alignment.Center,
-                                                modifier = Modifier
-                                                    .size(42.dp)
-                                                    .clip(CircleShape)
-                                                    .background(preset.lightPrimary)
-                                                    .then(
-                                                        if (selected) Modifier.border(
-                                                            3.dp,
-                                                            MaterialTheme.colorScheme.onBackground,
-                                                            CircleShape
-                                                        ) else Modifier
-                                                    )
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                                             ) {
-                                                if (selected) {
-                                                    Icon(
-                                                        imageVector = Icons.Rounded.Check,
-                                                        contentDescription = preset.displayName,
-                                                        tint = Color.White,
-                                                        modifier = Modifier.size(20.dp)
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(9.dp)
+                                                        .clip(CircleShape)
+                                                        .background(preferences.accentPreset.swatchColor)
+                                                        .border(
+                                                            1.dp,
+                                                            MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.45f),
+                                                            CircleShape
+                                                        )
+                                                )
+                                                Text(
+                                                    text = if (preferences.useDynamicColor) {
+                                                        "Dynamic You"
+                                                    } else {
+                                                        preferences.accentPreset.displayName
+                                                    },
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    AccentPreset.entries.chunked(5).forEach { rowPresets ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceEvenly
+                                        ) {
+                                            rowPresets.forEach { preset ->
+                                                val selected = preferences.accentPreset == preset && !preferences.useDynamicColor
+                                                val isDarkSwatch = preset == AccentPreset.OBSIDIAN
+                                                Column(
+                                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .clip(RoundedCornerShape(14.dp))
+                                                        .clickable {
+                                                            onUpdatePreferences {
+                                                                it.copy(accentPreset = preset, useDynamicColor = false)
+                                                            }
+                                                        }
+                                                        .padding(vertical = 4.dp, horizontal = 2.dp)
+                                                        .testTag("accent_${preset.name.lowercase()}")
+                                                ) {
+                                                    Box(
+                                                        contentAlignment = Alignment.Center,
+                                                        modifier = Modifier
+                                                            .size(42.dp)
+                                                            .clip(CircleShape)
+                                                            .background(preset.swatchColor)
+                                                            .border(
+                                                                width = if (selected) 2.5.dp else if (isDarkSwatch) 1.5.dp else 1.dp,
+                                                                color = when {
+                                                                    selected -> MaterialTheme.colorScheme.onBackground
+                                                                    isDarkSwatch -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+                                                                    else -> Color.White.copy(alpha = 0.2f)
+                                                                },
+                                                                shape = CircleShape
+                                                            )
+                                                    ) {
+                                                        if (selected) {
+                                                            Icon(
+                                                                imageVector = Icons.Rounded.Check,
+                                                                contentDescription = preset.displayName,
+                                                                tint = if (preset.swatchColor.luminance() > 0.6f) Color.Black else Color.White,
+                                                                modifier = Modifier.size(19.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                    Text(
+                                                        text = preset.displayName.substringBefore(" "),
+                                                        style = MaterialTheme.typography.labelSmall.copy(
+                                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                                        ),
+                                                        color = if (selected) {
+                                                            MaterialTheme.colorScheme.primary
+                                                        } else {
+                                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                                        },
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
                                                     )
                                                 }
                                             }
-                                            Text(
-                                                text = preset.displayName.substringBefore(" "),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1
-                                            )
                                         }
                                     }
                                 }
@@ -475,13 +657,17 @@ fun CustomizationScreen(
                             }
                         }
 
-                        item { SettingsSectionTitle("Dark Web Pages") }
+                        item { SettingsSectionTitle("Web Page Dark Mode") }
                         item {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 DarkWebpageMode.entries.forEach { mode ->
                                     SelectableOptionCard(
-                                        title = mode.label,
-                                        subtitle = mode.subtitle,
+                                        title = if (mode == DarkWebpageMode.ALWAYS) "Force Dark (Always)" else mode.label,
+                                        subtitle = if (mode == DarkWebpageMode.ALWAYS) {
+                                            "Force all websites into dark theme regardless of their own CSS"
+                                        } else {
+                                            mode.subtitle
+                                        },
                                         selected = preferences.darkWebpageMode == mode,
                                         onClick = {
                                             onUpdatePreferences {
@@ -495,26 +681,6 @@ fun CustomizationScreen(
                                     )
                                 }
                             }
-                        }
-                        item {
-                            SettingSwitchRow(
-                                title = "Force Dark Mode",
-                                subtitle = "Force all websites into dark theme regardless of their own CSS",
-                                checked = preferences.forceDarkWebPages,
-                                onCheckedChange = { enabled ->
-                                    onUpdatePreferences {
-                                        it.copy(
-                                            forceDarkWebPages = enabled,
-                                            darkWebpageMode = when {
-                                                enabled -> DarkWebpageMode.ALWAYS
-                                                it.darkWebpageMode == DarkWebpageMode.ALWAYS -> DarkWebpageMode.AUTO
-                                                else -> it.darkWebpageMode
-                                            }
-                                        )
-                                    }
-                                },
-                                tag = "custom_force_dark_mode"
-                            )
                         }
                     }
 
@@ -724,12 +890,27 @@ fun CustomizationScreen(
                                     verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     Text(
-                                        text = "Choose up to 2 quick buttons displayed next to the address bar while browsing.",
+                                        text = "Pick up to 2 quick action buttons to display right next to the address bar.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
+                                    val iconForAction: (ToolbarShortcutAction) -> ImageVector = { action ->
+                                        when (action) {
+                                            ToolbarShortcutAction.NONE -> Icons.Rounded.Block
+                                            ToolbarShortcutAction.NEW_TAB -> Icons.Rounded.Add
+                                            ToolbarShortcutAction.READER_MODE -> Icons.Rounded.AutoStories
+                                            ToolbarShortcutAction.SHARE -> Icons.Rounded.Share
+                                            ToolbarShortcutAction.TRANSLATE -> Icons.Rounded.Translate
+                                            ToolbarShortcutAction.BURN_SESSION -> Icons.Rounded.LocalFireDepartment
+                                            ToolbarShortcutAction.HOME -> Icons.Rounded.Home
+                                            ToolbarShortcutAction.BOOKMARK -> Icons.Rounded.Bookmark
+                                            ToolbarShortcutAction.DOWNLOADS -> Icons.Rounded.Download
+                                            ToolbarShortcutAction.FIND_IN_PAGE -> Icons.Rounded.Search
+                                            ToolbarShortcutAction.INCOGNITO -> Icons.Rounded.VisibilityOff
+                                        }
+                                    }
                                     Text(
-                                        text = "Shortcut 1 (${preferences.toolbarQuickAction1.label})",
+                                        text = "Button 1 • ${preferences.toolbarQuickAction1.label}",
                                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
@@ -743,13 +924,20 @@ fun CustomizationScreen(
                                             FilterChip(
                                                 selected = preferences.toolbarQuickAction1 == action,
                                                 onClick = { onUpdatePreferences { it.copy(toolbarQuickAction1 = action) } },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        imageVector = iconForAction(action),
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                },
                                                 label = { Text(action.label) },
                                                 modifier = Modifier.testTag("custom_shortcut_1_${action.name.lowercase()}")
                                             )
                                         }
                                     }
                                     Text(
-                                        text = "Shortcut 2 (${preferences.toolbarQuickAction2.label})",
+                                        text = "Button 2 • ${preferences.toolbarQuickAction2.label}",
                                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
@@ -763,6 +951,13 @@ fun CustomizationScreen(
                                             FilterChip(
                                                 selected = preferences.toolbarQuickAction2 == action,
                                                 onClick = { onUpdatePreferences { it.copy(toolbarQuickAction2 = action) } },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        imageVector = iconForAction(action),
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                },
                                                 label = { Text(action.label) },
                                                 modifier = Modifier.testTag("custom_shortcut_2_${action.name.lowercase()}")
                                             )
@@ -944,13 +1139,13 @@ fun CustomizationScreen(
 private fun BrowserAppearancePreviewCard(preferences: BrowserPreferencesState) {
     val isTopBar = preferences.omniboxPosition == OmniboxPosition.TOP
     val accent = MaterialTheme.colorScheme.primary
-    val pageBg = if (preferences.forceDarkWebPages) Color(0xFF10131A) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-    val pageLine = if (preferences.forceDarkWebPages) Color(0xFF334155) else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f)
+    val hasWallpaper = preferences.startPageWallpaper != StartPageWallpaper.NONE
 
     Surface(
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(22.dp),
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f)),
+        tonalElevation = 1.dp,
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
@@ -958,96 +1153,131 @@ private fun BrowserAppearancePreviewCard(preferences: BrowserPreferencesState) {
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.AutoAwesome,
-                    contentDescription = null,
-                    tint = accent,
-                    modifier = Modifier.size(16.dp)
-                )
-                Text(
-                    text = "Live Chrome Preview • ${preferences.themeMode.label}",
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                    color = accent
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "Live preview",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.8f)
+                ) {
+                    Text(
+                        text = "${preferences.themeMode.label} • ${preferences.startPageWallpaper.label}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                    )
+                }
             }
 
-            // Miniature Phone Browser Mock
+            // Miniature Browser Preview with Active Wallpaper & Chrome Position
             Surface(
                 shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.background,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    val miniOmnibox: @Composable () -> Unit = {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(MaterialTheme.colorScheme.surface)
-                                .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
-                                .padding(horizontal = 10.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(accent)
-                            )
-                            Text(
-                                text = "fevro.browser",
-                                style = MonoCodeStyle,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .size(16.dp)
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .border(1.5.dp, accent, RoundedCornerShape(4.dp))
-                            )
-                        }
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    if (hasWallpaper) {
+                        StartPageWallpaperBackdrop(
+                            wallpaper = preferences.startPageWallpaper,
+                            customUri = preferences.customWallpaperUri,
+                            dimAlpha = (preferences.wallpaperDimAmount / 100f).coerceIn(0f, 0.72f),
+                            modifier = Modifier.matchParentSize()
+                        )
                     }
-
-                    if (isTopBar) miniOmnibox()
-
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(pageBg)
                             .padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(0.55f)
-                                .height(10.dp)
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(accent.copy(alpha = 0.65f))
-                        )
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(0.92f)
-                                .height(7.dp)
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(pageLine)
-                        )
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(0.74f)
-                                .height(7.dp)
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(pageLine)
-                        )
-                    }
+                        val miniOmnibox: @Composable () -> Unit = {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.94f))
+                                    .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(accent)
+                                )
+                                Text(
+                                    text = "fevro.browser",
+                                    style = MonoCodeStyle,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(16.dp)
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .border(1.5.dp, accent, RoundedCornerShape(5.dp))
+                                )
+                            }
+                        }
 
-                    if (!isTopBar) miniOmnibox()
+                        if (isTopBar) miniOmnibox()
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(
+                                    if (hasWallpaper) Color.Black.copy(alpha = 0.24f)
+                                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                                )
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(0.45f)
+                                    .height(9.dp)
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(if (hasWallpaper) Color.White.copy(alpha = 0.88f) else accent.copy(alpha = 0.75f))
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                repeat(4) {
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(22.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(
+                                                if (hasWallpaper) Color.White.copy(alpha = 0.16f)
+                                                else MaterialTheme.colorScheme.surface.copy(alpha = 0.7f)
+                                            )
+                                    )
+                                }
+                            }
+                        }
+
+                        if (!isTopBar) miniOmnibox()
+                    }
                 }
             }
         }
@@ -1097,11 +1327,27 @@ private fun ReaderStylePreviewCard(preferences: BrowserPreferencesState) {
 
 @Composable
 internal fun SettingsSectionTitle(title: String) {
-    Text(
-        text = title,
-        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-        color = MaterialTheme.colorScheme.primary
-    )
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.padding(top = 6.dp, start = 2.dp, bottom = 2.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .width(3.dp)
+                .height(14.dp)
+                .clip(RoundedCornerShape(50))
+                .background(MaterialTheme.colorScheme.primary)
+        )
+        Text(
+            text = title.uppercase(),
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.8.sp
+            ),
+            color = MaterialTheme.colorScheme.primary
+        )
+    }
 }
 
 @Composable
@@ -1113,27 +1359,42 @@ internal fun SettingSwitchRow(
     tag: String? = null
 ) {
     Surface(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        tonalElevation = 1.dp,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (checked) {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
+            } else {
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f)
+            }
+        ),
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable { onCheckedChange(!checked) }
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+                .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleSmall)
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
                 Text(
-                    subtitle,
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(12.dp))
             Switch(
                 checked = checked,
                 onCheckedChange = onCheckedChange,
@@ -1153,11 +1414,20 @@ internal fun SelectableOptionCard(
 ) {
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(16.dp),
-        color = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f) else MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(20.dp),
+        color = if (selected) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+        } else {
+            MaterialTheme.colorScheme.surface
+        },
+        tonalElevation = if (selected) 2.dp else 1.dp,
         border = BorderStroke(
             width = if (selected) 1.5.dp else 1.dp,
-            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+            color = if (selected) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f)
+            }
         ),
         modifier = Modifier
             .fillMaxWidth()
@@ -1166,19 +1436,47 @@ internal fun SelectableOptionCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleSmall)
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
                 Text(
-                    subtitle,
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            if (selected) {
-                Icon(Icons.Rounded.Check, contentDescription = "Selected", tint = MaterialTheme.colorScheme.primary)
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(24.dp)
+                    .clip(CircleShape)
+                    .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent)
+                    .border(
+                        width = 1.5.dp,
+                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                        shape = CircleShape
+                    )
+            ) {
+                if (selected) {
+                    Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = "Selected",
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
             }
         }
     }

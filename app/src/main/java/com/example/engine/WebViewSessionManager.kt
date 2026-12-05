@@ -102,6 +102,8 @@ class WebViewSessionManager(
     private val pool = ConcurrentHashMap<String, WebView>()
     private val pageStartTimestamps = ConcurrentHashMap<String, Long>()
     private val currentHostByTab = ConcurrentHashMap<String, String>()
+    private val currentPageUrlByTab = ConcurrentHashMap<String, String>()
+    private val lastPasswordSubmitAtByTab = ConcurrentHashMap<String, Long>()
     private val earlyInjectedUrlByTab = ConcurrentHashMap<String, String>()
     private val incognitoVisitedHosts = ConcurrentHashMap.newKeySet<String>()
     private val sitePermissionsByHost = ConcurrentHashMap<String, SitePermissionEntity>()
@@ -377,7 +379,11 @@ class WebViewSessionManager(
 
     fun loadLocalHtml(tabId: String, isIncognito: Boolean, isDesktopMode: Boolean, textZoomPercent: Int, html: String) {
         val wv = getOrCreateWebView(tabId, isIncognito, isDesktopMode, textZoomPercent)
-        wv.loadDataWithBaseURL("https://local-file.invalid/", html, "text/html", "UTF-8", null)
+        // Sandbox untrusted local HTML files: disable script execution and use an opaque origin
+        currentHostByTab.remove(tabId)
+        currentPageUrlByTab.remove(tabId)
+        wv.settings.javaScriptEnabled = false
+        wv.loadDataWithBaseURL("about:blank", html, "text/html", "UTF-8", null)
     }
 
     private fun cancelPendingCallbacksForTab(tabId: String) {
@@ -398,17 +404,27 @@ class WebViewSessionManager(
 
     fun controlWebMedia(tabId: String, command: BrowserMediaCommand) {
         val wv = pool[tabId] ?: return
+        val pickVideoFn =
+            "function pick(){var all=Array.from(document.querySelectorAll('video,audio'));" +
+                "return document.querySelector('video[data-fevro-pip=\"1\"]')||" +
+                "all.find(function(e){return !e.paused&&!e.ended&&e.readyState>0;})||" +
+                "all.find(function(e){return e.tagName==='VIDEO'&&e.readyState>0;})||" +
+                "all.find(function(e){return e.readyState>0;})||all[0];}"
         val js = when (command) {
             BrowserMediaCommand.PLAY ->
-                "(function(){var m=Array.from(document.querySelectorAll('video,audio')).find(function(e){return e.readyState>0;})||document.querySelector('video,audio');if(m){m.play().catch(function(){});}})();"
+                "(function(){$pickVideoFn var m=pick();if(m){m.play().catch(function(){});}})();"
             BrowserMediaCommand.PAUSE ->
                 "(function(){document.querySelectorAll('video,audio').forEach(function(e){try{e.pause();}catch(_){}});})();"
             BrowserMediaCommand.TOGGLE_PLAY_PAUSE ->
-                "(function(){var m=Array.from(document.querySelectorAll('video,audio')).find(function(e){return !e.paused;})||document.querySelector('video,audio');if(m){if(m.paused){m.play().catch(function(){});}else{m.pause();}}})();"
+                "(function(){$pickVideoFn var m=pick();if(m){if(m.paused){m.play().catch(function(){});}else{m.pause();}}})();"
             BrowserMediaCommand.NEXT ->
-                "(function(){var m=Array.from(document.querySelectorAll('video,audio')).find(function(e){return e.readyState>0;});if(m&&isFinite(m.duration)){m.currentTime=Math.min(m.duration,m.currentTime+15);}})();"
+                "(function(){$pickVideoFn var m=pick();if(m){var d=isFinite(m.duration)?m.duration:(m.currentTime+15);m.currentTime=Math.min(d,m.currentTime+15);}})();"
             BrowserMediaCommand.PREVIOUS ->
-                "(function(){var m=Array.from(document.querySelectorAll('video,audio')).find(function(e){return e.readyState>0;});if(m){m.currentTime=Math.max(0,m.currentTime-15);}})();"
+                "(function(){$pickVideoFn var m=pick();if(m){m.currentTime=Math.max(0,m.currentTime-15);}})();"
+            BrowserMediaCommand.SEEK_FORWARD ->
+                "(function(){$pickVideoFn var m=pick();if(m){var d=isFinite(m.duration)?m.duration:(m.currentTime+10);m.currentTime=Math.min(d,m.currentTime+10);}})();"
+            BrowserMediaCommand.SEEK_BACKWARD ->
+                "(function(){$pickVideoFn var m=pick();if(m){m.currentTime=Math.max(0,m.currentTime-10);}})();"
             BrowserMediaCommand.STOP -> {
                 mediaActiveTabIds.remove(tabId)
                 (wv as? BackgroundAudioWebView)?.keepPlayingInBackground = false
@@ -417,6 +433,27 @@ class WebViewSessionManager(
         }
         wv.post { wv.evaluateJavascript(js, null) }
     }
+
+    /**
+     * Optimizes an active tab's WebView for Picture-in-Picture mode: keeps rendering timers alive,
+     * pins the active HTML5 <video> cleanly into the floating viewport, and resumes playback if the
+     * site paused during the window resize transition.
+     */
+    fun setPipModeForTab(tabId: String, inPip: Boolean) {
+        val wv = pool[tabId] ?: return
+        wv.post {
+            if (inPip) {
+                (wv as? BackgroundAudioWebView)?.keepPlayingInBackground = true
+                wv.onResume()
+                wv.resumeTimers()
+                wv.evaluateJavascript(ENTER_PIP_VIDEO_JS, null)
+            } else {
+                wv.evaluateJavascript(EXIT_PIP_VIDEO_JS, null)
+            }
+        }
+    }
+
+    fun hasActiveMediaForTab(tabId: String): Boolean = tabId in mediaActiveTabIds
 
     /**
      * Pre-warms a standby Chromium WebView instance on launch so first navigation feels instantaneous.
@@ -473,17 +510,23 @@ class WebViewSessionManager(
     fun getWebView(tabId: String): WebView? = pool[tabId]
 
     fun loadUrl(tabId: String, url: String, isIncognito: Boolean, isDesktopMode: Boolean, textZoomPercent: Int) {
+        val trimmed = url.trim()
+        if (!trimmed.startsWith("http://", ignoreCase = true) && !trimmed.startsWith("https://", ignoreCase = true)) {
+            return
+        }
         val webView = getOrCreateWebView(tabId, isIncognito, isDesktopMode, textZoomPercent)
-        if (currentPrefs.safeBrowsingWarningsEnabled && url !in bypassedSafeBrowsingUrls) {
-            val localThreat = SafeBrowsingGuard.evaluateUrl(url)
+        if (currentPrefs.safeBrowsingWarningsEnabled && trimmed !in bypassedSafeBrowsingUrls) {
+            val localThreat = SafeBrowsingGuard.evaluateUrl(trimmed)
             if (localThreat != null) {
                 webView.stopLoading()
                 listener.onSafeBrowsingThreat(tabId, localThreat)
                 return
             }
         }
-        val normalizedHost = SwiftShieldEngine.normalizeHost(url)
+        val normalizedHost = SwiftShieldEngine.normalizeHost(trimmed)
         currentHostByTab[tabId] = normalizedHost
+        // Restore JS policy in case this tab previously displayed a sandboxed local HTML file
+        webView.settings.javaScriptEnabled = currentPrefs.javaScriptEnabled
         applyHostPermissionsToWebView(webView, normalizedHost, isIncognito)
         if (isIncognito && normalizedHost.isNotBlank()) {
             incognitoVisitedHosts.add(normalizedHost)
@@ -491,9 +534,9 @@ class WebViewSessionManager(
         pageStartTimestamps[tabId] = SystemClock.elapsedRealtime()
         val headers = buildPrivacyRequestHeaders()
         if (headers.isEmpty()) {
-            webView.loadUrl(url)
+            webView.loadUrl(trimmed)
         } else {
-            webView.loadUrl(url, headers)
+            webView.loadUrl(trimmed, headers)
         }
     }
 
@@ -726,6 +769,8 @@ class WebViewSessionManager(
     fun destroyTab(tabId: String) {
         cancelPendingCallbacksForTab(tabId)
         currentHostByTab.remove(tabId)
+        currentPageUrlByTab.remove(tabId)
+        lastPasswordSubmitAtByTab.remove(tabId)
         earlyInjectedUrlByTab.remove(tabId)
         pageStartTimestamps.remove(tabId)
         mediaActiveTabIds.remove(tabId)
@@ -935,8 +980,16 @@ class WebViewSessionManager(
                 WebSettingsCompat.setAlgorithmicDarkeningAllowed(s, darkWebEnabled)
             }
         }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            s.offscreenPreRaster = true
+        }
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.OFF_SCREEN_PRERASTER)) {
+            runCatching { WebSettingsCompat.setOffscreenPreRaster(s, true) }
+        }
+        // Use LAYER_TYPE_NONE when hardware acceleration is enabled so Activity's GPU pipeline
+        // composites WebView tiles and HTML5 video surfaces directly without an extra FBO copy.
         webView.setLayerType(
-            if (prefs.hardwareAcceleration) View.LAYER_TYPE_HARDWARE else View.LAYER_TYPE_SOFTWARE,
+            if (prefs.hardwareAcceleration) View.LAYER_TYPE_NONE else View.LAYER_TYPE_SOFTWARE,
             null
         )
 
@@ -973,37 +1026,57 @@ class WebViewSessionManager(
                     val json = runCatching { JSONObject(payload) }.getOrNull() ?: return@addWebMessageListener
                     val originScheme = sourceOrigin.scheme?.lowercase().orEmpty()
                     val originHost = SwiftShieldEngine.normalizeHost(sourceOrigin.toString())
-                    val activeHost = currentHostByTab[tabId] ?: SwiftShieldEngine.normalizeHost(view.url.orEmpty())
+                    if (originScheme !in setOf("http", "https") || originHost.isBlank() || originHost == "local-file.invalid") {
+                        return@addWebMessageListener
+                    }
 
                     when (json.optString("type")) {
                         "password_form" -> {
                             if (isIncognito || originScheme != "https") return@addWebMessageListener
-                            if (activeHost.isNotBlank() && originHost != activeHost) return@addWebMessageListener
-                            val safeUrl = json.optString("url")
-                            if (safeUrl.startsWith("https://", ignoreCase = true) &&
-                                SwiftShieldEngine.normalizeHost(safeUrl) == originHost
-                            ) {
-                                view.post { listener.onLoginFormDetected(tabId, safeUrl) }
+                            val verifiedSourceOrigin = canonicalHttpsOrigin(sourceOrigin) ?: return@addWebMessageListener
+                            // Never trust JSON-supplied url; validate sourceOrigin on UI thread against the real WebView URL
+                            view.post {
+                                val realUrl = view.url?.takeIf { it.startsWith("https://", ignoreCase = true) }
+                                    ?: return@post
+                                val realOrigin = canonicalHttpsOrigin(runCatching { Uri.parse(realUrl) }.getOrNull())
+                                    ?: return@post
+                                if (realOrigin != verifiedSourceOrigin) return@post
+                                val trackedUrl = currentPageUrlByTab[tabId]
+                                if (!trackedUrl.isNullOrBlank()) {
+                                    val trackedOrigin = canonicalHttpsOrigin(runCatching { Uri.parse(trackedUrl) }.getOrNull())
+                                    if (trackedOrigin != null && trackedOrigin != verifiedSourceOrigin) return@post
+                                }
+                                listener.onLoginFormDetected(tabId, realUrl)
                             }
                         }
                         "password_submit" -> {
                             if (isIncognito || originScheme != "https") return@addWebMessageListener
-                            if (activeHost.isNotBlank() && originHost != activeHost) return@addWebMessageListener
-                            val safeUrl = json.optString("url")
-                            val safePass = json.optString("password")
-                            val safeUser = json.optString("username").trim()
-                            if (safeUrl.startsWith("https://", ignoreCase = true) &&
-                                SwiftShieldEngine.normalizeHost(safeUrl) == originHost &&
-                                safePass.length >= 2
-                            ) {
-                                view.post {
-                                    listener.onLoginCredentialsCaptured(
-                                        tabId = tabId,
-                                        originUrl = safeUrl,
-                                        username = safeUser,
-                                        password = safePass
-                                    )
+                            val verifiedSourceOrigin = canonicalHttpsOrigin(sourceOrigin) ?: return@addWebMessageListener
+                            val safePass = json.optString("password").take(512)
+                            val safeUser = json.optString("username").trim().take(256)
+                            if (safePass.length < 2) return@addWebMessageListener
+                            val now = SystemClock.elapsedRealtime()
+                            val prevPrompt = lastPasswordSubmitAtByTab[tabId] ?: 0L
+                            if (now - prevPrompt < 2000L) return@addWebMessageListener
+                            lastPasswordSubmitAtByTab[tabId] = now
+                            // Never trust JSON-supplied url; always bind credentials strictly to the real verified WebView URL
+                            view.post {
+                                val realUrl = view.url?.takeIf { it.startsWith("https://", ignoreCase = true) }
+                                    ?: return@post
+                                val realOrigin = canonicalHttpsOrigin(runCatching { Uri.parse(realUrl) }.getOrNull())
+                                    ?: return@post
+                                if (realOrigin != verifiedSourceOrigin) return@post
+                                val trackedUrl = currentPageUrlByTab[tabId]
+                                if (!trackedUrl.isNullOrBlank()) {
+                                    val trackedOrigin = canonicalHttpsOrigin(runCatching { Uri.parse(trackedUrl) }.getOrNull())
+                                    if (trackedOrigin != null && trackedOrigin != verifiedSourceOrigin) return@post
                                 }
+                                listener.onLoginCredentialsCaptured(
+                                    tabId = tabId,
+                                    originUrl = realUrl,
+                                    username = safeUser,
+                                    password = safePass
+                                )
                             }
                         }
                         "ad_blocked" -> {
@@ -1339,17 +1412,39 @@ class WebViewSessionManager(
                     return true
                 }
                 if (scheme != "http" && scheme != "https") {
-                    if (currentPrefs.openLinksInExternalApps) {
+                    val allowedExternalSchemes = setOf("mailto", "tel", "sms", "smsto", "geo", "market", "intent")
+                    if (currentPrefs.openLinksInExternalApps && scheme in allowedExternalSchemes) {
                         runCatching {
                             val externalIntent = if (scheme == "intent") {
-                                Intent.parseUri(rawUrl, Intent.URI_INTENT_SCHEME).apply {
+                                val parsed = Intent.parseUri(rawUrl, Intent.URI_INTENT_SCHEME)
+                                // Only allow browsable VIEW intents targeting external apps (never self or internal components)
+                                if (parsed.action != null && parsed.action != Intent.ACTION_VIEW) {
+                                    return@runCatching
+                                }
+                                val embeddedScheme = parsed.data?.scheme?.lowercase().orEmpty()
+                                if (embeddedScheme in setOf("file", "content", "javascript", "data", "about", "android-app")) {
+                                    return@runCatching
+                                }
+                                if (parsed.`package`?.equals(context.packageName, ignoreCase = true) == true) {
+                                    return@runCatching
+                                }
+                                parsed.apply {
+                                    action = Intent.ACTION_VIEW
                                     addCategory(Intent.CATEGORY_BROWSABLE)
                                     component = null
                                     selector = null
+                                    clipData = null
+                                    flags = flags and (
+                                        Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                            Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                                            Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+                                            Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+                                        ).inv()
                                 }
                             } else {
                                 Intent(Intent.ACTION_VIEW, uri).apply {
                                     addCategory(Intent.CATEGORY_BROWSABLE)
+                                    clipData = null
                                 }
                             }
                             externalIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -1418,9 +1513,10 @@ class WebViewSessionManager(
             ): WebResourceResponse? {
                 val req = request ?: return null
                 if (req.isForMainFrame) return null
-                val url = req.url?.toString() ?: return null
+                val uri = req.url ?: return null
                 val pageHost = currentHostByTab[tabId]
-                if (shieldEngine.shouldBlock(url, pageHost)) {
+                if (shieldEngine.shouldBlock(uri, pageHost)) {
+                    val url = uri.toString()
                     listener.onTrackerBlocked(tabId, url)
                     return shieldEngine.emptyBlockedResponse(url)
                 }
@@ -1431,6 +1527,7 @@ class WebViewSessionManager(
                 if (!url.isNullOrBlank()) {
                     val normalized = SwiftShieldEngine.normalizeHost(url)
                     currentHostByTab[tabId] = normalized
+                    currentPageUrlByTab[tabId] = url
                     if (view != null) {
                         applyHostPermissionsToWebView(view, normalized, isIncognito)
                     }
@@ -1445,42 +1542,52 @@ class WebViewSessionManager(
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 val finalUrl = url.orEmpty()
+                if (finalUrl.isNotBlank()) {
+                    currentPageUrlByTab[tabId] = finalUrl
+                    val norm = SwiftShieldEngine.normalizeHost(finalUrl)
+                    if (norm.isNotBlank()) currentHostByTab[tabId] = norm
+                }
                 val startTime = pageStartTimestamps.remove(tabId)
                 val loadTimeMs = startTime?.let { (SystemClock.elapsedRealtime() - it).coerceAtLeast(1L) }
 
-                // Inject speed, YouTube video-ad shield, cosmetic ad-hiding, and Force Dark optimizations cleanly
+                // Batch page-load JS injections into a single V8 IPC call for faster page finish & lower jank
                 if (view != null && finalUrl.startsWith("http")) {
                     val prefs = currentPrefs
                     val lazyImages = prefs.imageLoadingPolicy == ImageLoadingPolicy.LAZY_OPTIMIZED
-                    if (lazyImages || prefs.cssPerfOptimizationEnabled || prefs.turboModeEnabled) {
-                        view.evaluateJavascript(
-                            RenderingOptimizerScripts.buildPerformanceScript(
-                                lazyImages = lazyImages,
-                                cssPerfOpt = prefs.cssPerfOptimizationEnabled,
-                                turboMode = prefs.turboModeEnabled
-                            ),
-                            null
-                        )
-                    }
                     injectShieldScripts(view, tabId, finalUrl)
-                    if (isEffectiveDarkWebPage(prefs)) {
-                        view.evaluateJavascript(buildForceDarkInjectionScript(prefs), null)
-                    }
-                    view.evaluateJavascript(MEDIA_OBSERVER_JS, null)
-                    if (prefs.enableWebRtcProtection || prefs.enableAntiFingerprinting) {
-                        val hardenJs = RenderingOptimizerScripts.buildPrivacyHardeningScript(
-                            blockWebRtcLeak = prefs.enableWebRtcProtection,
-                            antiFingerprint = prefs.enableAntiFingerprinting
-                        )
-                        if (hardenJs.isNotEmpty()) {
-                            view.evaluateJavascript(hardenJs, null)
+
+                    val batchedJs = buildString(2048) {
+                        if (lazyImages || prefs.cssPerfOptimizationEnabled || prefs.turboModeEnabled) {
+                            append(
+                                RenderingOptimizerScripts.buildPerformanceScript(
+                                    lazyImages = lazyImages,
+                                    cssPerfOpt = prefs.cssPerfOptimizationEnabled,
+                                    turboMode = prefs.turboModeEnabled
+                                )
+                            )
+                            append('\n')
                         }
-                    }
-                    if (prefs.forceEnableZoom) {
-                        view.evaluateJavascript(FORCE_ENABLE_ZOOM_JS, null)
-                    }
-                    if (prefs.sendDoNotTrack || prefs.sendGlobalPrivacyControl) {
-                        val privacySignalsJs = buildString {
+                        if (isEffectiveDarkWebPage(prefs)) {
+                            append(buildForceDarkInjectionScript(prefs))
+                            append('\n')
+                        }
+                        append(MEDIA_OBSERVER_JS)
+                        append('\n')
+                        if (prefs.enableWebRtcProtection || prefs.enableAntiFingerprinting) {
+                            val hardenJs = RenderingOptimizerScripts.buildPrivacyHardeningScript(
+                                blockWebRtcLeak = prefs.enableWebRtcProtection,
+                                antiFingerprint = prefs.enableAntiFingerprinting
+                            )
+                            if (hardenJs.isNotEmpty()) {
+                                append(hardenJs)
+                                append('\n')
+                            }
+                        }
+                        if (prefs.forceEnableZoom) {
+                            append(FORCE_ENABLE_ZOOM_JS)
+                            append('\n')
+                        }
+                        if (prefs.sendDoNotTrack || prefs.sendGlobalPrivacyControl) {
                             append("(function(){try{")
                             if (prefs.sendDoNotTrack) {
                                 append("Object.defineProperty(navigator,'doNotTrack',{get:function(){return '1';},configurable:true});")
@@ -1488,13 +1595,14 @@ class WebViewSessionManager(
                             if (prefs.sendGlobalPrivacyControl) {
                                 append("Object.defineProperty(navigator,'globalPrivacyControl',{get:function(){return true;},configurable:true});")
                             }
-                            append("}catch(e){}})();")
+                            append("}catch(e){}})();\n")
                         }
-                        view.evaluateJavascript(privacySignalsJs, null)
+                        if (prefs.passwordManagerEnabled) {
+                            append(RenderingOptimizerScripts.PASSWORD_FORM_OBSERVER_JS)
+                            append('\n')
+                        }
                     }
-                    if (prefs.passwordManagerEnabled) {
-                        view.evaluateJavascript(RenderingOptimizerScripts.PASSWORD_FORM_OBSERVER_JS, null)
-                    }
+                    view.evaluateJavascript(batchedJs, null)
                     view.evaluateJavascript(RenderingOptimizerScripts.READER_ARTICLE_DETECT_JS) { raw ->
                         listener.onReaderEligibilityDetected(tabId, raw == "true")
                     }
@@ -1652,21 +1760,56 @@ class WebViewSessionManager(
         private const val FORCE_ENABLE_ZOOM_JS =
             "(function(){try{var m=document.querySelector('meta[name=\"viewport\"]');if(m){m.setAttribute('content','width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes');}}catch(e){}})();"
 
+        private const val ENTER_PIP_VIDEO_JS =
+            "(function(){try{" +
+                "var vids=Array.from(document.querySelectorAll('video'));" +
+                "var v=vids.find(function(e){return !e.paused&&!e.ended&&e.readyState>0;})||" +
+                "vids.find(function(e){return e.readyState>0&&e.videoWidth>0;})||vids[0];" +
+                "if(!v)return;" +
+                "v.setAttribute('data-fevro-pip','1');" +
+                "if(!v.hasAttribute('data-fevro-prev-style')){v.setAttribute('data-fevro-prev-style',v.getAttribute('style')||'');}" +
+                "var st=document.getElementById('__fevro_pip_css')||document.createElement('style');" +
+                "st.id='__fevro_pip_css';" +
+                "st.textContent='video[data-fevro-pip=\"1\"]{position:fixed!important;inset:0!important;top:0!important;left:0!important;width:100vw!important;height:100vh!important;max-width:none!important;max-height:none!important;object-fit:contain!important;background:#000!important;z-index:2147483647!important;margin:0!important;padding:0!important;}';" +
+                "(document.head||document.documentElement).appendChild(st);" +
+                "if(v.paused&&!v.ended){setTimeout(function(){try{v.play().catch(function(){});}catch(_){}},120);}" +
+                "}catch(e){}})();"
+
+        private const val EXIT_PIP_VIDEO_JS =
+            "(function(){try{" +
+                "var st=document.getElementById('__fevro_pip_css');if(st)st.remove();" +
+                "document.querySelectorAll('video[data-fevro-pip=\"1\"]').forEach(function(v){" +
+                "var prev=v.getAttribute('data-fevro-prev-style');" +
+                "if(prev!==null){if(prev)v.setAttribute('style',prev);else v.removeAttribute('style');v.removeAttribute('data-fevro-prev-style');}" +
+                "v.removeAttribute('data-fevro-pip');" +
+                "});}catch(e){}})();"
+
         private const val MEDIA_OBSERVER_JS =
             "(function(){try{if(window!==window.top||window.__fevroMediaHooked)return;window.__fevroMediaHooked=true;" +
+                "var pauseTimer=null;" +
                 "function meta(){var ms=(navigator.mediaSession&&navigator.mediaSession.metadata)||null;" +
                 "var t=(ms&&ms.title)||document.title||location.hostname||'Media';" +
                 "var a=(ms&&ms.artist)||location.hostname||'Fevro Browser';" +
                 "return [String(t),String(a)];}" +
                 "function notify(st){if(window.FevroNativeChannel){var m=meta();window.FevroNativeChannel.postMessage(JSON.stringify({type:'media_state',state:st,title:m[0],subtitle:m[1]}));}}" +
-                "document.addEventListener('play',function(e){if(e.target&&(e.target.tagName==='AUDIO'||e.target.tagName==='VIDEO')){notify('playing');}},true);" +
+                "function isActiveMedia(el){return el&&(el.tagName==='VIDEO'||(!el.muted&&el.volume>0));}" +
+                "document.addEventListener('playing',function(e){if(e.target&&(e.target.tagName==='AUDIO'||e.target.tagName==='VIDEO')&&isActiveMedia(e.target)){if(pauseTimer){clearTimeout(pauseTimer);pauseTimer=null;}notify('playing');}},true);" +
                 "document.addEventListener('pause',function(e){if(e.target&&(e.target.tagName==='AUDIO'||e.target.tagName==='VIDEO')){" +
-                "var any=Array.from(document.querySelectorAll('audio,video')).some(function(el){return !el.paused&&!el.ended;});" +
-                "if(!any)notify('paused');}},true);" +
+                "if(pauseTimer)clearTimeout(pauseTimer);pauseTimer=setTimeout(function(){" +
+                "var any=Array.from(document.querySelectorAll('audio,video')).some(function(el){return !el.paused&&!el.ended&&isActiveMedia(el);});" +
+                "if(!any)notify('paused');},250);}},true);" +
                 "document.addEventListener('ended',function(e){if(e.target&&(e.target.tagName==='AUDIO'||e.target.tagName==='VIDEO')){" +
-                "var any=Array.from(document.querySelectorAll('audio,video')).some(function(el){return !el.paused&&!el.ended;});" +
+                "var any=Array.from(document.querySelectorAll('audio,video')).some(function(el){return !el.paused&&!el.ended&&isActiveMedia(el);});" +
                 "if(!any)notify('ended');}},true);" +
                 "}catch(e){}})();"
+
+        fun canonicalHttpsOrigin(uri: Uri?): String? {
+            if (uri == null) return null
+            if (!uri.scheme.equals("https", ignoreCase = true)) return null
+            val host = uri.host?.lowercase()?.trim()?.trimEnd('.')?.takeIf { it.isNotBlank() } ?: return null
+            val port = if (uri.port == -1 || uri.port == 443) 443 else uri.port
+            return "https://$host:$port"
+        }
 
         fun resolveUserAgent(isDesktopMode: Boolean): String {
             return if (isDesktopMode) DESKTOP_USER_AGENT else MOBILE_USER_AGENT

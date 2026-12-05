@@ -61,15 +61,71 @@ object SecureDnsResolver : Dns {
         }
     }
 
+    private const val MAX_DOH_RESPONSE_BYTES = 64 * 1024
+
+    /**
+     * Validates that a URL is an HTTPS endpoint targeting a public host (blocks loopback,
+     * link-local, private RFC-1918/ULA addresses, and internal hostnames).
+     */
+    fun isPublicRemoteHttpsUrl(rawUrl: String): Boolean {
+        val parsed = rawUrl.trim().toHttpUrlOrNull() ?: return false
+        if (!parsed.isHttps) return false
+        val host = parsed.host.lowercase().trimEnd('.')
+        if (host.isBlank() || isPrivateOrInternalHost(host)) return false
+        return true
+    }
+
+    fun isPrivateOrInternalHost(host: String): Boolean {
+        val h = host.lowercase().trim().removePrefix("[").removeSuffix("]").trimEnd('.')
+        if (h.isBlank()) return true
+        if (h == "localhost" ||
+            h.endsWith(".localhost") ||
+            h.endsWith(".local") ||
+            h.endsWith(".internal") ||
+            h.endsWith(".invalid") ||
+            h == "0.0.0.0" ||
+            h == "::1" ||
+            h == "::"
+        ) {
+            return true
+        }
+        // Check IPv4/IPv6 numeric literals directly without triggering network DNS
+        val looksLikeIpv4 = h.all { it.isDigit() || it == '.' } && h.count { it == '.' } == 3
+        val looksLikeIpv6 = h.contains(':')
+        if (looksLikeIpv4 || looksLikeIpv6) {
+            val addr = runCatching { InetAddress.getByName(h) }.getOrNull() ?: return true
+            if (addr.isAnyLocalAddress ||
+                addr.isLoopbackAddress ||
+                addr.isLinkLocalAddress ||
+                addr.isSiteLocalAddress ||
+                addr.isMulticastAddress
+            ) {
+                return true
+            }
+            val bytes = addr.address
+            if (bytes.size == 4) {
+                val b0 = bytes[0].toInt() and 0xFF
+                val b1 = bytes[1].toInt() and 0xFF
+                // Block 0.0.0.0/8, 100.64.0.0/10 (CGNAT), 127.0.0.0/8, 169.254.0.0/16
+                if (b0 == 0 || b0 == 127 || (b0 == 100 && b1 in 64..127) || (b0 == 169 && b1 == 254)) {
+                    return true
+                }
+            } else if (bytes.size == 16) {
+                val b0 = bytes[0].toInt() and 0xFF
+                // Block IPv6 ULA fc00::/7
+                if ((b0 and 0xFE) == 0xFC) return true
+            }
+        }
+        return false
+    }
+
     fun resolveEndpointUrl(
         provider: SecureDnsProvider = activeProvider,
         customUrl: String = customDohUrl
     ): String? {
         return when (provider) {
             SecureDnsProvider.SYSTEM -> null
-            SecureDnsProvider.CUSTOM -> customUrl.trim().takeIf {
-                it.startsWith("https://", ignoreCase = true)
-            }
+            SecureDnsProvider.CUSTOM -> customUrl.trim().takeIf { isPublicRemoteHttpsUrl(it) }
             else -> provider.dohEndpoint
         }
     }
@@ -104,17 +160,37 @@ object SecureDnsResolver : Dns {
         return runCatching { queryDohWire(endpoint, hostname) }.getOrDefault(emptyList())
     }
 
+    private fun readBoundedBytes(stream: java.io.InputStream, maxBytes: Int): ByteArray? {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(4096)
+        var total = 0
+        while (true) {
+            val read = stream.read(buf)
+            if (read < 0) break
+            total += read
+            if (total > maxBytes) return null
+            out.write(buf, 0, read)
+        }
+        return out.toByteArray()
+    }
+
     private fun queryDohJson(endpoint: String, hostname: String): List<InetAddress> {
-        val separator = if (endpoint.contains("?")) "&" else "?"
-        val url = "${endpoint}${separator}name=${hostname}&type=A"
+        val baseUrl = endpoint.toHttpUrlOrNull() ?: return emptyList()
+        val queryUrl = baseUrl.newBuilder()
+            .addQueryParameter("name", hostname)
+            .addQueryParameter("type", "A")
+            .build()
         val req = Request.Builder()
-            .url(url)
+            .url(queryUrl)
             .header("Accept", "application/dns-json")
             .get()
             .build()
         bootstrapClient.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) return emptyList()
-            val body = resp.body?.string().orEmpty()
+            if (!isPublicRemoteHttpsUrl(resp.request.url.toString())) return emptyList()
+            val bytes = resp.body?.byteStream()?.use { readBoundedBytes(it, MAX_DOH_RESPONSE_BYTES) }
+                ?: return emptyList()
+            val body = bytes.toString(Charsets.UTF_8)
             if (body.isBlank()) return emptyList()
             val json = JSONObject(body)
             val answers = json.optJSONArray("Answer") ?: return emptyList()
@@ -143,7 +219,9 @@ object SecureDnsResolver : Dns {
             .build()
         bootstrapClient.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) return emptyList()
-            val payload = resp.body?.bytes() ?: return emptyList()
+            if (!isPublicRemoteHttpsUrl(resp.request.url.toString())) return emptyList()
+            val payload = resp.body?.byteStream()?.use { readBoundedBytes(it, MAX_DOH_RESPONSE_BYTES) }
+                ?: return emptyList()
             return parseDnsAResponse(payload)
         }
     }

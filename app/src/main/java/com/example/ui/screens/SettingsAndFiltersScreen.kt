@@ -4,6 +4,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -42,6 +44,10 @@ import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -54,12 +60,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
-import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -119,6 +123,7 @@ fun SettingsAndFiltersScreen(
     diagnostics: EngineDiagnosticsInfo,
     onSectionChange: (SettingsSection) -> Unit,
     onUpdatePreferences: ((BrowserPreferencesState) -> BrowserPreferencesState) -> Unit,
+    onApplyPrivacyLevel: (com.example.data.PrivacyLevel) -> Unit = {},
     onSelectAppLanguage: (AppLanguage) -> Unit,
     onRequestSetDefaultBrowser: () -> Unit,
     onSelectSearchEngine: (String) -> Unit,
@@ -375,19 +380,71 @@ fun SettingsAndFiltersScreen(
                     }
 
                     if (!isSearchActive || searchQuery.isBlank()) {
-                        ScrollableTabRow(
-                            selectedTabIndex = section.ordinal,
-                            edgePadding = 12.dp
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             SettingsSection.entries.forEach { sec ->
-                                Tab(
-                                    selected = section == sec,
+                                val selected = section == sec
+                                val tabIcon = when (sec) {
+                                    SettingsSection.GENERAL -> Icons.Filled.Settings
+                                    SettingsSection.ENGINE -> Icons.Filled.Speed
+                                    SettingsSection.SHIELD -> Icons.Filled.Shield
+                                    SettingsSection.DOWNLOADS -> Icons.Filled.Download
+                                    SettingsSection.ADVANCED -> Icons.Filled.Tune
+                                }
+                                Surface(
                                     onClick = { onSectionChange(sec) },
-                                    text = { Text(strings.settingsTabLabel(sec)) },
+                                    shape = RoundedCornerShape(50),
+                                    color = if (selected) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+                                    },
+                                    border = if (selected) null else BorderStroke(
+                                        1.dp,
+                                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                                    ),
                                     modifier = Modifier.testTag("settings_tab_${sec.name.lowercase()}")
-                                )
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = tabIcon,
+                                            contentDescription = null,
+                                            tint = if (selected) {
+                                                MaterialTheme.colorScheme.onPrimary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = strings.settingsTabLabel(sec),
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                            ),
+                                            color = if (selected) {
+                                                MaterialTheme.colorScheme.onPrimary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
                             }
                         }
+                        HorizontalDivider(
+                            thickness = 0.5.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                        )
                     }
                 }
             }
@@ -421,9 +478,10 @@ fun SettingsAndFiltersScreen(
                         item {
                             Surface(
                                 onClick = { showLanguageDialog = true },
-                                shape = RoundedCornerShape(16.dp),
+                                shape = RoundedCornerShape(20.dp),
                                 color = MaterialTheme.colorScheme.surface,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                tonalElevation = 1.dp,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f)),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("settings_language_card")
@@ -431,15 +489,24 @@ fun SettingsAndFiltersScreen(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(14.dp),
+                                        .padding(16.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Language,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary
-                                    )
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f))
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Language,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = if (selectedLanguage == AppLanguage.SYSTEM) {
@@ -479,125 +546,166 @@ fun SettingsAndFiltersScreen(
                             }
                         }
 
-                        // Appearance Quick Controls: Use System Theme, Dark Webpages & Wallpaper
-                        item { SettingsSectionTitle("Appearance & Display") }
-                        item {
-                            SettingSwitchRow(
-                                title = "Use System Theme",
-                                subtitle = "Automatically match your device light or dark mode",
-                                checked = preferences.themeMode == ThemeMode.SYSTEM,
-                                onCheckedChange = { useSystem ->
-                                    onUpdatePreferences {
-                                        it.copy(themeMode = if (useSystem) ThemeMode.SYSTEM else ThemeMode.DARK)
-                                    }
-                                },
-                                tag = "settings_use_system_theme"
-                            )
-                        }
+                        // Unified Appearance Card (merges Theme Mode, Dark Web Pages, Force Dark & Wallpaper)
+                        item { SettingsSectionTitle("Appearance") }
                         item {
                             Surface(
-                                shape = RoundedCornerShape(16.dp),
+                                shape = RoundedCornerShape(20.dp),
                                 color = MaterialTheme.colorScheme.surface,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(14.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Text("Dark Web Pages", style = MaterialTheme.typography.titleSmall)
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        DarkWebpageMode.entries.forEach { mode ->
-                                            FilterChip(
-                                                selected = preferences.darkWebpageMode == mode,
-                                                onClick = {
-                                                    onUpdatePreferences {
-                                                        it.copy(
-                                                            darkWebpageMode = mode,
-                                                            forceDarkWebPages = mode == DarkWebpageMode.ALWAYS
-                                                        )
-                                                    }
-                                                },
-                                                label = {
-                                                    Text(
-                                                        text = when (mode) {
-                                                            DarkWebpageMode.OFF -> "Off"
-                                                            DarkWebpageMode.AUTO -> "Auto"
-                                                            DarkWebpageMode.ALWAYS -> "Always"
-                                                        },
-                                                        maxLines = 1
-                                                    )
-                                                },
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .testTag("settings_dark_web_${mode.name.lowercase()}")
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        item {
-                            SettingSwitchRow(
-                                title = "Force Dark Mode",
-                                subtitle = "Force websites into dark theme regardless of their own CSS",
-                                checked = preferences.forceDarkWebPages,
-                                onCheckedChange = { enabled ->
-                                    onUpdatePreferences {
-                                        it.copy(
-                                            forceDarkWebPages = enabled,
-                                            darkWebpageMode = when {
-                                                enabled -> DarkWebpageMode.ALWAYS
-                                                it.darkWebpageMode == DarkWebpageMode.ALWAYS -> DarkWebpageMode.AUTO
-                                                else -> it.darkWebpageMode
-                                            }
-                                        )
-                                    }
-                                },
-                                tag = "settings_force_dark_mode"
-                            )
-                        }
-                        item {
-                            Surface(
-                                onClick = onOpenCustomization,
-                                shape = RoundedCornerShape(16.dp),
-                                color = MaterialTheme.colorScheme.surface,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                tonalElevation = 1.dp,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f)),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .testTag("settings_wallpaper_shortcut")
+                                    .testTag("settings_unified_appearance_card")
                             ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(14.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                Column(
+                                    modifier = Modifier.padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(14.dp)
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Palette,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary
-                                    )
-                                    Column(modifier = Modifier.weight(1f)) {
+                                    // App Theme Mode (Dark / AMOLED / System / Light)
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = "App Theme",
+                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                                            )
+                                            Text(
+                                                text = preferences.themeMode.label,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            listOf(
+                                                ThemeMode.DARK to "Dark",
+                                                ThemeMode.AMOLED to "AMOLED",
+                                                ThemeMode.SYSTEM to "System",
+                                                ThemeMode.LIGHT to "Light"
+                                            ).forEach { (mode, label) ->
+                                                val selected = preferences.themeMode == mode
+                                                Surface(
+                                                    onClick = { onUpdatePreferences { it.copy(themeMode = mode) } },
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .testTag("settings_theme_${mode.name.lowercase()}")
+                                                ) {
+                                                    Text(
+                                                        text = label,
+                                                        style = MaterialTheme.typography.labelSmall.copy(
+                                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                                        ),
+                                                        color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        maxLines = 1,
+                                                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                                        modifier = Modifier.padding(vertical = 9.dp, horizontal = 4.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+
+                                    // Dark Web Pages (Off / Auto / Force Dark)
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Text(
-                                            text = "Start Page Wallpaper & Theme",
+                                            text = "Web Page Dark Mode",
                                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
                                         )
                                         Text(
-                                            text = "Active: ${preferences.startPageWallpaper.label} • ${preferences.themeMode.label}",
+                                            text = when (preferences.darkWebpageMode) {
+                                                DarkWebpageMode.OFF -> "Show websites in their original light or dark colors"
+                                                DarkWebpageMode.AUTO -> "Follow app dark theme on supported websites"
+                                                DarkWebpageMode.ALWAYS -> "Force all websites into dark theme regardless of their CSS"
+                                            },
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            DarkWebpageMode.entries.forEach { mode ->
+                                                val selected = preferences.darkWebpageMode == mode
+                                                val label = when (mode) {
+                                                    DarkWebpageMode.OFF -> "Off"
+                                                    DarkWebpageMode.AUTO -> "Auto"
+                                                    DarkWebpageMode.ALWAYS -> "Force Dark"
+                                                }
+                                                Surface(
+                                                    onClick = {
+                                                        onUpdatePreferences {
+                                                            it.copy(
+                                                                darkWebpageMode = mode,
+                                                                forceDarkWebPages = mode == DarkWebpageMode.ALWAYS
+                                                            )
+                                                        }
+                                                    },
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .testTag("settings_dark_web_${mode.name.lowercase()}")
+                                                ) {
+                                                    Text(
+                                                        text = label,
+                                                        style = MaterialTheme.typography.labelSmall.copy(
+                                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                                        ),
+                                                        color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        maxLines = 1,
+                                                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                                        modifier = Modifier.padding(vertical = 9.dp, horizontal = 4.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
                                     }
-                                    Icon(
-                                        imageVector = Icons.Filled.ChevronRight,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+
+                                    // Wallpaper, Accents & Toolbar Shortcuts entry
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable(onClick = onOpenCustomization)
+                                            .padding(vertical = 4.dp)
+                                            .testTag("settings_wallpaper_shortcut"),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Palette,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Accents, Wallpaper & Toolbar Shortcuts",
+                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                                            )
+                                            Text(
+                                                text = "${preferences.accentPreset.displayName} • ${preferences.startPageWallpaper.label} wallpaper",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Icon(
+                                            imageVector = Icons.Filled.ChevronRight,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1005,6 +1113,86 @@ fun SettingsAndFiltersScreen(
                     }
 
                     SettingsSection.SHIELD -> {
+                        // One-Tap Privacy Levels (Standard / Strict / Paranoid)
+                        item { SettingsSectionTitle("One-Tap Privacy Level") }
+                        item {
+                            Surface(
+                                shape = RoundedCornerShape(20.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                tonalElevation = 1.dp,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.72f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("settings_privacy_level_card")
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Protection Preset",
+                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                                            )
+                                            Text(
+                                                text = "Switches DNS, tracker blocking, cookies & fingerprint shield together",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Surface(
+                                            shape = RoundedCornerShape(50),
+                                            color = ShieldEmerald.copy(alpha = 0.14f)
+                                        ) {
+                                            Text(
+                                                text = preferences.privacyLevel.tagline,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = ShieldEmerald,
+                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        com.example.data.PrivacyLevel.entries.forEach { level ->
+                                            val selected = preferences.privacyLevel == level
+                                            Surface(
+                                                onClick = { onApplyPrivacyLevel(level) },
+                                                shape = RoundedCornerShape(14.dp),
+                                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .testTag("settings_privacy_level_${level.name.lowercase()}")
+                                            ) {
+                                                Text(
+                                                    text = level.label,
+                                                    style = MaterialTheme.typography.labelMedium.copy(
+                                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                                    ),
+                                                    color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                                    modifier = Modifier.padding(vertical = 10.dp, horizontal = 6.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Text(
+                                        text = preferences.privacyLevel.summary,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+
                         item { SettingsSectionTitle("SwiftShield Ad & Tracker Blocker") }
                         item {
                             SettingSwitchRow(
@@ -1457,6 +1645,20 @@ fun SettingsAndFiltersScreen(
                                             )
                                         }
                                     }
+                                }
+                            }
+                        }
+                        item { SettingsSectionTitle("Smart Auto-Naming & Duplicates") }
+                        item {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                com.example.data.DownloadDuplicatePolicy.entries.forEach { policy ->
+                                    SelectableOptionCard(
+                                        title = policy.label,
+                                        subtitle = policy.subtitle,
+                                        selected = preferences.downloadDuplicatePolicy == policy,
+                                        onClick = { onUpdatePreferences { it.copy(downloadDuplicatePolicy = policy) } },
+                                        tag = "setting_download_dup_${policy.name.lowercase()}"
+                                    )
                                 }
                             }
                         }

@@ -6,15 +6,8 @@ import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.webkit.WebView
 import android.widget.FrameLayout
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -22,7 +15,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
@@ -133,14 +125,15 @@ private class PullToRefreshWebViewHost(context: Context) : FrameLayout(context) 
 }
 
 /**
- * Hosts a WebView with reliable native pull-to-refresh gesture support
- * and a clearly visible animated top page-load progress bar.
+ * Hosts a WebView with reliable native pull-to-refresh gesture support.
+ * Page-load progress is rendered solely by the active omnibox bar to avoid
+ * duplicate top and bottom progress indicators.
  */
 @Composable
 fun WebViewViewportWithRefreshAndProgress(
     webView: WebView,
     isLoading: Boolean,
-    loadProgress: Int,
+    @Suppress("UNUSED_PARAMETER") loadProgress: Int,
     pullToRefreshEnabled: Boolean,
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier
@@ -151,16 +144,6 @@ fun WebViewViewportWithRefreshAndProgress(
     if (!isLoading && triggeredRefresh) {
         triggeredRefresh = false
     }
-
-    val animatedProgress by animateFloatAsState(
-        targetValue = when {
-            !isLoading -> 1f
-            loadProgress <= 5 -> 0.08f
-            else -> (loadProgress / 100f).coerceIn(0.08f, 0.99f)
-        },
-        animationSpec = tween(durationMillis = 160),
-        label = "webview_top_progress"
-    )
 
     val density = LocalDensity.current
     val maxIndicatorOffsetPx = with(density) { 56.dp.toPx() }
@@ -205,26 +188,6 @@ fun WebViewViewportWithRefreshAndProgress(
                 .fillMaxSize()
                 .testTag("webview_host")
         )
-
-        // Clearly visible 3dp page-load progress bar pinned at the top edge of the web viewport
-        AnimatedVisibility(
-            visible = isLoading,
-            enter = fadeIn(tween(120)),
-            exit = fadeOut(tween(240)),
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-        ) {
-            LinearProgressIndicator(
-                progress = { animatedProgress },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(3.dp)
-                    .testTag("page_load_progress_bar"),
-                color = MaterialTheme.colorScheme.primary,
-                trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-            )
-        }
 
         // Smooth Material 3 Pull-to-Refresh floating indicator pill
         if (showPullIndicator) {

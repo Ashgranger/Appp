@@ -254,16 +254,32 @@ fun BrowserToolsSheet(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            Text(
-                                text = buildString {
-                                    append(tab.displayHost)
-                                    tab.loadTimeMs?.let { append(" • ${it}ms") }
-                                },
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                                color = if (tab.isSecure) ShieldEmerald else WarningAmber,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Text(
+                                    text = tab.displayHost,
+                                    style = MonoCodeStyle.copy(fontSize = 11.sp),
+                                    color = if (tab.isSecure) MaterialTheme.colorScheme.onSurfaceVariant else WarningAmber,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                tab.loadTimeMs?.let { ms ->
+                                    val speedColor = when {
+                                        ms < 1500L -> ShieldEmerald
+                                        ms < 3500L -> WarningAmber
+                                        else -> MaterialTheme.colorScheme.error
+                                    }
+                                    Text(
+                                        text = "• ${ms}ms",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = speedColor,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
                         }
                         if (tab.canGoForward) {
                             IconButton(
@@ -278,29 +294,32 @@ fun BrowserToolsSheet(
                                 )
                             }
                         }
-                        // Emerald-outlined Site Permissions pill badge (matching reference card pill)
+                        // Site info shield chip with live tracker count
+                        val blockedTotal = tab.blockedCount + tab.popupsBlockedCount
+                        val chipTint = if (tab.isSecure) ShieldEmerald else WarningAmber
                         Surface(
                             onClick = onOpenSitePermissions,
                             shape = RoundedCornerShape(50),
-                            color = ShieldEmerald.copy(alpha = 0.12f),
-                            border = BorderStroke(1.dp, ShieldEmerald.copy(alpha = 0.72f)),
+                            color = chipTint.copy(alpha = 0.13f),
+                            border = BorderStroke(1.dp, chipTint.copy(alpha = 0.72f)),
                             modifier = Modifier.testTag("menu_header_permissions_pill")
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
                                 Icon(
-                                    imageVector = if (tab.isSecure) Icons.Filled.Lock else Icons.Filled.Public,
-                                    contentDescription = "Site permissions",
-                                    tint = ShieldEmerald,
+                                    imageVector = Icons.Filled.Shield,
+                                    contentDescription = "Site info",
+                                    tint = chipTint,
                                     modifier = Modifier.size(14.dp)
                                 )
                                 Text(
-                                    text = strings.sitePill,
+                                    text = if (blockedTotal > 0) "$blockedTotal blocked" else strings.sitePill,
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = ShieldEmerald
+                                    color = chipTint,
+                                    maxLines = 1
                                 )
                             }
                         }
@@ -791,6 +810,7 @@ fun SwiftShieldPanelSheet(
     onToggleAnnoyances: (Boolean) -> Unit,
     onToggleTurboMode: (Boolean) -> Unit,
     onCycleImagePolicy: () -> Unit,
+    onApplyPrivacyLevel: (com.example.data.PrivacyLevel) -> Unit = {},
     onOpenSitePermissions: () -> Unit = {},
     onClearSiteData: () -> Unit,
     onOpenFilterSettings: () -> Unit
@@ -872,10 +892,79 @@ fun SwiftShieldPanelSheet(
                     MetricItem(value = "${tab.blockedCount}", label = "Ads/Trackers", isAccent = true)
                     MetricItem(value = "${tab.strippedParamsCount}", label = "Links Cleaned", isAccent = tab.strippedParamsCount > 0)
                     MetricItem(value = "${tab.popupsBlockedCount}", label = "Popups", isAccent = tab.popupsBlockedCount > 0)
+                    val speedValueColor = tab.loadTimeMs?.let { ms ->
+                        when {
+                            ms < 1500L -> ShieldEmerald
+                            ms < 3500L -> WarningAmber
+                            else -> MaterialTheme.colorScheme.error
+                        }
+                    }
                     MetricItem(
                         value = tab.loadTimeMs?.let { "${it} ms" } ?: "$activeRuleCount",
                         label = if (tab.loadTimeMs != null) "Speed" else "Rules",
-                        isAccent = false
+                        isAccent = false,
+                        valueColor = speedValueColor
+                    )
+                }
+            }
+
+            // One-Tap Privacy Level Switcher (Standard / Strict / Paranoid)
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Privacy Level",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                        )
+                        Text(
+                            text = preferences.privacyLevel.tagline,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = ShieldEmerald
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        com.example.data.PrivacyLevel.entries.forEach { level ->
+                            val selected = preferences.privacyLevel == level
+                            Surface(
+                                onClick = { onApplyPrivacyLevel(level) },
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("shield_privacy_level_${level.name.lowercase()}")
+                            ) {
+                                Text(
+                                    text = level.label,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                    ),
+                                    color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                    modifier = Modifier.padding(vertical = 9.dp, horizontal = 6.dp)
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        text = preferences.privacyLevel.summary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
@@ -1362,12 +1451,17 @@ private fun SheetMenuRow(
 }
 
 @Composable
-private fun MetricItem(value: String, label: String, isAccent: Boolean) {
+private fun MetricItem(
+    value: String,
+    label: String,
+    isAccent: Boolean,
+    valueColor: Color? = null
+) {
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Text(
             text = value,
             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-            color = if (isAccent) ShieldEmerald else MaterialTheme.colorScheme.onSurface
+            color = valueColor ?: if (isAccent) ShieldEmerald else MaterialTheme.colorScheme.onSurface
         )
         Text(
             text = label,

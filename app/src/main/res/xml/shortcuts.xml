@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
     <shortcut
-        android:shortcutId="shortcut_new_tab"
+        android:shortcutId="new_tab"
         android:enabled="true"
-        android:icon="@drawable/ic_shortcut_new_tab"
+        android:icon="@android:drawable/ic_input_add"
         android:shortcutShortLabel="@string/shortcut_new_tab_short"
         android:shortcutLongLabel="@string/shortcut_new_tab_long">
         <intent
@@ -11,11 +11,10 @@
             android:targetPackage="com.aistudio.swiftweb.k7m9px"
             android:targetClass="com.example.MainActivity" />
     </shortcut>
-
     <shortcut
-        android:shortcutId="shortcut_incognito_tab"
+        android:shortcutId="new_incognito"
         android:enabled="true"
-        android:icon="@drawable/ic_shortcut_incognito"
+        android:icon="@android:drawable/ic_lock_lock"
         android:shortcutShortLabel="@string/shortcut_incognito_short"
         android:shortcutLongLabel="@string/shortcut_incognito_long">
         <intent
@@ -23,11 +22,10 @@
             android:targetPackage="com.aistudio.swiftweb.k7m9px"
             android:targetClass="com.example.MainActivity" />
     </shortcut>
-
     <shortcut
-        android:shortcutId="shortcut_reading_list"
+        android:shortcutId="reading_list"
         android:enabled="true"
-        android:icon="@drawable/ic_shortcut_reading_list"
+        android:icon="@android:drawable/ic_menu_agenda"
         android:shortcutShortLabel="@string/shortcut_reading_list_short"
         android:shortcutLongLabel="@string/shortcut_reading_list_long">
         <intent

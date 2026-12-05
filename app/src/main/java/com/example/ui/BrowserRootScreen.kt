@@ -141,7 +141,10 @@ import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun BrowserRootScreen(viewModel: BrowserViewModel) {
+fun BrowserRootScreen(
+    viewModel: BrowserViewModel,
+    isInPictureInPictureMode: Boolean = false
+) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val fullscreenPair by viewModel.fullscreenCustomView.collectAsStateWithLifecycle()
     val activeTab = state.activeTab ?: return
@@ -359,8 +362,8 @@ fun BrowserRootScreen(viewModel: BrowserViewModel) {
     }
     val hasDownloadIntent = hasActiveDownload || state.pendingDownloadConfirmation != null
 
-    LaunchedEffect(state.readerTtsState.isSpeaking, state.isWebMediaPlaying, hasDownloadIntent) {
-        if ((state.readerTtsState.isSpeaking || state.isWebMediaPlaying || hasDownloadIntent) &&
+    LaunchedEffect(state.readerTtsState.isSpeaking, hasDownloadIntent) {
+        if ((state.readerTtsState.isSpeaking || hasDownloadIntent) &&
             !askedNotificationPermission &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
         ) {
@@ -515,6 +518,9 @@ fun BrowserRootScreen(viewModel: BrowserViewModel) {
                     ToolbarShortcutAction.BURN_SESSION -> viewModel.burnSessionData()
                     ToolbarShortcutAction.HOME -> viewModel.goHome()
                     ToolbarShortcutAction.BOOKMARK -> viewModel.toggleBookmarkActiveTab(pinToSpeedDial = false)
+                    ToolbarShortcutAction.DOWNLOADS -> viewModel.openDownloads()
+                    ToolbarShortcutAction.FIND_IN_PAGE -> viewModel.openFindInPage()
+                    ToolbarShortcutAction.INCOGNITO -> viewModel.createNewTab(isIncognito = true)
                     ToolbarShortcutAction.NONE -> Unit
                 }
             }
@@ -526,26 +532,29 @@ fun BrowserRootScreen(viewModel: BrowserViewModel) {
             containerColor = MaterialTheme.colorScheme.background,
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             snackbarHost = {
-                SnackbarHost(
-                    hostState = snackbarHostState,
-                    modifier = Modifier.navigationBarsPadding()
-                )
+                if (!isInPictureInPictureMode) {
+                    SnackbarHost(
+                        hostState = snackbarHostState,
+                        modifier = Modifier.navigationBarsPadding()
+                    )
+                }
             },
             topBar = {
-                if (!isBottomBar) omniboxBarContent()
+                if (!isBottomBar && !isInPictureInPictureMode) omniboxBarContent()
             },
             bottomBar = {
-                if (isBottomBar) omniboxBarContent()
+                if (isBottomBar && !isInPictureInPictureMode) omniboxBarContent()
             }
         ) { innerPadding ->
-            val topSafeInset = isBottomBar || (!state.isChromeVisible && !state.findInPage.isActive)
-            val bottomSafeInset = !isBottomBar && activeTab.isStartPage
-            val showAutofillBar = !activeTab.isStartPage &&
+            val topSafeInset = !isInPictureInPictureMode && (isBottomBar || (!state.isChromeVisible && !state.findInPage.isActive))
+            val bottomSafeInset = !isInPictureInPictureMode && !isBottomBar && activeTab.isStartPage
+            val showAutofillBar = !isInPictureInPictureMode &&
+                !activeTab.isStartPage &&
                 !activeTab.hasError &&
                 state.preferences.passwordManagerEnabled &&
                 state.autofillMatchesForActiveTab.isNotEmpty() &&
                 state.autofillBannerDismissedForHost != activeTab.displayHost
-            val parentTabForReturn = state.activeParentTab
+            val parentTabForReturn = if (isInPictureInPictureMode) null else state.activeParentTab
 
             Box(
                 modifier = Modifier
@@ -596,6 +605,12 @@ fun BrowserRootScreen(viewModel: BrowserViewModel) {
                                 onDeleteSpeedDial = { viewModel.deleteBookmark(it) },
                                 onSelectNewsCategory = { viewModel.selectNewsCategory(it) },
                                 onRefreshNews = { viewModel.refreshNewsFeed(forceRefresh = true) },
+                                onToggleShowNews = { show ->
+                                    viewModel.updatePreferences { it.copy(startPageShowNews = show) }
+                                    if (!show) {
+                                        viewModel.showMessage("News feed turned off (re-enable in Customization)")
+                                    }
+                                },
                                 isDefaultBrowser = state.isDefaultBrowser,
                                 onRequestSetDefaultBrowser = { requestSetDefaultBrowser() },
                                 onDismissDefaultBrowserPrompt = { viewModel.dismissDefaultBrowserPrompt() },
@@ -607,10 +622,12 @@ fun BrowserRootScreen(viewModel: BrowserViewModel) {
                         }
                         activeTab.hasError && activeTab.isSafeBrowsingWarning -> {
                             SafeBrowsingWarningScreen(
-                                threatBadge = activeTab.safeBrowsingThreatBadge.ifBlank { "Dangerous Site" },
-                                title = activeTab.securityBlockTitle.ifBlank { "Dangerous Site Ahead" },
+                                threatBadge = activeTab.safeBrowsingThreatBadge.ifBlank { "Crypto & Scam Shield" },
+                                title = activeTab.securityBlockTitle.ifBlank { "This contract or site is flagged" },
                                 description = activeTab.errorDescription,
                                 targetUrl = activeTab.safeBrowsingUrl.ifBlank { activeTab.url },
+                                isCryptoOrScam = activeTab.isCryptoOrScamWarning,
+                                flaggedReason = activeTab.safeBrowsingFlaggedReason,
                                 onBackToSafety = { viewModel.safeBrowsingBackToSafety() },
                                 onProceedAnyway = { viewModel.safeBrowsingProceedAnyway() }
                             )
@@ -735,6 +752,7 @@ fun BrowserRootScreen(viewModel: BrowserViewModel) {
                     onCreateGroup = { name, color, ids, incognito ->
                         viewModel.createTabGroup(name, color, ids, incognito)
                     },
+                    onAutoGroupBySite = { incognito -> viewModel.autoGroupTabsBySite(incognito) },
                     onAssignTabToGroup = { tabId, groupId -> viewModel.assignTabToGroup(tabId, groupId) },
                     onRenameRecolorGroup = { id, name, color -> viewModel.renameAndRecolorGroup(id, name, color) },
                     onToggleGroupCollapsed = { viewModel.toggleGroupCollapsed(it) },
@@ -886,6 +904,7 @@ fun BrowserRootScreen(viewModel: BrowserViewModel) {
                     ),
                     onSectionChange = { viewModel.setSettingsSection(it) },
                     onUpdatePreferences = { viewModel.updatePreferences(it) },
+                    onApplyPrivacyLevel = { viewModel.applyPrivacyLevel(it) },
                     onSelectAppLanguage = { viewModel.setAppLanguage(it) },
                     onRequestSetDefaultBrowser = { requestSetDefaultBrowser() },
                     onSelectSearchEngine = { viewModel.selectDefaultSearchEngine(it) },
@@ -1004,6 +1023,7 @@ fun BrowserRootScreen(viewModel: BrowserViewModel) {
                         val next = policies[(state.preferences.imageLoadingPolicy.ordinal + 1) % policies.size]
                         viewModel.updatePreferences { it.copy(imageLoadingPolicy = next) }
                     },
+                    onApplyPrivacyLevel = { viewModel.applyPrivacyLevel(it) },
                     onOpenSitePermissions = { viewModel.openSitePermissionsSheet() },
                     onClearSiteData = { viewModel.clearDataForCurrentSite() },
                     onOpenFilterSettings = { viewModel.openSettings(SettingsSection.SHIELD) }
@@ -1384,11 +1404,14 @@ private fun SafeBrowsingWarningScreen(
     title: String,
     description: String,
     targetUrl: String,
+    isCryptoOrScam: Boolean = false,
+    flaggedReason: String = "",
     onBackToSafety: () -> Unit,
     onProceedAnyway: () -> Unit
 ) {
     var showAdvanced by remember(targetUrl) { mutableStateOf(false) }
     val dangerRed = Color(0xFFDC2626)
+    val accentColor = if (isCryptoOrScam) Color(0xFFF59E0B) else dangerRed
 
     Box(
         modifier = Modifier
@@ -1401,7 +1424,7 @@ private fun SafeBrowsingWarningScreen(
         Surface(
             shape = RoundedCornerShape(26.dp),
             color = Color(0xFF280C11),
-            border = BorderStroke(1.5.dp, dangerRed.copy(alpha = 0.65f)),
+            border = BorderStroke(1.5.dp, dangerRed.copy(alpha = 0.72f)),
             shadowElevation = 6.dp,
             modifier = Modifier
                 .fillMaxWidth()
@@ -1418,21 +1441,21 @@ private fun SafeBrowsingWarningScreen(
                     modifier = Modifier
                         .size(76.dp)
                         .clip(CircleShape)
-                        .background(dangerRed.copy(alpha = 0.18f))
-                        .border(1.5.dp, dangerRed.copy(alpha = 0.5f), CircleShape)
+                        .background(dangerRed.copy(alpha = 0.2f))
+                        .border(1.5.dp, accentColor.copy(alpha = 0.65f), CircleShape)
                 ) {
                     Icon(
                         imageVector = Icons.Filled.GppBad,
-                        contentDescription = "Dangerous site warning",
-                        tint = Color(0xFFFCA5A5),
+                        contentDescription = "Crypto and scam shield warning",
+                        tint = if (isCryptoOrScam) Color(0xFFFDE68A) else Color(0xFFFCA5A5),
                         modifier = Modifier.size(38.dp)
                     )
                 }
 
                 Surface(
                     shape = RoundedCornerShape(50),
-                    color = dangerRed.copy(alpha = 0.24f),
-                    border = BorderStroke(1.dp, dangerRed.copy(alpha = 0.5f))
+                    color = accentColor.copy(alpha = 0.22f),
+                    border = BorderStroke(1.dp, accentColor.copy(alpha = 0.55f))
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
@@ -1442,13 +1465,13 @@ private fun SafeBrowsingWarningScreen(
                         Icon(
                             imageVector = Icons.Filled.Warning,
                             contentDescription = null,
-                            tint = Color(0xFFFCA5A5),
+                            tint = if (isCryptoOrScam) Color(0xFFFDE68A) else Color(0xFFFCA5A5),
                             modifier = Modifier.size(14.dp)
                         )
                         Text(
                             text = threatBadge.uppercase(),
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = Color(0xFFFEE2E2)
+                            color = Color(0xFFFFFBEB)
                         )
                     }
                 }
@@ -1466,6 +1489,33 @@ private fun SafeBrowsingWarningScreen(
                     color = Color(0xFFFECACA),
                     textAlign = TextAlign.Center
                 )
+
+                if (flaggedReason.isNotBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = dangerRed.copy(alpha = 0.16f),
+                        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.42f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Shield,
+                                contentDescription = null,
+                                tint = accentColor,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = flaggedReason,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Color(0xFFFEF3C7)
+                            )
+                        }
+                    }
+                }
 
                 Surface(
                     shape = RoundedCornerShape(12.dp),

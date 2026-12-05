@@ -1,11 +1,17 @@
 package com.example
 
+import android.app.PendingIntent
 import android.app.PictureInPictureParams
+import android.app.RemoteAction
 import android.app.SearchManager
 import android.app.UiModeManager
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -15,15 +21,21 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.annotation.RequiresApi
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.ThemeMode
+import com.example.engine.BrowserMediaCommand
+import com.example.engine.BrowserMediaHub
 import com.example.localization.AppLanguage
 import com.example.localization.LocalAppStrings
 import com.example.localization.appStringsFor
@@ -37,14 +49,35 @@ import java.util.Locale
 class MainActivity : ComponentActivity() {
 
     private val viewModel: BrowserViewModel by viewModels()
+    private var isInPipModeState by mutableStateOf(false)
+    private var pipReceiverRegistered = false
+
+    private val pipMediaReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                ACTION_PIP_REWIND_10 -> {
+                    BrowserMediaHub.dispatchCommand(BrowserMediaCommand.SEEK_BACKWARD)
+                }
+                ACTION_PIP_PLAY_PAUSE -> {
+                    BrowserMediaHub.dispatchCommand(BrowserMediaCommand.TOGGLE_PLAY_PAUSE)
+                }
+                ACTION_PIP_FORWARD_10 -> {
+                    BrowserMediaHub.dispatchCommand(BrowserMediaCommand.SEEK_FORWARD)
+                }
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        registerPipReceiver()
         handleIncomingIntent(intent)
 
         setContent {
             val state by viewModel.uiState.collectAsStateWithLifecycle()
+            val fullscreenView by viewModel.fullscreenCustomView.collectAsStateWithLifecycle()
+            val mediaState by BrowserMediaHub.stateFlow.collectAsStateWithLifecycle()
             val isIncognito = state.activeTab?.isIncognito == true ||
                 (state.activeOverlay == ActiveOverlay.TAB_SWITCHER && state.tabSwitcherIncognitoSegment)
             val configuration = LocalConfiguration.current
@@ -79,6 +112,25 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            // Keep floating PiP window RemoteActions (Rewind 10s, Play/Pause, Forward 10s) and
+            // auto-enter PiP state synchronized live with active web video playback.
+            val canAutoEnterPip = fullscreenView != null || state.isWebMediaPlaying || mediaState.isPlaying
+            val isMediaPlaying = mediaState.isPlaying || state.isWebMediaPlaying
+            LaunchedEffect(canAutoEnterPip, isMediaPlaying) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                    packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+                ) {
+                    runCatching {
+                        setPictureInPictureParams(
+                            buildPipParams(
+                                isPlaying = isMediaPlaying,
+                                autoEnterEnabled = canAutoEnterPip
+                            )
+                        )
+                    }
+                }
+            }
+
             CompositionLocalProvider(
                 LocalAppStrings provides appStrings,
                 LocalLayoutDirection provides layoutDirection
@@ -89,7 +141,10 @@ class MainActivity : ComponentActivity() {
                     accentPreset = state.preferences.accentPreset,
                     isIncognito = isIncognito
                 ) {
-                    BrowserRootScreen(viewModel = viewModel)
+                    BrowserRootScreen(
+                        viewModel = viewModel,
+                        isInPictureInPictureMode = isInPipModeState
+                    )
                 }
             }
         }
@@ -98,6 +153,14 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         viewModel.onAppForegrounded()
+    }
+
+    override fun onDestroy() {
+        if (pipReceiverRegistered) {
+            runCatching { unregisterReceiver(pipMediaReceiver) }
+            pipReceiverRegistered = false
+        }
+        super.onDestroy()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -111,6 +174,21 @@ class MainActivity : ComponentActivity() {
         viewModel.onSystemUiModeChanged()
     }
 
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        isInPipModeState = isInPictureInPictureMode
+        viewModel.onPipModeChanged(isInPictureInPictureMode)
+        if (isInPictureInPictureMode && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val isPlaying = BrowserMediaHub.currentState.isPlaying || viewModel.uiState.value.isWebMediaPlaying
+            runCatching {
+                setPictureInPictureParams(buildPipParams(isPlaying = isPlaying, autoEnterEnabled = true))
+            }
+        }
+    }
+
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
@@ -118,12 +196,82 @@ class MainActivity : ComponentActivity() {
             packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
         ) {
             runCatching {
-                val params = PictureInPictureParams.Builder()
-                    .setAspectRatio(Rational(16, 9))
-                    .build()
-                enterPictureInPictureMode(params)
+                val isPlaying = BrowserMediaHub.currentState.isPlaying || viewModel.uiState.value.isWebMediaPlaying
+                enterPictureInPictureMode(
+                    buildPipParams(isPlaying = isPlaying, autoEnterEnabled = true)
+                )
             }
         }
+    }
+
+    private fun registerPipReceiver() {
+        if (pipReceiverRegistered) return
+        val filter = IntentFilter().apply {
+            addAction(ACTION_PIP_REWIND_10)
+            addAction(ACTION_PIP_PLAY_PAUSE)
+            addAction(ACTION_PIP_FORWARD_10)
+        }
+        ContextCompat.registerReceiver(
+            this,
+            pipMediaReceiver,
+            filter,
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
+        pipReceiverRegistered = true
+    }
+
+    @RequiresApi(Build.VERSION_CODES.O)
+    private fun buildPipParams(isPlaying: Boolean, autoEnterEnabled: Boolean): PictureInPictureParams {
+        val rewindIntent = PendingIntent.getBroadcast(
+            this,
+            PIP_REQ_REWIND,
+            Intent(ACTION_PIP_REWIND_10).setPackage(packageName),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val playPauseIntent = PendingIntent.getBroadcast(
+            this,
+            PIP_REQ_PLAY_PAUSE,
+            Intent(ACTION_PIP_PLAY_PAUSE).setPackage(packageName),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val forwardIntent = PendingIntent.getBroadcast(
+            this,
+            PIP_REQ_FORWARD,
+            Intent(ACTION_PIP_FORWARD_10).setPackage(packageName),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val rewindAction = RemoteAction(
+            Icon.createWithResource(this, android.R.drawable.ic_media_rew),
+            "Rewind 10s",
+            "Rewind video 10 seconds",
+            rewindIntent
+        )
+        val playPauseAction = RemoteAction(
+            Icon.createWithResource(
+                this,
+                if (isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
+            ),
+            if (isPlaying) "Pause" else "Play",
+            if (isPlaying) "Pause video" else "Play video",
+            playPauseIntent
+        )
+        val forwardAction = RemoteAction(
+            Icon.createWithResource(this, android.R.drawable.ic_media_ff),
+            "Forward 10s",
+            "Seek video forward 10 seconds",
+            forwardIntent
+        )
+
+        val builder = PictureInPictureParams.Builder()
+            .setAspectRatio(Rational(16, 9))
+            .setActions(listOf(rewindAction, playPauseAction, forwardAction))
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setAutoEnterEnabled(autoEnterEnabled)
+            builder.setSeamlessResizeEnabled(true)
+        }
+        return builder.build()
     }
 
     override fun onStop() {
@@ -168,7 +316,7 @@ class MainActivity : ComponentActivity() {
                 val scheme = uri?.scheme?.lowercase(Locale.ROOT)
                 if (uri != null && (scheme == "content" || scheme == "file")) {
                     openLocalHtmlUri(uri)
-                } else {
+                } else if (uri != null && (scheme == "http" || scheme == "https")) {
                     val incomingUrl = intent.dataString
                     if (!incomingUrl.isNullOrBlank()) {
                         viewModel.navigateActiveTab(incomingUrl)
@@ -216,7 +364,13 @@ class MainActivity : ComponentActivity() {
         const val ACTION_SHORTCUT_INCOGNITO = "com.example.action.SHORTCUT_INCOGNITO"
         const val ACTION_SHORTCUT_READING_LIST = "com.example.action.SHORTCUT_READING_LIST"
         const val ACTION_OPEN_DOWNLOADS = "com.example.action.OPEN_DOWNLOADS"
+
+        private const val ACTION_PIP_REWIND_10 = "com.aistudio.swiftweb.pip.REWIND_10"
+        private const val ACTION_PIP_PLAY_PAUSE = "com.aistudio.swiftweb.pip.PLAY_PAUSE"
+        private const val ACTION_PIP_FORWARD_10 = "com.aistudio.swiftweb.pip.FORWARD_10"
+
+        private const val PIP_REQ_REWIND = 5101
+        private const val PIP_REQ_PLAY_PAUSE = 5102
+        private const val PIP_REQ_FORWARD = 5103
     }
 }
-
-

@@ -2,6 +2,7 @@ package com.example.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Build
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import com.example.engine.SwiftShieldEngine
@@ -42,9 +43,7 @@ class EncryptedPasswordStore(context: Context) {
         val norm = SwiftShieldEngine.normalizeHost(hostOrUrl)
         if (norm.isBlank()) return emptyList()
         return _credentialsFlow.value.filter { cred ->
-            cred.host.equals(norm, ignoreCase = true) ||
-                norm.endsWith(".${cred.host}", ignoreCase = true) ||
-                cred.host.endsWith(".$norm", ignoreCase = true)
+            cred.host.equals(norm, ignoreCase = true)
         }
     }
 
@@ -200,21 +199,95 @@ class EncryptedPasswordStore(context: Context) {
         private const val KEY_CREDENTIALS_JSON = "credentials_json_v1"
         private const val KEY_NEVER_SAVE_HOSTS = "never_save_hosts_v1"
 
+        private fun buildEncryptedPrefs(context: Context): SharedPreferences {
+            val masterKey = MasterKey.Builder(context)
+                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+                .build()
+            return EncryptedSharedPreferences.create(
+                context,
+                VAULT_PREFS_NAME,
+                masterKey,
+                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+            )
+        }
+
         private fun createEncryptedPrefs(context: Context): SharedPreferences {
             return runCatching {
-                val masterKey = MasterKey.Builder(context)
-                    .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-                    .build()
-                EncryptedSharedPreferences.create(
-                    context,
-                    VAULT_PREFS_NAME,
-                    masterKey,
-                    EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                    EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-                )
+                buildEncryptedPrefs(context)
             }.getOrElse {
-                // Fallback strictly for headless JVM/Robolectric unit test environments lacking AndroidKeyStore
-                context.getSharedPreferences("${VAULT_PREFS_NAME}_test_fallback", Context.MODE_PRIVATE)
+                if (Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) {
+                    // Fallback strictly for headless JVM/Robolectric unit tests lacking AndroidKeyStore
+                    return context.getSharedPreferences("${VAULT_PREFS_NAME}_test_fallback", Context.MODE_PRIVATE)
+                }
+                // On real devices, attempt one clean recovery of a corrupted keyset before falling back
+                // to volatile in-memory storage (never persist credentials to plaintext disk files).
+                runCatching {
+                    context.deleteSharedPreferences(VAULT_PREFS_NAME)
+                    buildEncryptedPrefs(context)
+                }.getOrElse {
+                    VolatileInMemorySharedPreferences()
+                }
+            }
+        }
+
+        private class VolatileInMemorySharedPreferences : SharedPreferences {
+            private val values = java.util.concurrent.ConcurrentHashMap<String, Any>()
+
+            override fun getAll(): MutableMap<String, *> = HashMap(values)
+            override fun getString(key: String?, defValue: String?): String? =
+                (key?.let { values[it] } as? String) ?: defValue
+            @Suppress("UNCHECKED_CAST")
+            override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? =
+                (key?.let { values[it] } as? Set<String>)?.toMutableSet() ?: defValues
+            override fun getInt(key: String?, defValue: Int): Int =
+                (key?.let { values[it] } as? Int) ?: defValue
+            override fun getLong(key: String?, defValue: Long): Long =
+                (key?.let { values[it] } as? Long) ?: defValue
+            override fun getFloat(key: String?, defValue: Float): Float =
+                (key?.let { values[it] } as? Float) ?: defValue
+            override fun getBoolean(key: String?, defValue: Boolean): Boolean =
+                (key?.let { values[it] } as? Boolean) ?: defValue
+            override fun contains(key: String?): Boolean = key != null && values.containsKey(key)
+            override fun registerOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+            override fun unregisterOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+
+            override fun edit(): SharedPreferences.Editor = object : SharedPreferences.Editor {
+                private val pending = LinkedHashMap<String, Any?>()
+                private var clearAll = false
+
+                override fun putString(key: String?, value: String?): SharedPreferences.Editor = apply {
+                    if (key != null) pending[key] = value
+                }
+                override fun putStringSet(key: String?, valuesSet: MutableSet<String>?): SharedPreferences.Editor = apply {
+                    if (key != null) pending[key] = valuesSet?.toSet()
+                }
+                override fun putInt(key: String?, value: Int): SharedPreferences.Editor = apply {
+                    if (key != null) pending[key] = value
+                }
+                override fun putLong(key: String?, value: Long): SharedPreferences.Editor = apply {
+                    if (key != null) pending[key] = value
+                }
+                override fun putFloat(key: String?, value: Float): SharedPreferences.Editor = apply {
+                    if (key != null) pending[key] = value
+                }
+                override fun putBoolean(key: String?, value: Boolean): SharedPreferences.Editor = apply {
+                    if (key != null) pending[key] = value
+                }
+                override fun remove(key: String?): SharedPreferences.Editor = apply {
+                    if (key != null) pending[key] = null
+                }
+                override fun clear(): SharedPreferences.Editor = apply { clearAll = true }
+                override fun commit(): Boolean {
+                    apply()
+                    return true
+                }
+                override fun apply() {
+                    if (clearAll) values.clear()
+                    pending.forEach { (k, v) ->
+                        if (v == null) values.remove(k) else values[k] = v
+                    }
+                }
             }
         }
 

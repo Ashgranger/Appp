@@ -77,6 +77,8 @@ data class TabSession(
     val isSafeBrowsingWarning: Boolean = false,
     val safeBrowsingThreatBadge: String = "",
     val safeBrowsingUrl: String = "",
+    val isCryptoOrScamWarning: Boolean = false,
+    val safeBrowsingFlaggedReason: String = "",
     val isReaderEligible: Boolean = false,
     val parentTabId: String? = null,
     val isPopupReturnDismissed: Boolean = false,

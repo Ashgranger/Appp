@@ -16,13 +16,17 @@ import com.example.data.BrowserPreferencesStore
 import com.example.data.BrowserRepository
 import com.example.data.EncryptedPasswordStore
 import com.example.data.FeedbackStore
+import com.example.data.MixedContentPolicy
 import com.example.data.PersistedTabEntity
 import com.example.data.PersistedTabGroupEntity
+import com.example.data.PrivacyLevel
 import com.example.data.ReadingListEntity
 import com.example.data.SavedCredential
 import com.example.data.SearchQueryHistoryEntity
+import com.example.data.SecureDnsProvider
 import com.example.data.SitePermissionEntity
 import com.example.data.SitePermissionPolicy
+import com.example.data.StartupBehavior
 import com.example.data.SwiftWebDatabase
 import com.example.data.TabLayoutMode
 import com.example.engine.BrowserMediaCommand
@@ -34,6 +38,7 @@ import com.example.engine.OmniboxMathEvaluator
 import com.example.engine.ReaderTtsController
 import com.example.engine.SafeBrowsingThreatInfo
 import com.example.engine.SearchSuggestionService
+import com.example.engine.SecureDnsResolver
 import com.example.engine.SwiftDownloadEngine
 import com.example.engine.SwiftShieldEngine
 import com.example.engine.WebViewSessionListener
@@ -114,8 +119,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                             BrowserMediaCommand.PLAY -> readerTtsController.play(_uiState.value.readerArticle)
                             BrowserMediaCommand.PAUSE -> readerTtsController.pause()
                             BrowserMediaCommand.TOGGLE_PLAY_PAUSE -> ttsTogglePlayPause()
-                            BrowserMediaCommand.NEXT -> ttsSkipNext()
-                            BrowserMediaCommand.PREVIOUS -> ttsSkipPrevious()
+                            BrowserMediaCommand.NEXT,
+                            BrowserMediaCommand.SEEK_FORWARD -> ttsSkipNext()
+                            BrowserMediaCommand.PREVIOUS,
+                            BrowserMediaCommand.SEEK_BACKWARD -> ttsSkipPrevious()
                             BrowserMediaCommand.STOP -> ttsStop()
                         }
                     }
@@ -164,6 +171,27 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private suspend fun restorePersistedSession() {
+        val prefs = _uiState.value.preferences
+        when (prefs.startupBehavior) {
+            StartupBehavior.START_PAGE -> {
+                isSessionRestored = true
+                return
+            }
+            StartupBehavior.CUSTOM_HOME -> {
+                val customHome = prefs.customHomepageUrl.trim()
+                if (customHome.isNotBlank()) {
+                    val resolved = resolveInputToUrl(customHome)
+                    val initialTab = _uiState.value.activeTab
+                    if (initialTab != null && initialTab.isStartPage) {
+                        navigateActiveTab(resolved)
+                    }
+                }
+                isSessionRestored = true
+                return
+            }
+            StartupBehavior.CONTINUE_LAST -> Unit
+        }
+
         val (savedGroups, savedTabs) = runCatching {
             repository.loadPersistedSession()
         }.getOrDefault(emptyList<PersistedTabGroupEntity>() to emptyList<PersistedTabEntity>())
@@ -678,14 +706,23 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             (trimmed.contains(".") || trimmed.startsWith("localhost", true))
 
         if (hasScheme) {
-            return if (state.preferences.httpsOnlyMode && trimmed.startsWith("http://", true)) {
-                "https://" + trimmed.removePrefix("http://").removePrefix("HTTP://")
+            val host = SwiftShieldEngine.normalizeHost(trimmed)
+            return if (state.preferences.httpsOnlyMode &&
+                trimmed.startsWith("http://", true) &&
+                !SecureDnsResolver.isPrivateOrInternalHost(host)
+            ) {
+                "https://" + trimmed.substring(7)
             } else {
                 trimmed
             }
         }
         if (looksLikeDomain) {
-            return "https://$trimmed"
+            val candidateHost = SwiftShieldEngine.normalizeHost("https://$trimmed")
+            return if (SecureDnsResolver.isPrivateOrInternalHost(candidateHost)) {
+                "http://$trimmed"
+            } else {
+                "https://$trimmed"
+            }
         }
         val engine = if (overrideEngineId != null) {
             state.searchEngines.firstOrNull { it.id == overrideEngineId } ?: state.activeSearchEngine
@@ -697,7 +734,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun navigateActiveTab(url: String) {
         val tab = _uiState.value.activeTab ?: return
-        val sanitized = shieldEngine.sanitizeTrackingParameters(url)
+        val trimmed = url.trim()
+        if (!trimmed.startsWith("http://", true) && !trimmed.startsWith("https://", true)) {
+            return
+        }
+        val sanitized = shieldEngine.sanitizeTrackingParameters(trimmed)
         val targetUrl = sanitized.cleanUrl
         if (sanitized.strippedCount > 0) {
             recordBlockedTelemetry(sanitized.strippedCount.toLong())
@@ -1255,6 +1296,158 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 snackbarMessage = "Created category \"$cleanName\"",
                 canUndoClosedTabs = false
             )
+        }
+    }
+
+    /**
+     * Automatically organizes ungrouped tabs in the current segment (Normal or Incognito)
+     * into color-coded tab groups by registrable site (2+ tabs sharing the same domain, or
+     * matching an existing site group).
+     */
+    fun autoGroupTabsBySite(isIncognitoSegment: Boolean) {
+        val state = _uiState.value
+        val segmentTabs = state.tabs.filter { it.isIncognito == isIncognitoSegment && !it.isStartPage }
+        if (segmentTabs.isEmpty()) {
+            showMessage("No open web tabs to auto-group")
+            return
+        }
+
+        fun extractSiteGroupName(url: String): String {
+            val host = SwiftShieldEngine.normalizeHost(url)
+            if (host.isBlank()) return ""
+            val parts = host.split('.').filter { it.isNotBlank() }
+            val core = when {
+                parts.size >= 3 && "${parts[parts.size - 2]}.${parts.last()}" in setOf("co.uk", "co.in", "com.au", "co.jp") ->
+                    parts[parts.size - 3]
+                parts.size >= 2 -> parts[parts.size - 2]
+                else -> parts.first()
+            }
+            return core.replaceFirstChar { it.uppercase() }
+        }
+
+        val existingGroupsByLowerName = state.tabGroups
+            .filter { it.isIncognito == isIncognitoSegment }
+            .associateBy { it.name.lowercase() }
+
+        val ungroupedBySite = segmentTabs
+            .filter { it.groupId == null }
+            .groupBy { extractSiteGroupName(it.url) }
+            .filterKeys { it.isNotBlank() }
+
+        val newGroups = mutableListOf<TabGroup>()
+        val assignments = mutableMapOf<String, String>()
+        val palette = TabGroupColor.entries
+        var colorCursor = state.tabGroups.size
+
+        ungroupedBySite.forEach { (siteName, siteTabs) ->
+            val existing = existingGroupsByLowerName[siteName.lowercase()]
+            if (existing != null) {
+                siteTabs.forEach { assignments[it.id] = existing.id }
+            } else if (siteTabs.size >= 2) {
+                val color = palette[(colorCursor++) % palette.size]
+                val group = TabGroup(
+                    name = siteName,
+                    color = color,
+                    isIncognito = isIncognitoSegment
+                )
+                newGroups.add(group)
+                siteTabs.forEach { assignments[it.id] = group.id }
+            }
+        }
+
+        if (assignments.isEmpty()) {
+            showMessage("Open 2 or more tabs from the same site to auto-group")
+            return
+        }
+
+        _uiState.update { cur ->
+            cur.copy(
+                tabGroups = cur.tabGroups + newGroups,
+                tabs = cur.tabs.map { tab ->
+                    val targetGroup = assignments[tab.id]
+                    if (targetGroup != null) tab.copy(groupId = targetGroup) else tab
+                },
+                snackbarMessage = "Auto-grouped ${assignments.size} tabs into ${newGroups.size.coerceAtLeast(1)} site group${if (newGroups.size == 1) "" else "s"}",
+                canUndoClosedTabs = false
+            )
+        }
+    }
+
+    fun applyPrivacyLevel(level: PrivacyLevel) {
+        updatePreferences { prefs ->
+            when (level) {
+                PrivacyLevel.STANDARD -> prefs.copy(
+                    privacyLevel = PrivacyLevel.STANDARD,
+                    shieldEnabledGlobally = true,
+                    cosmeticBlockingEnabled = true,
+                    stripTrackingParamsEnabled = true,
+                    blockPopupsAndRedirects = true,
+                    blockAds = true,
+                    blockTrackers = true,
+                    blockSocial = false,
+                    blockAnnoyances = true,
+                    httpsOnlyMode = true,
+                    blockThirdPartyCookies = false,
+                    sendDoNotTrack = true,
+                    sendGlobalPrivacyControl = true,
+                    enableWebRtcProtection = false,
+                    enableAntiFingerprinting = false,
+                    mixedContentPolicy = MixedContentPolicy.COMPATIBILITY,
+                    secureDnsProvider = SecureDnsProvider.SYSTEM,
+                    clearCacheOnExit = false
+                )
+                PrivacyLevel.STRICT -> prefs.copy(
+                    privacyLevel = PrivacyLevel.STRICT,
+                    shieldEnabledGlobally = true,
+                    cosmeticBlockingEnabled = true,
+                    stripTrackingParamsEnabled = true,
+                    blockPopupsAndRedirects = true,
+                    blockAds = true,
+                    blockTrackers = true,
+                    blockSocial = true,
+                    blockAnnoyances = true,
+                    httpsOnlyMode = true,
+                    blockThirdPartyCookies = true,
+                    sendDoNotTrack = true,
+                    sendGlobalPrivacyControl = true,
+                    enableWebRtcProtection = true,
+                    enableAntiFingerprinting = true,
+                    mixedContentPolicy = MixedContentPolicy.NEVER_ALLOW,
+                    secureDnsProvider = SecureDnsProvider.CLOUDFLARE,
+                    clearCacheOnExit = false
+                )
+                PrivacyLevel.PARANOID -> prefs.copy(
+                    privacyLevel = PrivacyLevel.PARANOID,
+                    shieldEnabledGlobally = true,
+                    cosmeticBlockingEnabled = true,
+                    stripTrackingParamsEnabled = true,
+                    blockPopupsAndRedirects = true,
+                    blockAds = true,
+                    blockTrackers = true,
+                    blockSocial = true,
+                    blockAnnoyances = true,
+                    httpsOnlyMode = true,
+                    blockThirdPartyCookies = true,
+                    sendDoNotTrack = true,
+                    sendGlobalPrivacyControl = true,
+                    enableWebRtcProtection = true,
+                    enableAntiFingerprinting = true,
+                    safeBrowsingWarningsEnabled = true,
+                    mixedContentPolicy = MixedContentPolicy.NEVER_ALLOW,
+                    secureDnsProvider = SecureDnsProvider.QUAD9,
+                    clearCacheOnExit = true,
+                    allowGeolocationGlobally = false
+                )
+            }
+        }
+        analyticsTracker.recordFeatureUsed("privacy_level_${level.name.lowercase()}")
+        showMessage("Privacy level set to ${level.label}")
+    }
+
+    fun onPipModeChanged(inPip: Boolean) {
+        val activeId = _uiState.value.activeTabId
+        if (activeId.isNotBlank()) {
+            sessionManager.setPipModeForTab(activeId, inPip)
         }
     }
 
@@ -2133,7 +2326,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun addCustomFilterSubscription(name: String, url: String) {
         if (url.isBlank()) return
         viewModelScope.launch {
-            repository.addCustomFilterSubscription(name, url)
+            val created = repository.addCustomFilterSubscription(name, url)
+            if (created == null) {
+                showMessage("Enter a valid public https:// filter list URL")
+                return@launch
+            }
             showMessage("Filter list added — updating...")
             updateFilterListsNow(silent = false)
         }
@@ -2188,6 +2385,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         if (name.isBlank() || templateUrl.isBlank()) return
         viewModelScope.launch {
             val engine = repository.addCustomSearchEngine(name, templateUrl)
+            if (engine == null) {
+                showMessage("Enter a valid https:// search engine URL")
+                return@launch
+            }
             updatePreferences { it.copy(defaultSearchEngineId = engine.id) }
             showMessage("Added ${engine.name} search engine")
         }
@@ -2373,7 +2574,19 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun autofillActiveTab(credential: SavedCredential) {
         val tab = _uiState.value.activeTab ?: return
-        if (tab.isStartPage) return
+        if (tab.isStartPage || tab.isIncognito || !tab.url.startsWith("https://", true)) {
+            showMessage("Auto-fill is only allowed on secure HTTPS pages")
+            return
+        }
+        val activeOrigin = WebViewSessionManager.canonicalHttpsOrigin(runCatching { Uri.parse(tab.url) }.getOrNull())
+        val savedOrigin = WebViewSessionManager.canonicalHttpsOrigin(runCatching { Uri.parse(credential.originUrl) }.getOrNull())
+        val activeHost = SwiftShieldEngine.normalizeHost(tab.url)
+        val originMatches = (savedOrigin != null && activeOrigin == savedOrigin) ||
+            (savedOrigin == null && activeHost.equals(credential.host, ignoreCase = true))
+        if (!originMatches || !activeHost.equals(credential.host, ignoreCase = true)) {
+            showMessage("Saved login does not match the current site origin")
+            return
+        }
         sessionManager.autofillCredentials(tab.id, credential.username, credential.password) { filled ->
             if (filled) {
                 analyticsTracker.recordPasswordAutofilled()
@@ -2634,6 +2847,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 isSafeBrowsingWarning = true,
                 safeBrowsingThreatBadge = threat.badge,
                 safeBrowsingUrl = threat.url.ifBlank { it.url },
+                isCryptoOrScamWarning = threat.isCryptoOrScam,
+                safeBrowsingFlaggedReason = threat.flaggedReason,
                 securityBlockTitle = threat.title,
                 errorDescription = threat.description
             )
@@ -2739,7 +2954,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val tab = state.tabs.firstOrNull { it.id == tabId } ?: return
         if (tab.isIncognito || !pageUrl.startsWith("https://", ignoreCase = true)) return
         if (!state.preferences.passwordManagerEnabled || state.activeTabId != tabId) return
-        val matches = passwordStore.findForHost(pageUrl)
+        val tabOrigin = WebViewSessionManager.canonicalHttpsOrigin(runCatching { Uri.parse(tab.url) }.getOrNull())
+        val reportedOrigin = WebViewSessionManager.canonicalHttpsOrigin(runCatching { Uri.parse(pageUrl) }.getOrNull())
+            ?: return
+        if (tabOrigin != null && tabOrigin != reportedOrigin) return
+        val matches = passwordStore.findForHost(pageUrl).filter { cred ->
+            val savedOrigin = WebViewSessionManager.canonicalHttpsOrigin(runCatching { Uri.parse(cred.originUrl) }.getOrNull())
+            savedOrigin == null || savedOrigin == reportedOrigin
+        }
         if (matches.isNotEmpty()) {
             _uiState.update {
                 it.copy(
@@ -2760,6 +2982,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val tab = state.tabs.firstOrNull { it.id == tabId } ?: return
         if (tab.isIncognito || !originUrl.startsWith("https://", ignoreCase = true)) return
         if (!state.preferences.passwordManagerEnabled || !state.preferences.autoPromptSavePasswords) return
+        val capturedOrigin = WebViewSessionManager.canonicalHttpsOrigin(runCatching { Uri.parse(originUrl) }.getOrNull())
+            ?: return
+        val tabOrigin = WebViewSessionManager.canonicalHttpsOrigin(runCatching { Uri.parse(tab.url) }.getOrNull())
+        if (tabOrigin != null && tabOrigin != capturedOrigin) return
         val host = SwiftShieldEngine.normalizeHost(originUrl)
         if (host.isBlank()) return
         if (passwordStore.isHostNeverSave(host)) return

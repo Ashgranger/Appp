@@ -94,7 +94,38 @@ enum class ToolbarShortcutAction(val label: String) {
     TRANSLATE("Translate"),
     BURN_SESSION("Burn Session"),
     HOME("Home"),
-    BOOKMARK("Bookmark")
+    BOOKMARK("Bookmark"),
+    DOWNLOADS("Downloads"),
+    FIND_IN_PAGE("Find in Page"),
+    INCOGNITO("Incognito")
+}
+
+enum class PrivacyLevel(
+    val label: String,
+    val tagline: String,
+    val summary: String
+) {
+    STANDARD(
+        label = "Standard",
+        tagline = "Balanced",
+        summary = "Blocks ads & trackers, strips UTM tags, HTTPS-First, System DNS"
+    ),
+    STRICT(
+        label = "Strict",
+        tagline = "Recommended",
+        summary = "Cloudflare 1.1.1.1 DNS, blocks ads/trackers/social, 3P cookies blocked, anti-fingerprinting"
+    ),
+    PARANOID(
+        label = "Paranoid",
+        tagline = "Maximum",
+        summary = "Quad9 Security DNS, blocks all trackers/social/banners, strict mixed content, WebRTC & fingerprint lock, clears cache on exit"
+    )
+}
+
+enum class DownloadDuplicatePolicy(val label: String, val subtitle: String) {
+    AUTO_RENAME("Auto-Rename (Recommended)", "Keep both files using smart numbering like report (1).pdf"),
+    REPLACE("Replace Existing", "Overwrite an existing file with the same name"),
+    SKIP_EXISTING("Skip Duplicate", "Reuse the already-downloaded file when the same URL was saved")
 }
 
 enum class DarkWebpageMode(val label: String, val subtitle: String) {
@@ -122,12 +153,12 @@ enum class StartupBehavior(val label: String, val subtitle: String) {
 data class BrowserPreferencesState(
     // Appearance & Customization
     val appLanguageTag: String = AppLanguage.SYSTEM.tag,
-    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val themeMode: ThemeMode = ThemeMode.DARK,
     val useDynamicColor: Boolean = false,
-    val accentPreset: AccentPreset = AccentPreset.COBALT,
-    val startPageWallpaper: StartPageWallpaper = StartPageWallpaper.NONE,
+    val accentPreset: AccentPreset = AccentPreset.OBSIDIAN,
+    val startPageWallpaper: StartPageWallpaper = StartPageWallpaper.SUNSET,
     val customWallpaperUri: String = "",
-    val wallpaperDimAmount: Int = 35,
+    val wallpaperDimAmount: Int = 28,
     val darkWebpageMode: DarkWebpageMode = DarkWebpageMode.AUTO,
     val startPageShowHero: Boolean = true,
     val startPageShowStats: Boolean = true,
@@ -168,6 +199,7 @@ data class BrowserPreferencesState(
     val filterUpdateCadence: FilterUpdateCadence = FilterUpdateCadence.DAILY,
     val filterUpdateWifiOnly: Boolean = false,
     // Privacy, Headers & Search
+    val privacyLevel: PrivacyLevel = PrivacyLevel.STANDARD,
     val safeBrowsingWarningsEnabled: Boolean = true,
     val httpsOnlyMode: Boolean = true,
     val blockThirdPartyCookies: Boolean = true,
@@ -186,6 +218,7 @@ data class BrowserPreferencesState(
     val maxConcurrentDownloads: Int = 3,
     val autoRetryDownloads: Boolean = true,
     val askBeforeDownloading: Boolean = false,
+    val downloadDuplicatePolicy: DownloadDuplicatePolicy = DownloadDuplicatePolicy.AUTO_RENAME,
     // Advanced WebView & Developer Controls
     val domStorageEnabled: Boolean = true,
     val allowGeolocationGlobally: Boolean = true,
@@ -265,6 +298,7 @@ class BrowserPreferencesStore(private val context: Context) {
         val FILTER_CADENCE = stringPreferencesKey("filter_cadence")
         val FILTER_WIFI_ONLY = booleanPreferencesKey("filter_wifi_only")
 
+        val PRIVACY_LEVEL = stringPreferencesKey("privacy_level")
         val SAFE_BROWSING_WARNINGS = booleanPreferencesKey("safe_browsing_warnings")
         val HTTPS_ONLY = booleanPreferencesKey("https_only")
         val BLOCK_3P_COOKIES = booleanPreferencesKey("block_3p_cookies")
@@ -282,6 +316,7 @@ class BrowserPreferencesStore(private val context: Context) {
         val MAX_CONCURRENT_DOWNLOADS = intPreferencesKey("max_concurrent_downloads")
         val AUTO_RETRY_DOWNLOADS = booleanPreferencesKey("auto_retry_downloads")
         val ASK_BEFORE_DOWNLOADING = booleanPreferencesKey("ask_before_downloading")
+        val DOWNLOAD_DUPLICATE_POLICY = stringPreferencesKey("download_duplicate_policy")
 
         val DOM_STORAGE_ENABLED = booleanPreferencesKey("dom_storage_enabled")
         val ALLOW_GEOLOCATION_GLOBALLY = booleanPreferencesKey("allow_geolocation_globally")
@@ -311,12 +346,12 @@ class BrowserPreferencesStore(private val context: Context) {
 
     private fun readState(p: Preferences): BrowserPreferencesState = BrowserPreferencesState(
         appLanguageTag = AppLanguage.fromTag(p[Keys.APP_LANGUAGE_TAG]).tag,
-        themeMode = p[Keys.THEME_MODE]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() } ?: ThemeMode.SYSTEM,
+        themeMode = p[Keys.THEME_MODE]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() } ?: ThemeMode.DARK,
         useDynamicColor = p[Keys.USE_DYNAMIC_COLOR] ?: false,
-        accentPreset = p[Keys.ACCENT_PRESET]?.let { runCatching { AccentPreset.valueOf(it) }.getOrNull() } ?: AccentPreset.COBALT,
-        startPageWallpaper = p[Keys.START_WALLPAPER]?.let { runCatching { StartPageWallpaper.valueOf(it) }.getOrNull() } ?: StartPageWallpaper.NONE,
+        accentPreset = p[Keys.ACCENT_PRESET]?.let { runCatching { AccentPreset.valueOf(it) }.getOrNull() } ?: AccentPreset.OBSIDIAN,
+        startPageWallpaper = p[Keys.START_WALLPAPER]?.let { runCatching { StartPageWallpaper.valueOf(it) }.getOrNull() } ?: StartPageWallpaper.SUNSET,
         customWallpaperUri = p[Keys.CUSTOM_WALLPAPER_URI] ?: "",
-        wallpaperDimAmount = (p[Keys.WALLPAPER_DIM] ?: 35).coerceIn(0, 80),
+        wallpaperDimAmount = (p[Keys.WALLPAPER_DIM] ?: 28).coerceIn(0, 80),
         darkWebpageMode = p[Keys.DARK_WEBPAGE_MODE]?.let { runCatching { DarkWebpageMode.valueOf(it) }.getOrNull() }
             ?: if (p[Keys.FORCE_DARK] == true) DarkWebpageMode.ALWAYS else DarkWebpageMode.AUTO,
         startPageShowHero = p[Keys.START_SHOW_HERO] ?: true,
@@ -354,6 +389,7 @@ class BrowserPreferencesStore(private val context: Context) {
         blockAnnoyances = p[Keys.BLOCK_ANNOYANCES] ?: true,
         filterUpdateCadence = p[Keys.FILTER_CADENCE]?.let { runCatching { FilterUpdateCadence.valueOf(it) }.getOrNull() } ?: FilterUpdateCadence.DAILY,
         filterUpdateWifiOnly = p[Keys.FILTER_WIFI_ONLY] ?: false,
+        privacyLevel = p[Keys.PRIVACY_LEVEL]?.let { runCatching { PrivacyLevel.valueOf(it) }.getOrNull() } ?: PrivacyLevel.STANDARD,
         safeBrowsingWarningsEnabled = p[Keys.SAFE_BROWSING_WARNINGS] ?: true,
         httpsOnlyMode = p[Keys.HTTPS_ONLY] ?: true,
         blockThirdPartyCookies = p[Keys.BLOCK_3P_COOKIES] ?: true,
@@ -370,6 +406,9 @@ class BrowserPreferencesStore(private val context: Context) {
         maxConcurrentDownloads = (p[Keys.MAX_CONCURRENT_DOWNLOADS] ?: 3).coerceIn(1, 5),
         autoRetryDownloads = p[Keys.AUTO_RETRY_DOWNLOADS] ?: true,
         askBeforeDownloading = p[Keys.ASK_BEFORE_DOWNLOADING] ?: false,
+        downloadDuplicatePolicy = p[Keys.DOWNLOAD_DUPLICATE_POLICY]?.let {
+            runCatching { DownloadDuplicatePolicy.valueOf(it) }.getOrNull()
+        } ?: DownloadDuplicatePolicy.AUTO_RENAME,
         domStorageEnabled = p[Keys.DOM_STORAGE_ENABLED] ?: true,
         allowGeolocationGlobally = p[Keys.ALLOW_GEOLOCATION_GLOBALLY] ?: true,
         requireUserGestureForMedia = p[Keys.REQUIRE_USER_GESTURE_MEDIA] ?: false,
@@ -442,6 +481,7 @@ class BrowserPreferencesStore(private val context: Context) {
             p[Keys.BLOCK_ANNOYANCES] = updated.blockAnnoyances
             p[Keys.FILTER_CADENCE] = updated.filterUpdateCadence.name
             p[Keys.FILTER_WIFI_ONLY] = updated.filterUpdateWifiOnly
+            p[Keys.PRIVACY_LEVEL] = updated.privacyLevel.name
             p[Keys.SAFE_BROWSING_WARNINGS] = updated.safeBrowsingWarningsEnabled
             p[Keys.HTTPS_ONLY] = updated.httpsOnlyMode
             p[Keys.BLOCK_3P_COOKIES] = updated.blockThirdPartyCookies
@@ -458,6 +498,7 @@ class BrowserPreferencesStore(private val context: Context) {
             p[Keys.MAX_CONCURRENT_DOWNLOADS] = updated.maxConcurrentDownloads.coerceIn(1, 5)
             p[Keys.AUTO_RETRY_DOWNLOADS] = updated.autoRetryDownloads
             p[Keys.ASK_BEFORE_DOWNLOADING] = updated.askBeforeDownloading
+            p[Keys.DOWNLOAD_DUPLICATE_POLICY] = updated.downloadDuplicatePolicy.name
             p[Keys.DOM_STORAGE_ENABLED] = updated.domStorageEnabled
             p[Keys.ALLOW_GEOLOCATION_GLOBALLY] = updated.allowGeolocationGlobally
             p[Keys.REQUIRE_USER_GESTURE_MEDIA] = updated.requireUserGestureForMedia

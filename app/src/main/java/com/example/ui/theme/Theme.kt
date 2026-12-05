@@ -42,8 +42,11 @@ private fun incognitoColorScheme() = darkColorScheme(
     onSurface = IncognitoInk,
     surfaceVariant = IncognitoSurfaceVariant,
     onSurfaceVariant = IncognitoInkMuted,
+    surfaceContainerLowest = IncognitoCanvas,
+    surfaceContainerLow = IncognitoSurface,
     surfaceContainer = IncognitoSurface,
     surfaceContainerHigh = IncognitoSurfaceVariant,
+    surfaceContainerHighest = Color(0xFF2D2247),
     outline = IncognitoOutline,
     outlineVariant = Color(0xFF2E2245),
     error = DangerCrimson
@@ -64,8 +67,11 @@ private fun buildLightScheme(accent: AccentPreset) = lightColorScheme(
     onSurface = LightInk,
     surfaceVariant = LightSurfaceVariant,
     onSurfaceVariant = LightInkMuted,
+    surfaceContainerLowest = LightSurface,
+    surfaceContainerLow = LightCanvas,
     surfaceContainer = LightSurfaceContainer,
-    surfaceContainerHigh = LightSurfaceVariant,
+    surfaceContainerHigh = LightSurfaceContainerHigh,
+    surfaceContainerHighest = Color(0xFFDCE3EE),
     outline = LightOutline,
     outlineVariant = LightOutlineSubtle,
     error = DangerCrimson
@@ -86,8 +92,11 @@ private fun buildDarkScheme(accent: AccentPreset, isAmoled: Boolean) = darkColor
     onSurface = DarkInk,
     surfaceVariant = if (isAmoled) AmoledSurfaceVariant else DarkSurfaceVariant,
     onSurfaceVariant = DarkInkMuted,
+    surfaceContainerLowest = if (isAmoled) AmoledCanvas else DarkCanvas,
+    surfaceContainerLow = if (isAmoled) AmoledSurface else DarkSurface,
     surfaceContainer = if (isAmoled) AmoledSurface else DarkSurfaceContainer,
-    surfaceContainerHigh = if (isAmoled) AmoledSurfaceVariant else DarkSurfaceVariant,
+    surfaceContainerHigh = if (isAmoled) AmoledSurfaceVariant else DarkSurfaceContainerHigh,
+    surfaceContainerHighest = if (isAmoled) Color(0xFF212635) else Color(0xFF2A3144),
     outline = DarkOutline,
     outlineVariant = DarkOutlineSubtle,
     error = DangerCrimson
@@ -95,9 +104,9 @@ private fun buildDarkScheme(accent: AccentPreset, isAmoled: Boolean) = darkColor
 
 @Composable
 fun SwiftWebTheme(
-    themeMode: ThemeMode = ThemeMode.SYSTEM,
+    themeMode: ThemeMode = ThemeMode.DARK,
     useDynamicColor: Boolean = false,
-    accentPreset: AccentPreset = AccentPreset.COBALT,
+    accentPreset: AccentPreset = AccentPreset.OBSIDIAN,
     isIncognito: Boolean = false,
     content: @Composable () -> Unit
 ) {

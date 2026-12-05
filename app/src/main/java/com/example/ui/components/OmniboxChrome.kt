@@ -62,12 +62,15 @@ import androidx.compose.material.icons.filled.Tab
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.TrendingUp
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -176,26 +179,34 @@ fun BrowserOmniboxBar(
                 )
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
+                val showLoadProgress = !tab.isStartPage && tab.isLoading
                 val animatedProgress by animateFloatAsState(
-                    targetValue = if (tab.isLoading && tab.progress in 1..99) tab.progress / 100f else 0f,
+                    targetValue = when {
+                        !showLoadProgress -> 0f
+                        tab.progress <= 5 -> 0.08f
+                        else -> (tab.progress / 100f).coerceIn(0.08f, 0.99f)
+                    },
+                    animationSpec = tween(durationMillis = 150),
                     label = "load_progress"
                 )
 
-                // Hairline accent progress bar (2dp)
-                if (tab.isLoading && tab.progress in 1..99) {
-                    LinearProgressIndicator(
-                        progress = { animatedProgress },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(2.dp),
-                        color = MaterialTheme.colorScheme.primary,
-                        trackColor = MaterialTheme.colorScheme.surfaceVariant
-                    )
-                } else {
-                    HorizontalDivider(
-                        thickness = 0.5.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
-                    )
+                if (isBottom) {
+                    if (showLoadProgress) {
+                        LinearProgressIndicator(
+                            progress = { animatedProgress },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(2.5.dp)
+                                .testTag("page_load_progress_bar"),
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                        )
+                    } else {
+                        HorizontalDivider(
+                            thickness = 0.5.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                        )
+                    }
                 }
 
                 if (findInPage.isActive) {
@@ -268,17 +279,17 @@ fun BrowserOmniboxBar(
 
                         // Compact Floating URL Capsule with inline Shield, Domain, Reader (when eligible), and Reload
                         Surface(
-                            shape = RoundedCornerShape(19.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.78f),
+                            shape = RoundedCornerShape(21.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
                             border = BorderStroke(
-                                0.8.dp,
-                                if (tab.isIncognito) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
-                                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f)
+                                1.dp,
+                                if (tab.isIncognito) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f)
                             ),
                             modifier = Modifier
                                 .weight(1f)
-                                .height(38.dp)
-                                .clip(RoundedCornerShape(19.dp))
+                                .height(40.dp)
+                                .clip(RoundedCornerShape(21.dp))
                                 .clickable(onClick = onOmniboxClick)
                                 .testTag("omnibox_pill")
                         ) {
@@ -360,8 +371,8 @@ fun BrowserOmniboxBar(
 
                                     Text(
                                         text = tab.displayHost,
-                                        style = MaterialTheme.typography.bodySmall.copy(
-                                            fontWeight = FontWeight.SemiBold
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            fontWeight = FontWeight.Medium
                                         ),
                                         color = MaterialTheme.colorScheme.onSurface,
                                         maxLines = 1,
@@ -422,6 +433,9 @@ fun BrowserOmniboxBar(
                                 ToolbarShortcutAction.BURN_SESSION -> Icons.Rounded.LocalFireDepartment
                                 ToolbarShortcutAction.HOME -> Icons.Rounded.Home
                                 ToolbarShortcutAction.BOOKMARK -> Icons.Filled.Bookmark
+                                ToolbarShortcutAction.DOWNLOADS -> Icons.Rounded.Download
+                                ToolbarShortcutAction.FIND_IN_PAGE -> Icons.Rounded.Search
+                                ToolbarShortcutAction.INCOGNITO -> Icons.Rounded.VisibilityOff
                                 ToolbarShortcutAction.NONE -> Icons.Rounded.Add
                             }
                             val tint = when (action) {
@@ -687,6 +701,25 @@ fun BrowserOmniboxBar(
                         }
                     }
                 }
+
+                if (!isBottom) {
+                    if (showLoadProgress) {
+                        LinearProgressIndicator(
+                            progress = { animatedProgress },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(2.5.dp)
+                                .testTag("page_load_progress_bar"),
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                        )
+                    } else {
+                        HorizontalDivider(
+                            thickness = 0.5.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                        )
+                    }
+                }
             }
         }
     }
@@ -834,72 +867,132 @@ fun OmniboxSearchOverlay(
             val inputCard: @Composable () -> Unit = {
                 Surface(
                     color = MaterialTheme.colorScheme.surface,
-                    tonalElevation = 4.dp,
+                    tonalElevation = 3.dp,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        Surface(
+                            shape = RoundedCornerShape(26.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            border = BorderStroke(
+                                width = 1.4.dp,
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+                            ),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(22.dp))
-                                .background(MaterialTheme.colorScheme.surfaceVariant)
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                                .height(52.dp)
                         ) {
-                            Icon(
-                                imageVector = if (isIncognito) Icons.Filled.VisibilityOff else Icons.Filled.Search,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            BasicTextField(
-                                value = textFieldValue,
-                                onValueChange = {
-                                    textFieldValue = it
-                                    onQueryChange(it.text, selectedEngineId)
-                                },
-                                singleLine = true,
-                                textStyle = MonoCodeStyle.copy(
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    fontSize = MaterialTheme.typography.bodyMedium.fontSize
-                                ),
-                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                                keyboardActions = KeyboardActions(onGo = {
-                                    onSubmit(textFieldValue.text, selectedEngineId)
-                                }),
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .focusRequester(focusRequester)
-                                    .testTag("omnibox_input"),
-                                decorationBox = { inner ->
-                                    if (textFieldValue.text.isEmpty()) {
-                                        Text(
-                                            text = if (isIncognito) strings.privateSearchOrUrl else strings.searchOrEnterUrl,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    .fillMaxSize()
+                                    .padding(horizontal = 6.dp)
+                            ) {
+                                IconButton(
+                                    onClick = onDismiss,
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .testTag("omnibox_dismiss_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                        contentDescription = "Cancel search",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                if (isIncognito) {
+                                    Icon(
+                                        imageVector = Icons.Filled.VisibilityOff,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                BasicTextField(
+                                    value = textFieldValue,
+                                    onValueChange = {
+                                        textFieldValue = it
+                                        onQueryChange(it.text, selectedEngineId)
+                                    },
+                                    singleLine = true,
+                                    textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    ),
+                                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                                    keyboardActions = KeyboardActions(onGo = {
+                                        onSubmit(textFieldValue.text, selectedEngineId)
+                                    }),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(horizontal = 4.dp)
+                                        .focusRequester(focusRequester)
+                                        .testTag("omnibox_input"),
+                                    decorationBox = { inner ->
+                                        if (textFieldValue.text.isEmpty()) {
+                                            Text(
+                                                text = if (isIncognito) strings.privateSearchOrUrl else strings.searchOrEnterUrl,
+                                                style = MaterialTheme.typography.bodyLarge,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        inner()
+                                    }
+                                )
+                                if (textFieldValue.text.isNotEmpty()) {
+                                    IconButton(
+                                        onClick = {
+                                            textFieldValue = TextFieldValue("")
+                                            onQueryChange("", selectedEngineId)
+                                        },
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .testTag("omnibox_clear_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Close,
+                                            contentDescription = "Clear URL",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp)
                                         )
                                     }
-                                    inner()
+                                    Surface(
+                                        onClick = { onSubmit(textFieldValue.text, selectedEngineId) },
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .testTag("omnibox_go_button")
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                                                contentDescription = "Go or search",
+                                                tint = MaterialTheme.colorScheme.onPrimary,
+                                                modifier = Modifier.size(19.dp)
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Search,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
                                 }
-                            )
-                            if (textFieldValue.text.isNotEmpty()) {
-                                IconButton(
-                                    onClick = {
-                                        textFieldValue = TextFieldValue("")
-                                        onQueryChange("", selectedEngineId)
-                                    },
-                                    modifier = Modifier.size(34.dp)
-                                ) {
-                                    Icon(Icons.Filled.Close, contentDescription = "Clear URL", modifier = Modifier.size(18.dp))
-                                }
-                            }
-                            IconButton(
-                                onClick = onDismiss,
-                                modifier = Modifier.size(36.dp).testTag("omnibox_dismiss_button")
-                            ) {
-                                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Cancel search")
                             }
                         }
 
