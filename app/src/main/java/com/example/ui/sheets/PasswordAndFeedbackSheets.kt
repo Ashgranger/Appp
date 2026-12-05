@@ -1,7 +1,5 @@
 package com.example.ui.sheets
 
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -18,15 +16,16 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Feedback
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
@@ -35,8 +34,10 @@ import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -55,17 +56,23 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.data.FeedbackEntry
+import com.example.data.FirebaseFeedbackRepository
 import com.example.data.SavedCredential
 import com.example.ui.theme.ShieldEmerald
 import com.example.ui.theme.WarningAmber
 import com.example.viewmodel.PendingCredentialPrompt
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -280,16 +287,19 @@ fun AutofillFloatingBar(
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun FeedbackBottomSheet(
-    previousFeedbackCount: Int,
+    recentFeedbackEntries: List<FeedbackEntry>,
+    isSubmitting: Boolean,
+    errorMessage: String?,
+    onClearError: () -> Unit,
     onSubmit: (rating: Int, category: String, message: String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val context = LocalContext.current
     var rating by remember { mutableIntStateOf(5) }
     var selectedCategory by remember { mutableStateOf("Speed") }
     var message by remember { mutableStateOf("") }
 
     val categories = listOf("Speed", "Ad Blocker", "Passwords", "Downloads", "UI & Layout", "Bug")
+    val dateFormatter = remember { SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -298,6 +308,7 @@ fun FeedbackBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 18.dp)
                 .padding(bottom = 26.dp)
                 .navigationBarsPadding(),
@@ -313,16 +324,16 @@ fun FeedbackBottomSheet(
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(24.dp)
                 )
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Send Quick Feedback",
+                        text = stringResource(R.string.feedback_title),
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
                     )
                     Text(
-                        text = if (previousFeedbackCount > 0) {
-                            "$previousFeedbackCount note(s) saved locally • Help improve the browser"
+                        text = if (recentFeedbackEntries.isNotEmpty()) {
+                            "${recentFeedbackEntries.size} sent • ${stringResource(R.string.feedback_subtitle_cloud)}"
                         } else {
-                            "Share a quick rating or suggestion"
+                            stringResource(R.string.feedback_subtitle_cloud)
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -338,7 +349,11 @@ fun FeedbackBottomSheet(
             ) {
                 for (star in 1..5) {
                     IconButton(
-                        onClick = { rating = star },
+                        onClick = {
+                            rating = star
+                            onClearError()
+                        },
+                        enabled = !isSubmitting,
                         modifier = Modifier
                             .size(48.dp)
                             .testTag("feedback_star_$star")
@@ -361,7 +376,11 @@ fun FeedbackBottomSheet(
                 categories.forEach { cat ->
                     FilterChip(
                         selected = selectedCategory == cat,
-                        onClick = { selectedCategory = cat },
+                        onClick = {
+                            selectedCategory = cat
+                            onClearError()
+                        },
+                        enabled = !isSubmitting,
                         label = { Text(cat, style = MaterialTheme.typography.labelMedium) }
                     )
                 }
@@ -369,8 +388,15 @@ fun FeedbackBottomSheet(
 
             OutlinedTextField(
                 value = message,
-                onValueChange = { message = it },
+                onValueChange = { next ->
+                    message = next.take(FirebaseFeedbackRepository.MAX_MESSAGE_LENGTH)
+                    onClearError()
+                },
+                enabled = !isSubmitting,
                 label = { Text("Tell us what works well or what to improve (optional)") },
+                supportingText = {
+                    Text("${message.length}/${FirebaseFeedbackRepository.MAX_MESSAGE_LENGTH}")
+                },
                 minLines = 2,
                 maxLines = 4,
                 modifier = Modifier
@@ -378,38 +404,72 @@ fun FeedbackBottomSheet(
                     .testTag("feedback_message_input")
             )
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                OutlinedButton(
-                    onClick = {
-                        val subject = Uri.encode("Fevro Browser Feedback ($selectedCategory • $rating/5)")
-                        val body = Uri.encode(message.ifBlank { "Rating: $rating/5\nCategory: $selectedCategory" })
-                        val mailIntent = Intent(Intent.ACTION_SENDTO).apply {
-                            data = Uri.parse("mailto:feedback@browser.app?subject=$subject&body=$body")
-                        }
-                        runCatching {
-                            context.startActivity(Intent.createChooser(mailIntent, "Send Feedback Email"))
-                        }
-                        onSubmit(rating, selectedCategory, message)
-                    },
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Filled.Email, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Email")
-                }
+            if (!errorMessage.isNullOrBlank()) {
+                Text(
+                    text = errorMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
 
-                Button(
-                    onClick = { onSubmit(rating, selectedCategory, message) },
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("feedback_submit_button")
-                ) {
-                    Text("Submit")
+            Button(
+                onClick = { onSubmit(rating, selectedCategory, message) },
+                enabled = !isSubmitting,
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("feedback_submit_button")
+            ) {
+                if (isSubmitting) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onPrimary
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(stringResource(R.string.feedback_sending))
+                } else {
+                    Text(stringResource(R.string.feedback_submit_cta))
+                }
+            }
+
+            if (recentFeedbackEntries.isNotEmpty()) {
+                HorizontalDivider(modifier = Modifier.padding(top = 4.dp))
+                Text(
+                    text = stringResource(R.string.feedback_recent_title),
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                recentFeedbackEntries.take(3).forEach { entry ->
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            val dateText = dateFormatter.format(Date(entry.timestamp))
+                            Text(
+                                text = "${"★".repeat(entry.rating.coerceIn(1, 5))} • ${entry.category} • $dateText",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            if (entry.message.isNotBlank()) {
+                                Text(
+                                    text = entry.message,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

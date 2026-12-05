@@ -8,6 +8,7 @@ import android.webkit.WebChromeClient
 import android.webkit.WebView
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
 import com.example.MainActivity
 import com.example.data.AppAnalyticsTracker
 import com.example.data.BookmarkEntity
@@ -16,6 +17,7 @@ import com.example.data.BrowserPreferencesStore
 import com.example.data.BrowserRepository
 import com.example.data.EncryptedPasswordStore
 import com.example.data.FeedbackStore
+import com.example.data.FirebaseFeedbackRepository
 import com.example.data.MixedContentPolicy
 import com.example.data.PersistedTabEntity
 import com.example.data.PersistedTabGroupEntity
@@ -69,6 +71,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val repository = BrowserRepository(application, database, prefsStore)
     val passwordStore = EncryptedPasswordStore(application)
     val feedbackStore = FeedbackStore(application)
+    private val firebaseFeedbackRepository = FirebaseFeedbackRepository(application)
     val analyticsTracker = AppAnalyticsTracker(application)
     val shieldEngine = SwiftShieldEngine()
     val downloadEngine = SwiftDownloadEngine(application, database.downloadDao())
@@ -2701,15 +2704,49 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update {
             it.copy(
                 activeSheet = ActiveBottomSheet.FEEDBACK,
+                feedbackErrorMessage = null,
                 isChromeVisible = true
             )
         }
     }
 
+    fun clearFeedbackError() {
+        _uiState.update { it.copy(feedbackErrorMessage = null) }
+    }
+
     fun submitFeedback(rating: Int, category: String, message: String) {
-        feedbackStore.submit(rating, category, message)
-        _uiState.update { it.copy(activeSheet = ActiveBottomSheet.NONE) }
-        showMessage("Thanks for your feedback!")
+        if (_uiState.value.isSubmittingFeedback) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSubmittingFeedback = true, feedbackErrorMessage = null) }
+            val result = firebaseFeedbackRepository.submitFeedback(
+                rating = rating,
+                category = category,
+                message = message,
+                appVersion = BuildConfig.VERSION_NAME
+            )
+            result.fold(
+                onSuccess = {
+                    feedbackStore.submit(rating, category, message)
+                    _uiState.update {
+                        it.copy(
+                            isSubmittingFeedback = false,
+                            feedbackErrorMessage = null,
+                            activeSheet = ActiveBottomSheet.NONE
+                        )
+                    }
+                    showMessage("Feedback sent! Thank you for helping improve Fevro.")
+                },
+                onFailure = { error ->
+                    _uiState.update {
+                        it.copy(
+                            isSubmittingFeedback = false,
+                            feedbackErrorMessage = error.localizedMessage
+                                ?: "Could not send feedback. Check your internet connection and try again."
+                        )
+                    }
+                }
+            )
+        }
     }
 
     fun savePendingCredential(username: String, password: String) {

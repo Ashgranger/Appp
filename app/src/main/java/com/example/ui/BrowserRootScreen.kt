@@ -1133,7 +1133,10 @@ fun BrowserRootScreen(
             }
             ActiveBottomSheet.FEEDBACK -> {
                 FeedbackBottomSheet(
-                    previousFeedbackCount = state.feedbackEntries.size,
+                    recentFeedbackEntries = state.feedbackEntries,
+                    isSubmitting = state.isSubmittingFeedback,
+                    errorMessage = state.feedbackErrorMessage,
+                    onClearError = { viewModel.clearFeedbackError() },
                     onSubmit = { rating, cat, msg -> viewModel.submitFeedback(rating, cat, msg) },
                     onDismiss = { viewModel.setBottomSheet(ActiveBottomSheet.NONE) }
                 )

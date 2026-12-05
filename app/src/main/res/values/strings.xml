@@ -42,4 +42,9 @@
     <string name="offline_read_saved_title">Read while offline</string>
     <string name="offline_game_title">Fevro Hop</string>
     <string name="offline_game_subtitle">Tap to leap over signal spires while you wait</string>
+    <string name="feedback_title">Send Feedback</string>
+    <string name="feedback_subtitle_cloud">No sign-in needed \u2022 Sent directly to the Fevro team</string>
+    <string name="feedback_submit_cta">Send Feedback</string>
+    <string name="feedback_sending">Sending\u2026</string>
+    <string name="feedback_recent_title">Your recent feedback</string>
 </resources>

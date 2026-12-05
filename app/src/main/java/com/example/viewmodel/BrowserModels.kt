@@ -309,6 +309,8 @@ data class BrowserUiState(
     val autofillMatchesForActiveTab: List<SavedCredential> = emptyList(),
     val autofillBannerDismissedForHost: String? = null,
     val feedbackEntries: List<FeedbackEntry> = emptyList(),
+    val isSubmittingFeedback: Boolean = false,
+    val feedbackErrorMessage: String? = null,
     val activeOverlay: ActiveOverlay = ActiveOverlay.NONE,
     val activeSheet: ActiveBottomSheet = ActiveBottomSheet.NONE,
     val activeLibraryTab: LibraryTab = LibraryTab.BOOKMARKS,

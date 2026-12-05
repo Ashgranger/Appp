@@ -164,6 +164,36 @@
         }
       },
       "required": ["userId", "domain", "createdAt"]
+    },
+    "CloudFeedback": {
+      "title": "CloudFeedback",
+      "description": "User-submitted Fevro browser rating and feedback stored in a write-only Firestore drop-box.",
+      "type": "object",
+      "properties": {
+        "rating": {
+          "type": "integer",
+          "description": "Star rating from 1 to 5."
+        },
+        "category": {
+          "type": "string",
+          "enum": ["Speed", "Ad Blocker", "Passwords", "Downloads", "UI & Layout", "Bug", "General"],
+          "description": "Feedback topic category."
+        },
+        "message": {
+          "type": "string",
+          "description": "Optional user comment up to 2000 characters."
+        },
+        "appVersion": {
+          "type": "string",
+          "description": "Installed Fevro app version name when submitted."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["rating", "category", "message", "appVersion", "createdAt"]
     }
   },
   "firestore": {
@@ -190,6 +220,10 @@
     "/users/{userId}/customFilterRules/{ruleId}": {
       "schema": { "$ref": "#/entities/CloudFilterRule" },
       "description": "User's synced custom SwiftShield domain blocking rules."
+    },
+    "/feedback/{feedbackId}": {
+      "schema": { "$ref": "#/entities/CloudFeedback" },
+      "description": "Write-only drop-box for Fevro browser feedback (no sign-in required; all client reads, updates, and deletes are denied)."
     }
   }
 }
