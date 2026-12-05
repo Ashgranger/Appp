@@ -1254,14 +1254,27 @@ fun BrowserRootScreen(
                 AndroidView(
                     factory = { ctx ->
                         FrameLayout(ctx).apply {
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
+                        }
+                    },
+                    update = { container ->
+                        if (container.childCount != 1 || container.getChildAt(0) !== customView) {
+                            container.removeAllViews()
                             (customView.parent as? ViewGroup)?.removeView(customView)
-                            addView(
+                            container.addView(
                                 customView,
                                 FrameLayout.LayoutParams(
                                     ViewGroup.LayoutParams.MATCH_PARENT,
                                     ViewGroup.LayoutParams.MATCH_PARENT
                                 )
                             )
+                        }
+                        if (isInPictureInPictureMode || !isInPictureInPictureMode) {
+                            customView.requestLayout()
+                            container.requestLayout()
                         }
                     },
                     modifier = Modifier.fillMaxSize()

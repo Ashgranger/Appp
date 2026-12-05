@@ -138,11 +138,22 @@ class MainActivity : ComponentActivity() {
                 viewModel.onSystemUiModeChanged()
             }
 
-            // Keep floating PiP window RemoteActions (Rewind 10s, Play/Pause, Forward 10s) and
-            // auto-enter PiP state synchronized live with active web video playback.
-            val canAutoEnterPip = fullscreenView != null || state.isWebMediaPlaying || mediaState.isPlaying
-            val isMediaPlaying = mediaState.isPlaying || state.isWebMediaPlaying
-            LaunchedEffect(canAutoEnterPip, isMediaPlaying) {
+            // Keep floating PiP window RemoteActions (Rewind 10s, Play/Pause, Forward 10s),
+            // dynamic video aspect ratio, and auto-enter PiP synchronized strictly with active video playback.
+            val canAutoEnterPip = BrowserViewModel.evaluatePipEligibility(
+                activeTab = state.activeTab,
+                activeOverlay = state.activeOverlay,
+                hasFullscreenView = fullscreenView != null,
+                activeMediaTabId = state.activeMediaTabId,
+                isWebMediaPlaying = state.isWebMediaPlaying,
+                isWebVideoPlaying = state.isWebVideoPlaying
+            )
+            val isMediaPlaying = state.isWebMediaPlaying ||
+                (mediaState.source == com.example.engine.BrowserMediaSource.WEB_MEDIA && mediaState.isPlaying)
+            val aspectRatioPair = remember(state.activeTabId, state.activeMediaTabId, state.activeVideoWidth, state.activeVideoHeight) {
+                viewModel.getSafePipAspectRatio()
+            }
+            LaunchedEffect(canAutoEnterPip, isMediaPlaying, aspectRatioPair) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
                     packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
                 ) {
@@ -150,7 +161,8 @@ class MainActivity : ComponentActivity() {
                         setPictureInPictureParams(
                             buildPipParams(
                                 isPlaying = isMediaPlaying,
-                                autoEnterEnabled = canAutoEnterPip
+                                autoEnterEnabled = canAutoEnterPip,
+                                aspectRatio = Rational(aspectRatioPair.first, aspectRatioPair.second)
                             )
                         )
                     }
@@ -207,10 +219,21 @@ class MainActivity : ComponentActivity() {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         isInPipModeState = isInPictureInPictureMode
         viewModel.onPipModeChanged(isInPictureInPictureMode)
-        if (isInPictureInPictureMode && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val isPlaying = BrowserMediaHub.currentState.isPlaying || viewModel.uiState.value.isWebMediaPlaying
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+        ) {
+            val isPlaying = viewModel.uiState.value.isWebMediaPlaying ||
+                (BrowserMediaHub.currentState.source == com.example.engine.BrowserMediaSource.WEB_MEDIA &&
+                    BrowserMediaHub.currentState.isPlaying)
+            val (w, h) = viewModel.getSafePipAspectRatio()
             runCatching {
-                setPictureInPictureParams(buildPipParams(isPlaying = isPlaying, autoEnterEnabled = true))
+                setPictureInPictureParams(
+                    buildPipParams(
+                        isPlaying = isPlaying,
+                        autoEnterEnabled = viewModel.shouldEnterPictureInPicture(),
+                        aspectRatio = Rational(w, h)
+                    )
+                )
             }
         }
     }
@@ -222,9 +245,16 @@ class MainActivity : ComponentActivity() {
             packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
         ) {
             runCatching {
-                val isPlaying = BrowserMediaHub.currentState.isPlaying || viewModel.uiState.value.isWebMediaPlaying
+                val isPlaying = viewModel.uiState.value.isWebMediaPlaying ||
+                    (BrowserMediaHub.currentState.source == com.example.engine.BrowserMediaSource.WEB_MEDIA &&
+                        BrowserMediaHub.currentState.isPlaying)
+                val (w, h) = viewModel.getSafePipAspectRatio()
                 enterPictureInPictureMode(
-                    buildPipParams(isPlaying = isPlaying, autoEnterEnabled = true)
+                    buildPipParams(
+                        isPlaying = isPlaying,
+                        autoEnterEnabled = true,
+                        aspectRatio = Rational(w, h)
+                    )
                 )
             }
         }
@@ -247,7 +277,11 @@ class MainActivity : ComponentActivity() {
     }
 
     @RequiresApi(Build.VERSION_CODES.O)
-    private fun buildPipParams(isPlaying: Boolean, autoEnterEnabled: Boolean): PictureInPictureParams {
+    private fun buildPipParams(
+        isPlaying: Boolean,
+        autoEnterEnabled: Boolean,
+        aspectRatio: Rational = Rational(16, 9)
+    ): PictureInPictureParams {
         val rewindIntent = PendingIntent.getBroadcast(
             this,
             PIP_REQ_REWIND,
@@ -290,7 +324,7 @@ class MainActivity : ComponentActivity() {
         )
 
         val builder = PictureInPictureParams.Builder()
-            .setAspectRatio(Rational(16, 9))
+            .setAspectRatio(aspectRatio)
             .setActions(listOf(rewindAction, playPauseAction, forwardAction))
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {

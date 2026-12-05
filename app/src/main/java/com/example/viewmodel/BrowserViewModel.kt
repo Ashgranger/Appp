@@ -133,12 +133,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     BrowserMediaSource.WEB_MEDIA -> {
                         sessionManager.controlWebMedia(tabId, command)
                         if (command == BrowserMediaCommand.STOP) {
-                            _uiState.update {
-                                if (it.activeMediaTabId == tabId) {
-                                    it.copy(activeMediaTabId = null, activeMediaTitle = "", isWebMediaPlaying = false)
-                                } else it
-                            }
-                            BrowserMediaHub.stopMedia(getApplication(), BrowserMediaSource.WEB_MEDIA, tabId)
+                            clearMediaStateForTab(tabId)
                         }
                     }
                 }
@@ -931,7 +926,45 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun shouldEnterPictureInPicture(): Boolean {
-        return _fullscreenCustomView.value != null || _uiState.value.isWebMediaPlaying
+        val state = _uiState.value
+        return evaluatePipEligibility(
+            activeTab = state.activeTab,
+            activeOverlay = state.activeOverlay,
+            hasFullscreenView = _fullscreenCustomView.value != null,
+            activeMediaTabId = state.activeMediaTabId,
+            isWebMediaPlaying = state.isWebMediaPlaying,
+            isWebVideoPlaying = state.isWebVideoPlaying
+        )
+    }
+
+    fun getSafePipAspectRatio(): Pair<Int, Int> {
+        val state = _uiState.value
+        val activeTabId = state.activeTabId
+        return if (state.activeMediaTabId == activeTabId && state.activeVideoWidth > 0 && state.activeVideoHeight > 0) {
+            computeSafePipAspectRatio(state.activeVideoWidth, state.activeVideoHeight)
+        } else {
+            16 to 9
+        }
+    }
+
+    private fun clearMediaStateForTab(tabId: String) {
+        sessionManager.clearMediaStateForTab(tabId)
+        val wasMediaTab = _uiState.value.activeMediaTabId == tabId
+        if (wasMediaTab) {
+            _uiState.update {
+                if (it.activeMediaTabId == tabId) {
+                    it.copy(
+                        activeMediaTabId = null,
+                        activeMediaTitle = "",
+                        isWebMediaPlaying = false,
+                        isWebVideoPlaying = false,
+                        activeVideoWidth = 0,
+                        activeVideoHeight = 0
+                    )
+                } else it
+            }
+            BrowserMediaHub.stopMedia(getApplication(), BrowserMediaSource.WEB_MEDIA, tabId)
+        }
     }
 
     fun goHome() {
@@ -941,6 +974,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             navigateActiveTab(resolveInputToUrl(customHome))
             return
         }
+        clearMediaStateForTab(tab.id)
         sessionManager.stopLoading(tab.id)
         _uiState.update { state ->
             state.copy(
@@ -1310,9 +1344,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
         closing.forEach { closed ->
             sessionManager.destroyTab(closed.id)
-            if (state.activeMediaTabId == closed.id) {
-                BrowserMediaHub.stopMedia(getApplication(), BrowserMediaSource.WEB_MEDIA, closed.id)
-            }
+            clearMediaStateForTab(closed.id)
         }
 
         val remaining = state.tabs.filterNot { it.id in tabIds }
@@ -1576,7 +1608,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun onPipModeChanged(inPip: Boolean) {
         val activeId = _uiState.value.activeTabId
         if (activeId.isNotBlank()) {
-            sessionManager.setPipModeForTab(activeId, inPip)
+            sessionManager.setPipModeForTab(
+                tabId = activeId,
+                inPip = inPip,
+                isNativeFullscreen = _fullscreenCustomView.value != null
+            )
         }
     }
 
@@ -2855,6 +2891,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     // --- WebViewSessionListener Callbacks ---
 
     override fun onPageStarted(tabId: String, url: String) {
+        clearMediaStateForTab(tabId)
         updateTab(tabId) {
             it.copy(
                 url = url,
@@ -3238,25 +3275,26 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         isPlaying: Boolean,
         isEnded: Boolean,
         title: String,
-        subtitle: String
+        subtitle: String,
+        isVideo: Boolean,
+        videoWidth: Int,
+        videoHeight: Int
     ) {
         val tab = _uiState.value.tabs.firstOrNull { it.id == tabId }
         val resolvedTitle = title.ifBlank { tab?.title.orEmpty() }.ifBlank { "Web Media" }
         val resolvedSubtitle = subtitle.ifBlank { tab?.displayHost.orEmpty() }.ifBlank { "Fevro Browser" }
         if (isEnded) {
-            _uiState.update {
-                if (it.activeMediaTabId == tabId) {
-                    it.copy(activeMediaTabId = null, activeMediaTitle = "", isWebMediaPlaying = false)
-                } else it
-            }
-            BrowserMediaHub.stopMedia(getApplication(), BrowserMediaSource.WEB_MEDIA, tabId)
+            clearMediaStateForTab(tabId)
             return
         }
         _uiState.update {
             it.copy(
                 activeMediaTabId = tabId,
                 activeMediaTitle = resolvedTitle,
-                isWebMediaPlaying = isPlaying
+                isWebMediaPlaying = isPlaying,
+                isWebVideoPlaying = isPlaying && isVideo,
+                activeVideoWidth = if (isVideo && videoWidth > 0) videoWidth else if (!isPlaying) it.activeVideoWidth else 0,
+                activeVideoHeight = if (isVideo && videoHeight > 0) videoHeight else if (!isPlaying) it.activeVideoHeight else 0
             )
         }
         BrowserMediaHub.updateMedia(
@@ -3347,6 +3385,36 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     strippedClutterCount = obj.optInt("strippedClutterCount", 0)
                 )
             }.getOrNull()
+        }
+
+        internal fun evaluatePipEligibility(
+            activeTab: TabSession?,
+            activeOverlay: ActiveOverlay,
+            hasFullscreenView: Boolean,
+            activeMediaTabId: String?,
+            isWebMediaPlaying: Boolean,
+            isWebVideoPlaying: Boolean
+        ): Boolean {
+            if (activeTab == null || activeTab.isStartPage || activeTab.hasError) return false
+            if (activeOverlay != ActiveOverlay.NONE) return false
+            if (hasFullscreenView) {
+                val explicitlyPaused = activeMediaTabId == activeTab.id && !isWebMediaPlaying
+                return !explicitlyPaused
+            }
+            return isWebVideoPlaying && activeMediaTabId == activeTab.id
+        }
+
+        internal fun computeSafePipAspectRatio(videoWidth: Int, videoHeight: Int): Pair<Int, Int> {
+            if (videoWidth <= 0 || videoHeight <= 0) return 16 to 9
+            val ratio = videoWidth.toFloat() / videoHeight.toFloat()
+            return when {
+                ratio < 0.42f -> 42 to 100
+                ratio > 2.39f -> 239 to 100
+                else -> {
+                    val scaledW = (ratio * 1000f).toInt().coerceIn(420, 2390)
+                    scaledW to 1000
+                }
+            }
         }
     }
 }
