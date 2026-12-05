@@ -189,15 +189,19 @@ class SwiftShieldEngine {
 
     /**
      * Fast-path overload accepting an already-parsed [Uri] from `WebResourceRequest.url`
-     * to avoid redundant URI parsing on every sub-resource request.
+     * to avoid redundant URI parsing and host normalization on every sub-resource request.
      */
-    fun shouldBlock(uri: Uri, pageHost: String?): Boolean {
+    fun shouldBlock(uri: Uri, pageHost: String?, pageHostAlreadyNormalized: Boolean = false): Boolean {
         if (!globalEnabled) return false
         val scheme = uri.scheme
         if (scheme != null && !scheme.equals("http", true) && !scheme.equals("https", true)) {
             return false
         }
-        val normalizedPageHost = pageHost?.let { normalizeHost(it) }.orEmpty()
+        val normalizedPageHost = when {
+            pageHost.isNullOrEmpty() -> ""
+            pageHostAlreadyNormalized -> pageHost
+            else -> normalizeHost(pageHost)
+        }
         if (normalizedPageHost.isNotEmpty() && allowlistedHosts.contains(normalizedPageHost)) {
             return false
         }
@@ -321,48 +325,70 @@ class SwiftShieldEngine {
     }
 
     /**
+     * Fast-path stub response accepting an already-parsed [Uri] (avoids redundant Uri.parse + allocations).
+     */
+    fun emptyBlockedResponse(uri: Uri): WebResourceResponse {
+        val lowerPath = uri.path?.lowercase().orEmpty()
+        val hasVastHint = lowerPath.contains("/gampad/ads") ||
+            (uri.query?.contains("vast", ignoreCase = true) == true)
+        return buildBlockedResponse(lowerPath, hasVastHint)
+    }
+
+    /**
      * Returns a clean, resource-appropriate stub response so blocked scripts, VAST video-ad XML,
      * JSON ad APIs, stylesheets, and tracking pixels never cause JS exceptions or player hangs.
      */
     fun emptyBlockedResponse(requestUrl: String = ""): WebResourceResponse {
         val lowerUrl = requestUrl.lowercase()
         val lowerPath = runCatching { Uri.parse(requestUrl).path?.lowercase().orEmpty() }.getOrDefault("")
-        val headers = mapOf(
-            "X-SwiftShield" to "Blocked",
-            "Access-Control-Allow-Origin" to "*"
+        val hasVastHint = lowerPath.contains("/gampad/ads") || lowerUrl.contains("vast")
+        return buildBlockedResponse(lowerPath, hasVastHint)
+    }
+
+    fun emptyForbiddenResponse(): WebResourceResponse {
+        return WebResourceResponse(
+            "text/plain",
+            "utf-8",
+            403,
+            "Forbidden",
+            FORBIDDEN_RESPONSE_HEADERS,
+            ByteArrayInputStream(EMPTY_BYTES)
         )
+    }
+
+    private fun buildBlockedResponse(lowerPath: String, hasVastHint: Boolean): WebResourceResponse {
         return when {
-            lowerPath.endsWith(".xml") || lowerPath.contains("/gampad/ads") || lowerUrl.contains("vast") -> WebResourceResponse(
+            lowerPath.endsWith(".xml") || hasVastHint -> WebResourceResponse(
                 "application/xml",
                 "utf-8",
                 200,
                 "OK",
-                headers,
-                ByteArrayInputStream("<VAST version=\"3.0\"></VAST>".toByteArray())
+                BLOCKED_RESPONSE_HEADERS,
+                ByteArrayInputStream(VAST_EMPTY_BYTES)
             )
             lowerPath.endsWith(".json") || lowerPath.contains("/youtubei/v1/") || lowerPath.contains("/api/") -> WebResourceResponse(
                 "application/json",
                 "utf-8",
                 200,
                 "OK",
-                headers,
-                ByteArrayInputStream("{}".toByteArray())
+                BLOCKED_RESPONSE_HEADERS,
+                ByteArrayInputStream(JSON_EMPTY_BYTES)
             )
             lowerPath.endsWith(".js") || lowerPath.endsWith(".mjs") -> WebResourceResponse(
                 "application/javascript",
                 "utf-8",
                 200,
                 "OK",
-                headers,
-                ByteArrayInputStream("/* SwiftShield */".toByteArray())
+                BLOCKED_RESPONSE_HEADERS,
+                ByteArrayInputStream(JS_EMPTY_BYTES)
             )
             lowerPath.endsWith(".css") -> WebResourceResponse(
                 "text/css",
                 "utf-8",
                 200,
                 "OK",
-                headers,
-                ByteArrayInputStream(ByteArray(0))
+                BLOCKED_RESPONSE_HEADERS,
+                ByteArrayInputStream(EMPTY_BYTES)
             )
             lowerPath.endsWith(".gif") || lowerPath.endsWith(".png") || lowerPath.endsWith(".jpg") ||
                 lowerPath.endsWith(".jpeg") || lowerPath.endsWith(".webp") -> WebResourceResponse(
@@ -370,7 +396,7 @@ class SwiftShieldEngine {
                 null,
                 200,
                 "OK",
-                headers,
+                BLOCKED_RESPONSE_HEADERS,
                 ByteArrayInputStream(TRANSPARENT_1X1_GIF)
             )
             else -> WebResourceResponse(
@@ -378,8 +404,8 @@ class SwiftShieldEngine {
                 "utf-8",
                 204,
                 "No Content",
-                headers,
-                ByteArrayInputStream(ByteArray(0))
+                BLOCKED_RESPONSE_HEADERS,
+                ByteArrayInputStream(EMPTY_BYTES)
             )
         }
     }
@@ -401,6 +427,18 @@ class SwiftShieldEngine {
     }
 
     companion object {
+        private val BLOCKED_RESPONSE_HEADERS = mapOf(
+            "X-SwiftShield" to "Blocked",
+            "Access-Control-Allow-Origin" to "*"
+        )
+        private val FORBIDDEN_RESPONSE_HEADERS = mapOf(
+            "X-Fevro-Security" to "Blocked"
+        )
+        private val VAST_EMPTY_BYTES = "<VAST version=\"3.0\"></VAST>".toByteArray()
+        private val JSON_EMPTY_BYTES = "{}".toByteArray()
+        private val JS_EMPTY_BYTES = "/* SwiftShield */".toByteArray()
+        private val EMPTY_BYTES = ByteArray(0)
+
         // Transparent 1x1 GIF for cleanly neutering tracking pixels & ad banners
         private val TRANSPARENT_1X1_GIF = byteArrayOf(
             0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00, 0x01, 0x00,

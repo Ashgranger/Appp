@@ -38,8 +38,10 @@ import android.webkit.WebViewClient
 import android.webkit.WebViewDatabase
 import android.content.Intent
 import android.content.res.Configuration
+import android.os.Looper
 import androidx.webkit.Profile
 import androidx.webkit.ProfileStore
+import androidx.webkit.UserAgentMetadata
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
@@ -125,10 +127,82 @@ class WebViewSessionManager(
     private val pendingJsPromptResults = ConcurrentHashMap<String, Pair<String, JsPromptResult>>()
     private val pendingHttpAuthHandlers = ConcurrentHashMap<String, Pair<String, HttpAuthHandler>>()
     private val mediaActiveTabIds = ConcurrentHashMap.newKeySet<String>()
+    private val appliedHostPolicyKeyByTab = ConcurrentHashMap<String, String>()
+    private val desktopRewriteCountByTab = ConcurrentHashMap<String, Pair<String, Int>>()
+    private val pendingReaderChecks = ConcurrentHashMap<String, Runnable>()
     private var prewarmedWebView: WebView? = null
+    private var prewarmScheduled: Boolean = false
+
+    private val defaultSystemUserAgent: String? by lazy {
+        runCatching { WebSettings.getDefaultUserAgent(context) }.getOrNull()
+    }
+    private val chromiumFullVersion: String by lazy {
+        BrowserEngineGuards.extractChromiumVersion(defaultSystemUserAgent)
+    }
+    private val resolvedDesktopUserAgent: String by lazy {
+        BrowserEngineGuards.buildDesktopUserAgent(defaultSystemUserAgent)
+    }
+    private val resolvedMobileUserAgent: String by lazy {
+        BrowserEngineGuards.buildMobileUserAgent(defaultSystemUserAgent)
+    }
 
     @Volatile
     private var currentPrefs: BrowserPreferencesState = BrowserPreferencesState()
+    @Volatile
+    private var prefsRevision: Int = 0
+    @Volatile
+    private var cachedYouTubeShieldJs: String = ""
+    @Volatile
+    private var cachedCosmeticShieldJs: String = ""
+    @Volatile
+    private var cachedPerformanceJs: String = ""
+    @Volatile
+    private var cachedPrivacyHardeningJs: String = ""
+    @Volatile
+    private var cachedForceDarkJs: String = ""
+
+    init {
+        rebuildCachedScripts(currentPrefs)
+    }
+
+    private fun rebuildCachedScripts(prefs: BrowserPreferencesState) {
+        cachedYouTubeShieldJs = if (prefs.blockAds || prefs.blockAnnoyances) {
+            RenderingOptimizerScripts.buildYouTubeShieldScript(
+                hideAds = prefs.blockAds,
+                hideAnnoyances = prefs.blockAnnoyances
+            )
+        } else {
+            ""
+        }
+        cachedCosmeticShieldJs = if (prefs.cosmeticBlockingEnabled) {
+            RenderingOptimizerScripts.buildCosmeticBlockingScript(
+                hideAds = prefs.blockAds,
+                hideAnnoyances = prefs.blockAnnoyances,
+                blockPopups = prefs.blockPopupsAndRedirects
+            )
+        } else {
+            ""
+        }
+        val lazyImages = prefs.imageLoadingPolicy == ImageLoadingPolicy.LAZY_OPTIMIZED
+        cachedPerformanceJs = if (lazyImages || prefs.cssPerfOptimizationEnabled || prefs.turboModeEnabled) {
+            RenderingOptimizerScripts.buildPerformanceScript(
+                lazyImages = lazyImages,
+                cssPerfOpt = prefs.cssPerfOptimizationEnabled,
+                turboMode = prefs.turboModeEnabled
+            )
+        } else {
+            ""
+        }
+        cachedPrivacyHardeningJs = if (prefs.enableWebRtcProtection || prefs.enableAntiFingerprinting) {
+            RenderingOptimizerScripts.buildPrivacyHardeningScript(
+                blockWebRtcLeak = prefs.enableWebRtcProtection,
+                antiFingerprint = prefs.enableAntiFingerprinting
+            )
+        } else {
+            ""
+        }
+        cachedForceDarkJs = buildForceDarkInjectionScript(prefs)
+    }
 
     val isMultiProfileIsolationSupported: Boolean
         get() = runCatching {
@@ -154,9 +228,10 @@ class WebViewSessionManager(
     fun updateSitePermissions(permissions: Map<String, SitePermissionEntity>) {
         sitePermissionsByHost.clear()
         sitePermissionsByHost.putAll(permissions)
+        appliedHostPolicyKeyByTab.clear()
         pool.forEach { (tabId, webView) ->
             val host = currentHostByTab[tabId] ?: SwiftShieldEngine.normalizeHost(webView.url.orEmpty())
-            applyHostPermissionsToWebView(webView, host, webView.tag == INCOGNITO_TAG)
+            applyHostPermissionsToWebView(tabId, webView, host, webView.tag == INCOGNITO_TAG)
         }
     }
 
@@ -255,6 +330,9 @@ class WebViewSessionManager(
         val prevDarkWebPage = isEffectiveDarkWebPage(currentPrefs)
         val prevForceDarkOverride = isForceDarkOverride(currentPrefs)
         currentPrefs = prefs
+        prefsRevision++
+        appliedHostPolicyKeyByTab.clear()
+        rebuildCachedScripts(prefs)
         SecureDnsResolver.configure(prefs.secureDnsProvider, prefs.customDnsUrl)
         if (prevDebug != prefs.webViewDebuggingEnabled || prefs.webViewDebuggingEnabled) {
             runCatching { WebView.setWebContentsDebuggingEnabled(prefs.webViewDebuggingEnabled) }
@@ -262,7 +340,7 @@ class WebViewSessionManager(
         val wantDarkContext = shouldUseDarkWebContext(prefs)
         val newDarkWebPage = isEffectiveDarkWebPage(prefs)
         val newForceDarkOverride = isForceDarkOverride(prefs)
-        val forceDarkJs = buildForceDarkInjectionScript(prefs)
+        val forceDarkJs = cachedForceDarkJs
 
         // Discard standby prewarmed WebView if its theme context no longer matches
         (prewarmedWebView as? BackgroundAudioWebView)?.let { standby ->
@@ -274,22 +352,23 @@ class WebViewSessionManager(
 
         pool.forEach { (tabId, webView) ->
             val isIncognito = webView.tag == INCOGNITO_TAG
+            val tabDesktopMode = (webView.getTag(DESKTOP_TAG_KEY) as? Boolean) ?: prefs.defaultDesktopMode
             val darkContextFlipped = syncWebViewDarkContext(webView, wantDarkContext)
             applySettingsToWebView(
                 webView = webView,
                 prefs = prefs,
                 isIncognito = isIncognito,
-                isDesktopMode = (webView.getTag(DESKTOP_TAG_KEY) as? Boolean) ?: prefs.defaultDesktopMode,
+                isDesktopMode = tabDesktopMode,
                 textZoomPercent = (webView.getTag(ZOOM_TAG_KEY) as? Int) ?: prefs.defaultTextZoomPercent
             )
             val host = currentHostByTab[tabId] ?: SwiftShieldEngine.normalizeHost(webView.url.orEmpty())
-            applyHostPermissionsToWebView(webView, host, isIncognito)
+            applyHostPermissionsToWebView(tabId, webView, host, isIncognito)
             webView.evaluateJavascript(forceDarkJs, null)
             val currentUrl = webView.url.orEmpty()
             if ((darkContextFlipped || prevDarkWebPage != newDarkWebPage || prevForceDarkOverride != newForceDarkOverride) &&
                 currentUrl.startsWith("http")
             ) {
-                webView.loadUrl(currentUrl, buildPrivacyRequestHeaders())
+                webView.loadUrl(currentUrl, buildPrivacyRequestHeaders(isDesktopMode = tabDesktopMode))
             }
         }
     }
@@ -388,11 +467,13 @@ class WebViewSessionManager(
 
     fun loadLocalHtml(tabId: String, isIncognito: Boolean, isDesktopMode: Boolean, textZoomPercent: Int, html: String) {
         val wv = getOrCreateWebView(tabId, isIncognito, isDesktopMode, textZoomPercent)
-        // Sandbox untrusted local HTML files: disable script execution and use an opaque origin
+        // Sandbox untrusted local HTML files: disable script execution, inject strict CSP, and use an opaque origin
         currentHostByTab.remove(tabId)
         currentPageUrlByTab.remove(tabId)
+        appliedHostPolicyKeyByTab.remove(tabId)
         wv.settings.javaScriptEnabled = false
-        wv.loadDataWithBaseURL("about:blank", html, "text/html", "UTF-8", null)
+        val sandboxedHtml = BrowserEngineGuards.wrapLocalHtmlWithCsp(html)
+        wv.loadDataWithBaseURL("about:blank", sandboxedHtml, "text/html", "UTF-8", null)
     }
 
     private fun cancelPendingCallbacksForTab(tabId: String) {
@@ -473,14 +554,41 @@ class WebViewSessionManager(
     fun hasActiveMediaForTab(tabId: String): Boolean = tabId in mediaActiveTabIds
 
     /**
-     * Pre-warms a standby Chromium WebView instance on launch so first navigation feels instantaneous.
+     * Schedules a standby Chromium WebView pre-warm once the main UI thread becomes idle
+     * (after the first window surface is attached), avoiding premature offscreen GPU initialization
+     * during cold startup while keeping first navigation instantaneous.
      */
     fun prewarm() {
-        if (prewarmedWebView == null) {
-            runCatching {
-                prewarmedWebView = createRawWebView()
+        scheduleStandbyPrewarm()
+    }
+
+    private fun scheduleStandbyPrewarm() {
+        if (prewarmedWebView != null || prewarmScheduled || pool.size >= 6) return
+        prewarmScheduled = true
+        runCatching {
+            Looper.getMainLooper().queue.addIdleHandler {
+                prewarmScheduled = false
+                if (prewarmedWebView == null && pool.size < 6) {
+                    runCatching { prewarmedWebView = createRawWebView() }
+                }
+                false
             }
+        }.onFailure {
+            prewarmScheduled = false
         }
+    }
+
+    private fun isEmulatedGpuEnvironment(): Boolean {
+        val hardware = Build.HARDWARE.orEmpty().lowercase()
+        val product = Build.PRODUCT.orEmpty().lowercase()
+        val fingerprint = Build.FINGERPRINT.orEmpty().lowercase()
+        return hardware.contains("goldfish") ||
+            hardware.contains("ranchu") ||
+            hardware.contains("cutf") ||
+            product.contains("sdk") ||
+            product.contains("emulator") ||
+            fingerprint.startsWith("generic") ||
+            fingerprint.contains("emulator")
     }
 
     fun getOrCreateWebView(
@@ -490,12 +598,26 @@ class WebViewSessionManager(
         textZoomPercent: Int
     ): WebView {
         pool[tabId]?.let { existing ->
+            val currentDesktop = (existing.getTag(DESKTOP_TAG_KEY) as? Boolean) ?: false
+            if (currentDesktop != isDesktopMode) {
+                existing.setTag(DESKTOP_TAG_KEY, isDesktopMode)
+                applyUserAgentAndViewport(existing, isDesktopMode)
+            }
+            val currentZoom = (existing.getTag(ZOOM_TAG_KEY) as? Int) ?: 100
+            val clampedZoom = textZoomPercent.coerceIn(50, 200)
+            if (currentZoom != clampedZoom) {
+                existing.setTag(ZOOM_TAG_KEY, clampedZoom)
+                existing.settings.textZoom = clampedZoom
+            }
             return existing
         }
 
         val useIsolatedProfile = isIncognito && isMultiProfileIsolationSupported
         val webView = if (!useIsolatedProfile && prewarmedWebView != null) {
-            prewarmedWebView!!.also { prewarmedWebView = null }
+            prewarmedWebView!!.also {
+                prewarmedWebView = null
+                scheduleStandbyPrewarm()
+            }
         } else {
             createRawWebView()
         }
@@ -532,37 +654,63 @@ class WebViewSessionManager(
             return
         }
         val webView = getOrCreateWebView(tabId, isIncognito, isDesktopMode, textZoomPercent)
-        if (currentPrefs.safeBrowsingWarningsEnabled && trimmed !in bypassedSafeBrowsingUrls) {
-            val localThreat = SafeBrowsingGuard.evaluateUrl(trimmed)
+
+        // Apply HTTPS-First upgrade, Desktop subdomain rewrite, and tracking-parameter cleanup consistently on direct loads
+        var targetUrl = BrowserEngineGuards.upgradeToHttpsIfEligible(trimmed, currentPrefs.httpsOnlyMode)
+        if (isDesktopMode) {
+            targetUrl = BrowserEngineGuards.rewriteUrlForDesktopMode(targetUrl, desktopEnabled = true)
+        }
+        val sanitized = shieldEngine.sanitizeTrackingParameters(targetUrl)
+        if (sanitized.strippedCount > 0) {
+            targetUrl = sanitized.cleanUrl
+            listener.onTrackingParamsStripped(tabId, sanitized.strippedCount)
+        }
+
+        if (currentPrefs.safeBrowsingWarningsEnabled && targetUrl !in bypassedSafeBrowsingUrls && trimmed !in bypassedSafeBrowsingUrls) {
+            val localThreat = SafeBrowsingGuard.evaluateUrl(targetUrl)
             if (localThreat != null) {
                 webView.stopLoading()
                 listener.onSafeBrowsingThreat(tabId, localThreat)
                 return
             }
         }
-        val normalizedHost = SwiftShieldEngine.normalizeHost(trimmed)
+        val normalizedHost = SwiftShieldEngine.normalizeHost(targetUrl)
         currentHostByTab[tabId] = normalizedHost
+        desktopRewriteCountByTab.remove(tabId)
         // Restore JS policy in case this tab previously displayed a sandboxed local HTML file
         webView.settings.javaScriptEnabled = currentPrefs.javaScriptEnabled
-        applyHostPermissionsToWebView(webView, normalizedHost, isIncognito)
+        applyHostPermissionsToWebView(tabId, webView, normalizedHost, isIncognito)
         if (isIncognito && normalizedHost.isNotBlank()) {
             incognitoVisitedHosts.add(normalizedHost)
         }
         pageStartTimestamps[tabId] = SystemClock.elapsedRealtime()
-        val headers = buildPrivacyRequestHeaders()
+        val headers = buildPrivacyRequestHeaders(isDesktopMode = isDesktopMode)
         if (headers.isEmpty()) {
-            webView.loadUrl(trimmed)
+            webView.loadUrl(targetUrl)
         } else {
-            webView.loadUrl(trimmed, headers)
+            webView.loadUrl(targetUrl, headers)
         }
     }
 
-    private fun buildPrivacyRequestHeaders(): Map<String, String> {
+    private fun buildPrivacyRequestHeaders(
+        isDesktopMode: Boolean = false,
+        bypassCache: Boolean = false
+    ): Map<String, String> {
         val prefs = currentPrefs
         val selectedLang = AppLanguage.fromTag(prefs.appLanguageTag)
         val wantDark = shouldUseDarkWebContext(prefs)
         return buildMap {
             put("Sec-CH-Prefers-Color-Scheme", if (wantDark) "dark" else "light")
+            if (isDesktopMode) {
+                put("Sec-CH-UA-Mobile", "?0")
+                put("Sec-CH-UA-Platform", "\"Linux\"")
+            } else {
+                put("Sec-CH-UA-Mobile", "?1")
+                put("Sec-CH-UA-Platform", "\"Android\"")
+            }
+            if (bypassCache) {
+                put("Cache-Control", "no-cache")
+            }
             if (prefs.sendDoNotTrack) put("DNT", "1")
             if (prefs.sendGlobalPrivacyControl) put("Sec-GPC", "1")
             if (selectedLang != AppLanguage.SYSTEM) {
@@ -587,7 +735,11 @@ class WebViewSessionManager(
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun applyHostPermissionsToWebView(webView: WebView, host: String, isIncognito: Boolean) {
+    private fun applyHostPermissionsToWebView(tabId: String, webView: WebView, host: String, isIncognito: Boolean) {
+        val policyKey = "$prefsRevision|$isIncognito|$host"
+        if (appliedHostPolicyKeyByTab[tabId] == policyKey) return
+        appliedHostPolicyKeyByTab[tabId] = policyKey
+
         val perm = if (host.isNotBlank()) sitePermissionsByHost[host] else null
         val s = webView.settings
         s.javaScriptEnabled = when (perm?.javascriptPolicy) {
@@ -673,14 +825,25 @@ class WebViewSessionManager(
         return items.reversed()
     }
 
-    fun setDesktopMode(tabId: String, enabled: Boolean) {
-        val wv = pool[tabId] ?: return
+    /**
+     * Switches a tab between Desktop Site and Mobile Site, updating UA, Client Hints metadata,
+     * viewport configuration, and rewriting mobile subdomains (e.g. m.youtube.com -> www.youtube.com)
+     * before forcing a fresh load so the desktop layout takes effect immediately.
+     */
+    fun setDesktopMode(tabId: String, enabled: Boolean): String? {
+        val wv = pool[tabId] ?: return null
         wv.setTag(DESKTOP_TAG_KEY, enabled)
         applyUserAgentAndViewport(wv, enabled)
-        if (!wv.url.isNullOrBlank()) {
-            pageStartTimestamps[tabId] = SystemClock.elapsedRealtime()
-            wv.reload()
-        }
+        desktopRewriteCountByTab.remove(tabId)
+        val currentUrl = wv.url?.takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }
+            ?: currentPageUrlByTab[tabId]?.takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }
+            ?: return null
+        val targetUrl = BrowserEngineGuards.rewriteUrlForDesktopMode(currentUrl, desktopEnabled = enabled)
+        pageStartTimestamps[tabId] = SystemClock.elapsedRealtime()
+        earlyInjectedUrlByTab.remove(tabId)
+        wv.stopLoading()
+        wv.loadUrl(targetUrl, buildPrivacyRequestHeaders(isDesktopMode = enabled, bypassCache = true))
+        return targetUrl
     }
 
     fun setTextZoom(tabId: String, zoomPercent: Int) {
@@ -789,9 +952,12 @@ class WebViewSessionManager(
         currentPageUrlByTab.remove(tabId)
         lastPasswordSubmitAtByTab.remove(tabId)
         earlyInjectedUrlByTab.remove(tabId)
+        appliedHostPolicyKeyByTab.remove(tabId)
+        desktopRewriteCountByTab.remove(tabId)
         pageStartTimestamps.remove(tabId)
         mediaActiveTabIds.remove(tabId)
         pool.remove(tabId)?.let { wv ->
+            pendingReaderChecks.remove(tabId)?.let { wv.removeCallbacks(it) }
             val wasIncognito = wv.tag == INCOGNITO_TAG
             (wv.parent as? ViewGroup)?.removeView(wv)
             wv.stopLoading()
@@ -996,11 +1162,12 @@ class WebViewSessionManager(
                 WebSettingsCompat.setAlgorithmicDarkeningAllowed(s, darkWebEnabled)
             }
         }
+        val enableOffscreenPreRaster = prefs.hardwareAcceleration && !isEmulatedGpuEnvironment()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            s.offscreenPreRaster = true
+            s.offscreenPreRaster = enableOffscreenPreRaster
         }
         if (WebViewFeature.isFeatureSupported(WebViewFeature.OFF_SCREEN_PRERASTER)) {
-            runCatching { WebSettingsCompat.setOffscreenPreRaster(s, true) }
+            runCatching { WebSettingsCompat.setOffscreenPreRaster(s, enableOffscreenPreRaster) }
         }
         // Use LAYER_TYPE_NONE when hardware acceleration is enabled so Activity's GPU pipeline
         // composites WebView tiles and HTML5 video surfaces directly without an extra FBO copy.
@@ -1023,7 +1190,34 @@ class WebViewSessionManager(
         val s = webView.settings
         s.useWideViewPort = true
         s.loadWithOverviewMode = true
-        s.userAgentString = resolveUserAgent(isDesktopMode)
+        s.userAgentString = if (isDesktopMode) resolvedDesktopUserAgent else resolvedMobileUserAgent
+        if (!isDesktopMode) {
+            webView.setInitialScale(0)
+        }
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA)) {
+            runCatching {
+                val metadata = if (isDesktopMode) {
+                    UserAgentMetadata.Builder()
+                        .setMobile(false)
+                        .setPlatform("Linux")
+                        .setPlatformVersion("6.6.0")
+                        .setArchitecture("x86")
+                        .setBitness(64)
+                        .setModel("")
+                        .setFullVersion(chromiumFullVersion)
+                        .build()
+                } else {
+                    UserAgentMetadata.Builder()
+                        .setMobile(true)
+                        .setPlatform("Android")
+                        .setPlatformVersion(Build.VERSION.RELEASE ?: "15")
+                        .setModel(Build.MODEL ?: "")
+                        .setFullVersion(chromiumFullVersion)
+                        .build()
+                }
+                WebSettingsCompat.setUserAgentMetadata(s, metadata)
+            }
+        }
     }
 
     private fun attachClients(webView: WebView, tabId: String, isIncognito: Boolean) {
@@ -1179,12 +1373,12 @@ class WebViewSessionManager(
         webView.webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(view: WebView?, newProgress: Int) {
                 listener.onProgressChanged(tabId, newProgress)
-                // Early DOM injection right as initial document scripts parse (critical for YouTube SPA hooks)
+                // Early single-pass DOM injection once initial document begins parsing
                 val activeUrl = view?.url
                 if (newProgress >= 15 && !activeUrl.isNullOrBlank() && activeUrl.startsWith("http")) {
                     if (earlyInjectedUrlByTab[tabId] != activeUrl) {
                         earlyInjectedUrlByTab[tabId] = activeUrl
-                        injectShieldScripts(view, tabId, activeUrl)
+                        injectEarlyScripts(view, tabId, activeUrl)
                     }
                 }
             }
@@ -1219,15 +1413,46 @@ class WebViewSessionManager(
 
                 val targetUrl = view?.hitTestResult?.extra
                 if (!targetUrl.isNullOrBlank() && (targetUrl.startsWith("http://", true) || targetUrl.startsWith("https://", true))) {
-                    if (blockPopups && shieldEngine.isPopupOrAdRedirect(targetUrl, pageHost)) {
-                        listener.onPopupOrRedirectBlocked(tabId, targetUrl)
-                        return false
+                    handleNewWindowUrl(tabId, targetUrl, pageHost, blockPopups, isIncognito)
+                    return false
+                }
+
+                // Support user-tapped target="_blank" nested links & window.open() safely via a locked-down ephemeral transport WebView
+                val transport = resultMsg?.obj as? WebView.WebViewTransport
+                if (isUserGesture && transport != null) {
+                    val tempWebView = WebView(context).apply {
+                        settings.javaScriptEnabled = false
+                        settings.allowFileAccess = false
+                        settings.allowContentAccess = false
+                        settings.domStorageEnabled = false
                     }
-                    val sanitized = shieldEngine.sanitizeTrackingParameters(targetUrl)
-                    if (sanitized.strippedCount > 0) {
-                        listener.onTrackingParamsStripped(tabId, sanitized.strippedCount)
+                    var consumed = false
+                    val cleanup = Runnable {
+                        if (!consumed) {
+                            consumed = true
+                            runCatching {
+                                tempWebView.stopLoading()
+                                tempWebView.destroy()
+                            }
+                        }
                     }
-                    listener.onOpenNewTabUrl(sanitized.cleanUrl, isIncognito)
+                    tempWebView.webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(v: WebView?, req: WebResourceRequest?): Boolean {
+                            val destUrl = req?.url?.toString().orEmpty()
+                            if (!consumed) {
+                                consumed = true
+                                tempWebView.removeCallbacks(cleanup)
+                                if (destUrl.startsWith("http://", true) || destUrl.startsWith("https://", true)) {
+                                    handleNewWindowUrl(tabId, destUrl, pageHost, blockPopups, isIncognito)
+                                }
+                                v?.post { runCatching { v.destroy() } }
+                            }
+                            return true
+                        }
+                    }
+                    tempWebView.postDelayed(cleanup, 3000L)
+                    transport.webView = tempWebView
+                    resultMsg.sendToTarget()
                     return true
                 }
 
@@ -1430,25 +1655,30 @@ class WebViewSessionManager(
                 val rawUrl = uri.toString()
                 val scheme = uri.scheme?.lowercase().orEmpty()
                 // Always block dangerous internal/script schemes
-                if (scheme in setOf("file", "content", "javascript", "data", "about")) {
+                if (BrowserEngineGuards.isBlockedNavigationScheme(scheme)) {
                     return true
                 }
                 if (scheme != "http" && scheme != "https") {
-                    val allowedExternalSchemes = setOf("mailto", "tel", "sms", "smsto", "geo", "market", "intent")
-                    if (currentPrefs.openLinksInExternalApps && scheme in allowedExternalSchemes) {
-                        runCatching {
+                    // Require an explicit user tap gesture before launching external apps (prevents silent drive-by intent hijacks)
+                    if (currentPrefs.openLinksInExternalApps &&
+                        request.hasGesture() &&
+                        BrowserEngineGuards.isAllowedExternalAppScheme(scheme)
+                    ) {
+                        var fallbackUrl: String? = null
+                        val launched = runCatching {
                             val externalIntent = if (scheme == "intent") {
                                 val parsed = Intent.parseUri(rawUrl, Intent.URI_INTENT_SCHEME)
+                                fallbackUrl = parsed.getStringExtra("browser_fallback_url")
                                 // Only allow browsable VIEW intents targeting external apps (never self or internal components)
                                 if (parsed.action != null && parsed.action != Intent.ACTION_VIEW) {
-                                    return@runCatching
+                                    return@runCatching false
                                 }
                                 val embeddedScheme = parsed.data?.scheme?.lowercase().orEmpty()
-                                if (embeddedScheme in setOf("file", "content", "javascript", "data", "about", "android-app")) {
-                                    return@runCatching
+                                if (embeddedScheme.isNotEmpty() && BrowserEngineGuards.isBlockedNavigationScheme(embeddedScheme)) {
+                                    return@runCatching false
                                 }
                                 if (parsed.`package`?.equals(context.packageName, ignoreCase = true) == true) {
-                                    return@runCatching
+                                    return@runCatching false
                                 }
                                 parsed.apply {
                                     action = Intent.ACTION_VIEW
@@ -1471,12 +1701,28 @@ class WebViewSessionManager(
                             }
                             externalIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                             context.startActivity(externalIntent)
+                            true
+                        }.getOrDefault(false)
+
+                        // Safely fall back to browser_fallback_url if external app is not installed
+                        val safeFallback = fallbackUrl?.trim()
+                        if (!launched && !safeFallback.isNullOrBlank() &&
+                            (safeFallback.startsWith("http://", true) || safeFallback.startsWith("https://", true))
+                        ) {
+                            val threat = if (currentPrefs.safeBrowsingWarningsEnabled) SafeBrowsingGuard.evaluateUrl(safeFallback) else null
+                            if (threat != null) {
+                                listener.onSafeBrowsingThreat(tabId, threat)
+                            } else {
+                                val isDesk = (view?.getTag(DESKTOP_TAG_KEY) as? Boolean) ?: false
+                                view?.loadUrl(safeFallback, buildPrivacyRequestHeaders(isDesktopMode = isDesk))
+                            }
                         }
                     }
                     return true
                 }
 
                 if (request.isForMainFrame) {
+                    val isDesktopMode = (view?.getTag(DESKTOP_TAG_KEY) as? Boolean) ?: false
                     if (currentPrefs.safeBrowsingWarningsEnabled && rawUrl !in bypassedSafeBrowsingUrls) {
                         val localThreat = SafeBrowsingGuard.evaluateUrl(rawUrl)
                         if (localThreat != null) {
@@ -1489,7 +1735,7 @@ class WebViewSessionManager(
                     val pageHost = currentHostByTab[tabId]
                     val destHost = SwiftShieldEngine.normalizeHost(rawUrl)
                     if (view != null && destHost.isNotBlank()) {
-                        applyHostPermissionsToWebView(view, destHost, isIncognito)
+                        applyHostPermissionsToWebView(tabId, view, destHost, isIncognito)
                     }
                     if (isIncognito && destHost.isNotBlank()) {
                         incognitoVisitedHosts.add(destHost)
@@ -1503,10 +1749,19 @@ class WebViewSessionManager(
                     }
 
                     // Upgrade public HTTP -> HTTPS when HTTPS-First is enabled (preserve local LAN/router IPs)
-                    var nextUrl = if (scheme == "http" && currentPrefs.httpsOnlyMode && !isPrivateLanHost(destHost)) {
-                        uri.buildUpon().scheme("https").build().toString()
-                    } else {
-                        rawUrl
+                    var nextUrl = BrowserEngineGuards.upgradeToHttpsIfEligible(rawUrl, currentPrefs.httpsOnlyMode)
+
+                    // Prevent sites from silently bouncing Desktop Mode back to mobile subdomains (with loop guard)
+                    if (isDesktopMode && BrowserEngineGuards.isMobileSubdomainHost(destHost)) {
+                        val prev = desktopRewriteCountByTab[tabId]
+                        val attempts = if (prev != null && prev.first == destHost) prev.second else 0
+                        if (attempts < 2) {
+                            val rewritten = BrowserEngineGuards.rewriteUrlForDesktopMode(nextUrl, desktopEnabled = true)
+                            if (rewritten != nextUrl) {
+                                desktopRewriteCountByTab[tabId] = destHost to (attempts + 1)
+                                nextUrl = rewritten
+                            }
+                        }
                     }
 
                     // Strip tracking query parameters (utm_*, fbclid, gclid, etc.)
@@ -1517,7 +1772,7 @@ class WebViewSessionManager(
                     }
 
                     if (nextUrl != rawUrl) {
-                        val headers = buildPrivacyRequestHeaders()
+                        val headers = buildPrivacyRequestHeaders(isDesktopMode = isDesktopMode)
                         if (headers.isEmpty()) {
                             view?.loadUrl(nextUrl)
                         } else {
@@ -1534,31 +1789,31 @@ class WebViewSessionManager(
                 request: WebResourceRequest?
             ): WebResourceResponse? {
                 val req = request ?: return null
-                if (req.isForMainFrame) return null
                 val uri = req.url ?: return null
+                if (!req.isForMainFrame && BrowserEngineGuards.isBlockedSubresourceScheme(uri.scheme)) {
+                    return shieldEngine.emptyForbiddenResponse()
+                }
+                if (req.isForMainFrame) return null
                 val pageHost = currentHostByTab[tabId]
-                if (shieldEngine.shouldBlock(uri, pageHost)) {
-                    val url = uri.toString()
-                    listener.onTrackerBlocked(tabId, url)
-                    return shieldEngine.emptyBlockedResponse(url)
+                if (shieldEngine.shouldBlock(uri, pageHost, pageHostAlreadyNormalized = true)) {
+                    listener.onTrackerBlocked(tabId, uri.toString())
+                    return shieldEngine.emptyBlockedResponse(uri)
                 }
                 return null
             }
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 if (!url.isNullOrBlank()) {
+                    pendingReaderChecks.remove(tabId)?.let { view?.removeCallbacks(it) }
                     val normalized = SwiftShieldEngine.normalizeHost(url)
                     currentHostByTab[tabId] = normalized
                     currentPageUrlByTab[tabId] = url
                     if (view != null) {
-                        applyHostPermissionsToWebView(view, normalized, isIncognito)
+                        applyHostPermissionsToWebView(tabId, view, normalized, isIncognito)
                     }
                     earlyInjectedUrlByTab.remove(tabId)
                     pageStartTimestamps[tabId] = SystemClock.elapsedRealtime()
                     listener.onPageStarted(tabId, url)
-                    if (url.startsWith("http")) {
-                        injectShieldScripts(view, tabId, url)
-                    }
                 }
             }
 
@@ -1572,40 +1827,44 @@ class WebViewSessionManager(
                 val startTime = pageStartTimestamps.remove(tabId)
                 val loadTimeMs = startTime?.let { (SystemClock.elapsedRealtime() - it).coerceAtLeast(1L) }
 
-                // Batch page-load JS injections into a single V8 IPC call for faster page finish & lower jank
+                // Batch page-load JS injections into ONE V8 IPC call for faster page finish & lower jank
                 if (view != null && finalUrl.startsWith("http")) {
                     val prefs = currentPrefs
-                    val lazyImages = prefs.imageLoadingPolicy == ImageLoadingPolicy.LAZY_OPTIMIZED
-                    injectShieldScripts(view, tabId, finalUrl)
+                    val isDesktopMode = (view.getTag(DESKTOP_TAG_KEY) as? Boolean) ?: false
+                    val alreadyInjectedEarly = earlyInjectedUrlByTab[tabId] == finalUrl
+                    val pageHost = currentHostByTab[tabId] ?: SwiftShieldEngine.normalizeHost(finalUrl)
+                    val siteProtected = prefs.shieldEnabledGlobally && shieldEngine.isSiteProtected(pageHost)
 
                     val batchedJs = buildString(2048) {
-                        if (lazyImages || prefs.cssPerfOptimizationEnabled || prefs.turboModeEnabled) {
-                            append(
-                                RenderingOptimizerScripts.buildPerformanceScript(
-                                    lazyImages = lazyImages,
-                                    cssPerfOpt = prefs.cssPerfOptimizationEnabled,
-                                    turboMode = prefs.turboModeEnabled
-                                )
-                            )
+                        if (isDesktopMode) {
+                            append(RenderingOptimizerScripts.DESKTOP_MODE_JS)
                             append('\n')
                         }
-                        if (isEffectiveDarkWebPage(prefs)) {
-                            append(buildForceDarkInjectionScript(prefs))
+                        if (!alreadyInjectedEarly && siteProtected) {
+                            if (SwiftShieldEngine.isYouTubeHost(pageHost) && cachedYouTubeShieldJs.isNotEmpty()) {
+                                append(cachedYouTubeShieldJs)
+                                append('\n')
+                            }
+                            if (cachedCosmeticShieldJs.isNotEmpty()) {
+                                append(cachedCosmeticShieldJs)
+                                append('\n')
+                            }
+                        }
+                        if (cachedPerformanceJs.isNotEmpty()) {
+                            append(cachedPerformanceJs)
+                            append('\n')
+                        }
+                        if (isEffectiveDarkWebPage(prefs) && cachedForceDarkJs.isNotEmpty()) {
+                            append(cachedForceDarkJs)
                             append('\n')
                         }
                         append(MEDIA_OBSERVER_JS)
                         append('\n')
-                        if (prefs.enableWebRtcProtection || prefs.enableAntiFingerprinting) {
-                            val hardenJs = RenderingOptimizerScripts.buildPrivacyHardeningScript(
-                                blockWebRtcLeak = prefs.enableWebRtcProtection,
-                                antiFingerprint = prefs.enableAntiFingerprinting
-                            )
-                            if (hardenJs.isNotEmpty()) {
-                                append(hardenJs)
-                                append('\n')
-                            }
+                        if (cachedPrivacyHardeningJs.isNotEmpty()) {
+                            append(cachedPrivacyHardeningJs)
+                            append('\n')
                         }
-                        if (prefs.forceEnableZoom) {
+                        if (prefs.forceEnableZoom && !isDesktopMode) {
                             append(FORCE_ENABLE_ZOOM_JS)
                             append('\n')
                         }
@@ -1619,15 +1878,27 @@ class WebViewSessionManager(
                             }
                             append("}catch(e){}})();\n")
                         }
-                        if (prefs.passwordManagerEnabled) {
+                        if (prefs.passwordManagerEnabled && !isIncognito && finalUrl.startsWith("https://", ignoreCase = true)) {
                             append(RenderingOptimizerScripts.PASSWORD_FORM_OBSERVER_JS)
                             append('\n')
                         }
                     }
-                    view.evaluateJavascript(batchedJs, null)
-                    view.evaluateJavascript(RenderingOptimizerScripts.READER_ARTICLE_DETECT_JS) { raw ->
-                        listener.onReaderEligibilityDetected(tabId, raw == "true")
+                    if (batchedJs.isNotEmpty()) {
+                        view.evaluateJavascript(batchedJs, null)
                     }
+
+                    // Defer Reader Mode probe until after initial paint settles so page rendering stays silky-smooth
+                    pendingReaderChecks.remove(tabId)?.let { view.removeCallbacks(it) }
+                    val readerProbe = Runnable {
+                        pendingReaderChecks.remove(tabId)
+                        if (pool[tabId] === view && currentPageUrlByTab[tabId] == finalUrl) {
+                            view.evaluateJavascript(RenderingOptimizerScripts.READER_ARTICLE_DETECT_JS) { raw ->
+                                listener.onReaderEligibilityDetected(tabId, raw == "true")
+                            }
+                        }
+                    }
+                    pendingReaderChecks[tabId] = readerProbe
+                    view.postDelayed(readerProbe, 220L)
                 }
 
                 listener.onPageFinished(
@@ -1700,13 +1971,22 @@ class WebViewSessionManager(
                 realm: String?
             ) {
                 val authHandler = handler ?: return
+                val currentUrl = view?.url.orEmpty()
+                val safeHost = host.orEmpty()
+                // Refuse cleartext HTTP Basic Auth on public networks to prevent credential interception
+                val isHttps = currentUrl.startsWith("https://", ignoreCase = true)
+                val isLocalLan = BrowserEngineGuards.isPrivateOrLoopbackHost(safeHost)
+                if (!isHttps && !isLocalLan) {
+                    runCatching { authHandler.cancel() }
+                    return
+                }
                 pendingHttpAuthHandlers.remove(tabId)?.second?.let { runCatching { it.cancel() } }
                 val id = java.util.UUID.randomUUID().toString()
                 pendingHttpAuthHandlers[tabId] = id to authHandler
                 listener.onWebDialogRequested(
                     PendingWebDialog.HttpAuth(
                         id = id,
-                        host = host.orEmpty(),
+                        host = safeHost,
                         realm = realm.orEmpty()
                     )
                 )
@@ -1723,30 +2003,57 @@ class WebViewSessionManager(
         }
     }
 
-    private fun injectShieldScripts(view: WebView?, tabId: String, pageUrl: String) {
-        if (view == null) return
-        val prefs = currentPrefs
-        val pageHost = currentHostByTab[tabId] ?: SwiftShieldEngine.normalizeHost(pageUrl)
-        if (!prefs.shieldEnabledGlobally || !shieldEngine.isSiteProtected(pageHost)) return
-
-        if (SwiftShieldEngine.isYouTubeHost(pageHost) && (prefs.blockAds || prefs.blockAnnoyances)) {
-            val ytScript = RenderingOptimizerScripts.buildYouTubeShieldScript(
-                hideAds = prefs.blockAds,
-                hideAnnoyances = prefs.blockAnnoyances
-            )
-            if (ytScript.isNotEmpty()) {
-                view.evaluateJavascript(ytScript, null)
+    private fun handleNewWindowUrl(
+        tabId: String,
+        targetUrl: String,
+        pageHost: String?,
+        blockPopups: Boolean,
+        isIncognito: Boolean
+    ) {
+        if (blockPopups && shieldEngine.isPopupOrAdRedirect(targetUrl, pageHost)) {
+            listener.onPopupOrRedirectBlocked(tabId, targetUrl)
+            return
+        }
+        if (currentPrefs.safeBrowsingWarningsEnabled && targetUrl !in bypassedSafeBrowsingUrls) {
+            val threat = SafeBrowsingGuard.evaluateUrl(targetUrl)
+            if (threat != null) {
+                listener.onSafeBrowsingThreat(tabId, threat)
+                return
             }
         }
-        if (prefs.cosmeticBlockingEnabled) {
-            val cosmeticScript = RenderingOptimizerScripts.buildCosmeticBlockingScript(
-                hideAds = prefs.blockAds,
-                hideAnnoyances = prefs.blockAnnoyances,
-                blockPopups = prefs.blockPopupsAndRedirects
-            )
-            if (cosmeticScript.isNotEmpty()) {
-                view.evaluateJavascript(cosmeticScript, null)
+        val upgraded = BrowserEngineGuards.upgradeToHttpsIfEligible(targetUrl, currentPrefs.httpsOnlyMode)
+        val sanitized = shieldEngine.sanitizeTrackingParameters(upgraded)
+        if (sanitized.strippedCount > 0) {
+            listener.onTrackingParamsStripped(tabId, sanitized.strippedCount)
+        }
+        listener.onOpenNewTabUrl(sanitized.cleanUrl, isIncognito)
+    }
+
+    private fun injectEarlyScripts(view: WebView?, tabId: String, pageUrl: String) {
+        if (view == null) return
+        val prefs = currentPrefs
+        val isDesktopMode = (view.getTag(DESKTOP_TAG_KEY) as? Boolean) ?: false
+        val pageHost = currentHostByTab[tabId] ?: SwiftShieldEngine.normalizeHost(pageUrl)
+        val siteProtected = prefs.shieldEnabledGlobally && shieldEngine.isSiteProtected(pageHost)
+
+        val script = buildString(1024) {
+            if (isDesktopMode) {
+                append(RenderingOptimizerScripts.DESKTOP_MODE_JS)
+                append('\n')
             }
+            if (siteProtected) {
+                if (SwiftShieldEngine.isYouTubeHost(pageHost) && cachedYouTubeShieldJs.isNotEmpty()) {
+                    append(cachedYouTubeShieldJs)
+                    append('\n')
+                }
+                if (cachedCosmeticShieldJs.isNotEmpty()) {
+                    append(cachedCosmeticShieldJs)
+                    append('\n')
+                }
+            }
+        }
+        if (script.isNotEmpty()) {
+            view.evaluateJavascript(script, null)
         }
     }
 
@@ -1758,13 +2065,7 @@ class WebViewSessionManager(
     }
 
     private fun isPrivateLanHost(host: String): Boolean {
-        val h = host.lowercase()
-        return h == "localhost" ||
-            h.endsWith(".local") ||
-            h.startsWith("127.") ||
-            h.startsWith("10.") ||
-            h.startsWith("192.168.") ||
-            Regex("^172\\.(1[6-9]|2[0-9]|3[0-1])\\..*").matches(h)
+        return BrowserEngineGuards.isPrivateOrLoopbackHost(host)
     }
 
     companion object {

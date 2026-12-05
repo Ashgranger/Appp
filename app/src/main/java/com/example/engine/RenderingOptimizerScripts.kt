@@ -7,9 +7,78 @@ package com.example.engine
 object RenderingOptimizerScripts {
 
     /**
-     * Optimizes CSS painting and image decoding:
-     * - Applies loading="lazy" & decoding="async" to below-the-fold images
-     * - Hints content-visibility: auto on heavy semantic sections for faster layout/scroll
+     * Enforces a true desktop layout on responsive sites when Desktop Site is enabled:
+     * - Rewrites or inserts <meta name="viewport"> to a 1180px desktop viewport scaled cleanly
+     *   to fit the device width while allowing up to 5x pinch zoom.
+     * - Aligns navigator.platform, navigator.maxTouchPoints, and navigator.userAgentData.mobile
+     *   with a desktop browser so JS-based mobile detectors serve the full desktop experience.
+     */
+    val DESKTOP_MODE_JS: String = """
+        (function() {
+          try {
+            var DESKTOP_WIDTH = 1180;
+            var screenW = (window.screen && window.screen.width) ? window.screen.width : 390;
+            var fitScale = Math.min(1, Math.max(0.25, Math.round((screenW / DESKTOP_WIDTH) * 1000) / 1000));
+            var contentVal = 'width=' + DESKTOP_WIDTH + ', initial-scale=' + fitScale + ', minimum-scale=0.25, maximum-scale=5.0, user-scalable=yes';
+            var head = document.head || document.documentElement;
+            if (head) {
+              var metas = document.querySelectorAll('meta[name="viewport"]');
+              if (metas.length > 0) {
+                for (var i = 0; i < metas.length; i++) {
+                  if (i === 0) {
+                    metas[i].setAttribute('content', contentVal);
+                  } else {
+                    metas[i].remove();
+                  }
+                }
+              } else {
+                var meta = document.createElement('meta');
+                meta.name = 'viewport';
+                meta.content = contentVal;
+                head.appendChild(meta);
+              }
+            }
+            if (!window.__fevroDesktopShimApplied) {
+              window.__fevroDesktopShimApplied = true;
+              try {
+                Object.defineProperty(navigator, 'platform', { get: function() { return 'Linux x86_64'; }, configurable: true });
+              } catch (e) {}
+              try {
+                Object.defineProperty(navigator, 'maxTouchPoints', { get: function() { return 0; }, configurable: true });
+              } catch (e) {}
+              try {
+                if (navigator.userAgentData) {
+                  var origUad = navigator.userAgentData;
+                  var desktopUad = {
+                    brands: origUad.brands || [],
+                    mobile: false,
+                    platform: 'Linux',
+                    getHighEntropyValues: function(hints) {
+                      if (typeof origUad.getHighEntropyValues === 'function') {
+                        return origUad.getHighEntropyValues(hints).then(function(res) {
+                          return Object.assign({}, res, { mobile: false, platform: 'Linux', architecture: 'x86', bitness: '64', model: '' });
+                        }).catch(function() {
+                          return { mobile: false, platform: 'Linux', architecture: 'x86', bitness: '64', model: '' };
+                        });
+                      }
+                      return Promise.resolve({ mobile: false, platform: 'Linux', architecture: 'x86', bitness: '64', model: '' });
+                    },
+                    toJSON: function() {
+                      return { brands: origUad.brands || [], mobile: false, platform: 'Linux' };
+                    }
+                  };
+                  Object.defineProperty(navigator, 'userAgentData', { get: function() { return desktopUad; }, configurable: true });
+                }
+              } catch (e) {}
+            }
+          } catch (e) {}
+        })();
+    """.trimIndent()
+
+    /**
+     * Optimizes CSS painting and image decoding without causing synchronous layout thrashing:
+     * - Two-pass read-then-write for below-the-fold lazy images & async image decoding
+     * - Safe footer content-visibility hint without breaking dynamic SPA section scrolling
      * - Removes empty ad iframes in Turbo Mode
      */
     fun buildPerformanceScript(
@@ -21,21 +90,43 @@ object RenderingOptimizerScripts {
             (function() {
               try {
                 if (${lazyImages}) {
-                  var vh = window.innerHeight || 800;
-                  var imgs = document.querySelectorAll('img');
-                  for (var i = 0; i < imgs.length; i++) {
-                    var img = imgs[i];
-                    if (!img.getAttribute('decoding')) img.setAttribute('decoding', 'async');
-                    var rect = img.getBoundingClientRect();
-                    if (rect.top > vh * 1.25 && !img.getAttribute('loading')) {
-                      img.setAttribute('loading', 'lazy');
-                    }
+                  var applyImgHints = function() {
+                    try {
+                      var vh = window.innerHeight || 800;
+                      var threshold = vh * 1.25;
+                      var imgs = document.querySelectorAll('img');
+                      var maxCount = Math.min(imgs.length, 160);
+                      var toLazy = [];
+                      var toAsync = [];
+                      // Pass 1: Read geometry before any DOM writes to avoid forced synchronous reflows
+                      for (var i = 0; i < maxCount; i++) {
+                        var img = imgs[i];
+                        if (!img.complete) {
+                          if (!img.getAttribute('decoding')) toAsync.push(img);
+                          if (!img.getAttribute('loading') && img.getBoundingClientRect().top > threshold) {
+                            toLazy.push(img);
+                          }
+                        }
+                      }
+                      // Pass 2: Apply DOM attribute writes in one batch
+                      for (var a = 0; a < toAsync.length; a++) {
+                        toAsync[a].setAttribute('decoding', 'async');
+                      }
+                      for (var l = 0; l < toLazy.length; l++) {
+                        toLazy[l].setAttribute('loading', 'lazy');
+                      }
+                    } catch (e) {}
+                  };
+                  if (typeof window.requestIdleCallback === 'function') {
+                    window.requestIdleCallback(applyImgHints, { timeout: 600 });
+                  } else {
+                    setTimeout(applyImgHints, 60);
                   }
                 }
                 if (${cssPerfOpt} && !document.getElementById('swiftweb-perf-css')) {
                   var style = document.createElement('style');
                   style.id = 'swiftweb-perf-css';
-                  style.textContent = 'article, section, .comment, footer { content-visibility: auto; contain-intrinsic-size: auto 320px; }';
+                  style.textContent = 'footer, .comments, #comments { content-visibility: auto; contain-intrinsic-size: auto 240px; }';
                   (document.head || document.documentElement).appendChild(style);
                 }
                 if (${turboMode}) {
@@ -364,7 +455,7 @@ object RenderingOptimizerScripts {
 
                 function neutralizeLiveYouTubeAds() {
                   try {
-                    if (!hideAds) return;
+                    if (!hideAds || document.hidden) return;
                     // Dismiss anti-adblock enforcement popup if YouTube injects one
                     var enforce = document.querySelector('ytd-enforcement-message-view-model, yt-enforcement-message-view-model');
                     if (enforce) {
@@ -378,11 +469,12 @@ object RenderingOptimizerScripts {
                       }
                     }
 
-                    var player = document.querySelector('#movie_player, .html5-video-player');
+                    var player = document.getElementById('movie_player') || document.querySelector('.html5-video-player');
+                    if (!player && !wasInAd) return;
                     var video = player ? player.querySelector('video') : document.querySelector('video.html5-main-video, video');
                     var adShowing = Boolean(
                       (player && (player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting'))) ||
-                      document.querySelector('.ytp-ad-player-overlay, .ytp-ad-player-overlay-layout, .ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button')
+                      (player && player.querySelector('.ytp-ad-player-overlay, .ytp-ad-player-overlay-layout, .ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button'))
                     );
 
                     if (adShowing) {
@@ -398,7 +490,7 @@ object RenderingOptimizerScripts {
                       }
 
                       // Click any available skip or overlay close buttons
-                      var skipButtons = document.querySelectorAll(
+                      var skipButtons = (player || document).querySelectorAll(
                         '.ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button, ' +
                         'button.ytp-ad-skip-button-modern, .ytp-ad-overlay-close-button, button[id^="skip-button"]'
                       );
@@ -430,26 +522,42 @@ object RenderingOptimizerScripts {
                   } catch (e) {}
                 }
 
-                neutralizeLiveYouTubeAds();
-                setInterval(neutralizeLiveYouTubeAds, 220);
-
-                if (window.MutationObserver && document.documentElement) {
-                  var ytMutScheduled = false;
-                  var ytObserver = new MutationObserver(function() {
-                    if (ytMutScheduled) return;
-                    ytMutScheduled = true;
-                    setTimeout(function() {
-                      ytMutScheduled = false;
-                      neutralizeLiveYouTubeAds();
-                    }, 90);
+                // Scope MutationObserver strictly to #movie_player class changes (not the entire DOM!)
+                var observedPlayer = null;
+                var playerObserver = null;
+                function attachPlayerObserver() {
+                  if (!window.MutationObserver) return;
+                  var p = document.getElementById('movie_player') || document.querySelector('.html5-video-player');
+                  if (!p || p === observedPlayer) return;
+                  if (playerObserver) {
+                    try { playerObserver.disconnect(); } catch (e) {}
+                  }
+                  observedPlayer = p;
+                  playerObserver = new MutationObserver(function() {
+                    neutralizeLiveYouTubeAds();
                   });
-                  ytObserver.observe(document.documentElement, {
-                    childList: true,
-                    subtree: true,
-                    attributes: true,
-                    attributeFilter: ['class']
-                  });
+                  playerObserver.observe(p, { attributes: true, attributeFilter: ['class'] });
                 }
+
+                neutralizeLiveYouTubeAds();
+                attachPlayerObserver();
+                document.addEventListener('yt-navigate-finish', function() {
+                  attachPlayerObserver();
+                  neutralizeLiveYouTubeAds();
+                });
+                document.addEventListener('yt-page-data-updated', function() {
+                  attachPlayerObserver();
+                  neutralizeLiveYouTubeAds();
+                });
+                setInterval(function() {
+                  if (document.hidden) return;
+                  if (!observedPlayer || !observedPlayer.isConnected) {
+                    attachPlayerObserver();
+                  }
+                  if (observedPlayer || wasInAd) {
+                    neutralizeLiveYouTubeAds();
+                  }
+                }, 650);
               } catch (e) {}
             })();
         """.trimIndent()
@@ -622,6 +730,7 @@ object RenderingOptimizerScripts {
 
                 function collapseSlots() {
                   try {
+                    if (document.hidden) return;
                     if (hideAds) {
                       var adFrames = document.querySelectorAll('iframe[src*="doubleclick"], iframe[src*="googlesyndication"], iframe[src*="adnxs"], iframe[src*="criteo"], iframe[id*="google_ads"], ins.adsbygoogle, div[id^="div-gpt-ad"], amp-ad, amp-sticky-ad');
                       for (var i = 0; i < adFrames.length; i++) {
@@ -632,7 +741,7 @@ object RenderingOptimizerScripts {
                         if (parent && parent.tagName !== 'BODY' && parent.tagName !== 'MAIN' && parent.tagName !== 'ARTICLE') {
                           var cls = (parent.className || '').toString().toLowerCase();
                           var pid = (parent.id || '').toString().toLowerCase();
-                          if ((cls.indexOf('ad') !== -1 || pid.indexOf('ad') !== -1 || cls.indexOf('sponsor') !== -1) && (parent.innerText || '').trim().length < 24) {
+                          if ((cls.indexOf('ad') !== -1 || pid.indexOf('ad') !== -1 || cls.indexOf('sponsor') !== -1) && (parent.textContent || '').trim().length < 24) {
                             parent.style.setProperty('display', 'none', 'important');
                             parent.style.setProperty('height', '0px', 'important');
                             parent.style.setProperty('min-height', '0px', 'important');
@@ -660,13 +769,21 @@ object RenderingOptimizerScripts {
 
                 if (!window.__swiftShieldObserver && window.MutationObserver && document.documentElement) {
                   var scheduled = false;
-                  window.__swiftShieldObserver = new MutationObserver(function() {
-                    if (scheduled) return;
+                  window.__swiftShieldObserver = new MutationObserver(function(mutations) {
+                    if (scheduled || document.hidden) return;
+                    var hasAddedElements = false;
+                    for (var m = 0; m < mutations.length; m++) {
+                      if (mutations[m].addedNodes && mutations[m].addedNodes.length > 0) {
+                        hasAddedElements = true;
+                        break;
+                      }
+                    }
+                    if (!hasAddedElements) return;
                     scheduled = true;
                     setTimeout(function() {
                       scheduled = false;
                       collapseSlots();
-                    }, 300);
+                    }, 750);
                   });
                   window.__swiftShieldObserver.observe(document.documentElement, { childList: true, subtree: true });
                 }
@@ -803,19 +920,21 @@ object RenderingOptimizerScripts {
             if (articleRoot) {
               var ap = articleRoot.querySelectorAll('p');
               var alen = 0;
-              for (var i = 0; i < ap.length; i++) {
+              var apLimit = Math.min(ap.length, 40);
+              for (var i = 0; i < apLimit; i++) {
                 if (ap[i].closest('nav, header, footer, aside')) continue;
-                alen += (ap[i].innerText || '').trim().length;
+                alen += (ap[i].textContent || '').trim().length;
                 if (alen >= 320) return true;
               }
             }
             var ps = document.querySelectorAll('p');
             var goodParagraphs = 0;
             var totalLen = 0;
-            for (var j = 0; j < ps.length; j++) {
+            var pLimit = Math.min(ps.length, 80);
+            for (var j = 0; j < pLimit; j++) {
               var p = ps[j];
               if (p.closest('nav, header, footer, aside, form, .sidebar, .menu, .comments')) continue;
-              var t = (p.innerText || '').trim();
+              var t = (p.textContent || '').trim();
               if (t.length >= 60) {
                 goodParagraphs++;
                 totalLen += t.length;
@@ -1026,7 +1145,7 @@ object RenderingOptimizerScripts {
     val PASSWORD_FORM_OBSERVER_JS: String = """
         (function() {
           try {
-            if (window !== window.top || !window.FevroNativeChannel) return;
+            if (window !== window.top || window.location.protocol !== 'https:' || !window.FevroNativeChannel) return;
 
             function isVisible(el) {
               if (!el) return false;
@@ -1063,7 +1182,7 @@ object RenderingOptimizerScripts {
 
             var lastSentSignature = '';
             function reportCredentials(pwdInput) {
-              if (!pwdInput) return;
+              if (!pwdInput || window.location.protocol !== 'https:') return;
               var password = (pwdInput.value || '');
               if (password.length < 2) return;
               var userInput = findUsernameField(pwdInput);
@@ -1082,10 +1201,13 @@ object RenderingOptimizerScripts {
             }
 
             function scanAndNotify() {
+              if (document.hidden || window.__swiftPwdDetectedUrl === window.location.href) return;
+              // Fast check: skip layout queries completely on non-login pages
+              if (!document.querySelector('input[type="password"]')) return;
               var pwds = Array.from(document.querySelectorAll('input[type="password"]')).filter(function(el) {
                 return !el.disabled && isVisible(el);
               });
-              if (pwds.length > 0 && !window.__swiftPwdDetectedUrl) {
+              if (pwds.length > 0) {
                 window.__swiftPwdDetectedUrl = window.location.href;
                 try {
                   window.FevroNativeChannel.postMessage(JSON.stringify({
@@ -1130,13 +1252,21 @@ object RenderingOptimizerScripts {
 
               if (window.MutationObserver && document.documentElement) {
                 var scanScheduled = false;
-                var obs = new MutationObserver(function() {
-                  if (scanScheduled) return;
+                var obs = new MutationObserver(function(mutations) {
+                  if (scanScheduled || document.hidden || window.__swiftPwdDetectedUrl === window.location.href) return;
+                  var addedAny = false;
+                  for (var m = 0; m < mutations.length; m++) {
+                    if (mutations[m].addedNodes && mutations[m].addedNodes.length > 0) {
+                      addedAny = true;
+                      break;
+                    }
+                  }
+                  if (!addedAny) return;
                   scanScheduled = true;
                   setTimeout(function() {
                     scanScheduled = false;
                     scanAndNotify();
-                  }, 450);
+                  }, 700);
                 });
                 obs.observe(document.documentElement, { childList: true, subtree: true });
               }
@@ -1151,14 +1281,41 @@ object RenderingOptimizerScripts {
     /**
      * Safely auto-fills the active page's visible username/email and password fields using the
      * native HTMLInputElement value setter + input/change events so SPA frameworks (React/Vue/Angular)
-     * immediately pick up the credentials.
+     * immediately pick up the credentials. Strictly refuses non-HTTPS pages, subframes, and hidden inputs.
      */
+    private fun quoteJsString(value: String): String {
+        val sb = StringBuilder(value.length + 2)
+        sb.append('"')
+        for (ch in value) {
+            when (ch) {
+                '\\' -> sb.append("\\\\")
+                '"' -> sb.append("\\\"")
+                '\'' -> sb.append("\\'")
+                '\n' -> sb.append("\\n")
+                '\r' -> sb.append("\\r")
+                '\t' -> sb.append("\\t")
+                '<' -> sb.append("\\u003c")
+                '>' -> sb.append("\\u003e")
+                '\u2028' -> sb.append("\\u2028")
+                '\u2029' -> sb.append("\\u2029")
+                else -> if (ch.code < 0x20) {
+                    sb.append(String.format("\\u%04x", ch.code))
+                } else {
+                    sb.append(ch)
+                }
+            }
+        }
+        sb.append('"')
+        return sb.toString()
+    }
+
     fun buildPasswordAutofillScript(username: String, password: String): String {
-        val safeUser = org.json.JSONObject.quote(username)
-        val safePass = org.json.JSONObject.quote(password)
+        val safeUser = quoteJsString(username)
+        val safePass = quoteJsString(password)
         return """
             (function() {
               try {
+                if (window !== window.top || window.location.protocol !== 'https:') return false;
                 var userVal = $safeUser;
                 var passVal = $safePass;
 
@@ -1178,7 +1335,7 @@ object RenderingOptimizerScripts {
                 function isVisible(el) {
                   if (!el) return false;
                   var st = window.getComputedStyle(el);
-                  if (st.display === 'none' || st.visibility === 'hidden') return false;
+                  if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return false;
                   var r = el.getBoundingClientRect();
                   return r.width > 0 && r.height > 0;
                 }
@@ -1186,7 +1343,7 @@ object RenderingOptimizerScripts {
                 var pwds = Array.from(document.querySelectorAll('input[type="password"]')).filter(function(el) {
                   return !el.disabled && !el.readOnly && isVisible(el);
                 });
-                var pwdInput = pwds[0] || document.querySelector('input[type="password"]');
+                var pwdInput = pwds[0] || null;
                 var scope = (pwdInput && (pwdInput.form || pwdInput.closest('form'))) || document;
 
                 var userCandidates = Array.from(scope.querySelectorAll('input')).filter(function(inp) {

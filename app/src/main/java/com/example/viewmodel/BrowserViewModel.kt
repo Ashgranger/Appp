@@ -31,6 +31,7 @@ import com.example.data.SitePermissionPolicy
 import com.example.data.StartupBehavior
 import com.example.data.SwiftWebDatabase
 import com.example.data.TabLayoutMode
+import com.example.engine.BrowserEngineGuards
 import com.example.engine.BrowserMediaCommand
 import com.example.engine.BrowserMediaHub
 import com.example.engine.BrowserMediaSource
@@ -39,6 +40,7 @@ import com.example.engine.NewsCategory
 import com.example.engine.NewsFeedService
 import com.example.engine.OmniboxMathEvaluator
 import com.example.engine.ReaderTtsController
+import com.example.engine.SafeBrowsingGuard
 import com.example.engine.SafeBrowsingThreatInfo
 import com.example.engine.SearchSuggestionService
 import com.example.engine.SecureDnsResolver
@@ -99,6 +101,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private var isSessionRestored = false
     private var pendingBlockedIncrements = 0L
     private var blockedFlushJob: Job? = null
+    private val pendingTabBlockedIncrements = mutableMapOf<String, Int>()
+    private var tabBlockedUiFlushJob: Job? = null
     private var reconnectedBannerJob: Job? = null
     private var autoReloadJob: Job? = null
 
@@ -1734,8 +1738,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun toggleDesktopModeForActiveTab() {
         val tab = _uiState.value.activeTab ?: return
         val next = !tab.isDesktopMode
-        updateTab(tab.id) { it.copy(isDesktopMode = next) }
-        sessionManager.setDesktopMode(tab.id, next)
+        val rewrittenUrl = sessionManager.setDesktopMode(tab.id, next)
+        updateTab(tab.id) {
+            it.copy(
+                isDesktopMode = next,
+                url = rewrittenUrl ?: it.url,
+                isLoading = if (rewrittenUrl != null) true else it.isLoading
+            )
+        }
         showMessage(if (next) "Desktop site enabled" else "Mobile site enabled")
     }
 
@@ -2977,10 +2987,20 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     override fun onProgressChanged(tabId: String, progress: Int) {
-        updateTab(tabId) { it.copy(progress = progress, isLoading = progress < 100) }
+        val clamped = progress.coerceIn(0, 100)
+        val current = _uiState.value.tabs.firstOrNull { it.id == tabId } ?: return
+        val nextLoading = clamped < 100
+        if (current.progress == clamped && current.isLoading == nextLoading) return
+        // Coalesce tiny intermediate WebView progress ticks to avoid unnecessary Compose recompositions
+        if (clamped in 15..95 && current.isLoading == nextLoading && kotlin.math.abs(clamped - current.progress) < 4) {
+            return
+        }
+        updateTab(tabId) { it.copy(progress = clamped, isLoading = nextLoading) }
     }
 
     override fun onTitleChanged(tabId: String, title: String) {
+        val current = _uiState.value.tabs.firstOrNull { it.id == tabId }
+        if (current?.title == title) return
         updateTab(tabId) { it.copy(title = title) }
     }
 
@@ -2989,7 +3009,30 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     override fun onTrackerBlocked(tabId: String, url: String) {
-        updateTab(tabId) { it.copy(blockedCount = it.blockedCount + 1) }
+        // Coalesce high-frequency blocked-tracker bursts so Compose chrome doesn't recompose 50x/sec while loading
+        synchronized(pendingTabBlockedIncrements) {
+            pendingTabBlockedIncrements[tabId] = (pendingTabBlockedIncrements[tabId] ?: 0) + 1
+        }
+        if (tabBlockedUiFlushJob?.isActive != true) {
+            tabBlockedUiFlushJob = viewModelScope.launch {
+                delay(220)
+                val snapshot = synchronized(pendingTabBlockedIncrements) {
+                    val copy = pendingTabBlockedIncrements.toMap()
+                    pendingTabBlockedIncrements.clear()
+                    copy
+                }
+                if (snapshot.isNotEmpty()) {
+                    _uiState.update { state ->
+                        state.copy(
+                            tabs = state.tabs.map { tab ->
+                                val delta = snapshot[tab.id] ?: 0
+                                if (delta > 0) tab.copy(blockedCount = tab.blockedCount + delta) else tab
+                            }
+                        )
+                    }
+                }
+            }
+        }
         if (!isTabIncognito(tabId)) {
             recordBlockedTelemetry(1L)
         }
@@ -3145,13 +3188,26 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         mimeType: String?
     ) {
         val state = _uiState.value
+        val cleanUrl = url.trim()
+        if (!cleanUrl.startsWith("http://", ignoreCase = true) && !cleanUrl.startsWith("https://", ignoreCase = true)) {
+            return
+        }
+        if (state.preferences.safeBrowsingWarningsEnabled) {
+            val threat = SafeBrowsingGuard.evaluateUrl(cleanUrl)
+            if (threat != null) {
+                showMessage("Download blocked for your safety: ${threat.title}")
+                return
+            }
+        }
         val isIncognito = state.activeTab?.isIncognito == true
-        if (state.preferences.askBeforeDownloading) {
-            val guessed = android.webkit.URLUtil.guessFileName(url, contentDisposition, mimeType)
+        val guessed = android.webkit.URLUtil.guessFileName(cleanUrl, contentDisposition, mimeType)
+        val requiresExplicitConfirm = state.preferences.askBeforeDownloading ||
+            BrowserEngineGuards.isDangerousExecutableDownload(guessed, mimeType)
+        if (requiresExplicitConfirm) {
             _uiState.update {
                 it.copy(
                     pendingDownloadConfirmation = PendingDownloadConfirmation(
-                        url = url,
+                        url = cleanUrl,
                         suggestedFileName = guessed,
                         userAgent = userAgent,
                         contentDisposition = contentDisposition,
@@ -3163,7 +3219,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             return
         }
         downloadEngine.startDownload(
-            url = url,
+            url = cleanUrl,
             userAgent = userAgent,
             contentDisposition = contentDisposition,
             mimeType = mimeType,

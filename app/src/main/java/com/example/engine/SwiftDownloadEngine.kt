@@ -84,9 +84,54 @@ class SwiftDownloadEngine(
             .dns(SecureDnsResolver)
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
-            .followRedirects(true)
-            .followSslRedirects(true)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .build()
+    }
+
+    private fun isInsideDownloadsDir(file: File): Boolean {
+        return runCatching {
+            val canonicalDir = downloadsDir().canonicalPath + File.separator
+            file.canonicalPath.startsWith(canonicalDir)
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Executes a download request with bounded manual redirect handling (max 5 hops):
+     * - Strips Cookie / Authorization headers whenever a redirect crosses to another host.
+     * - Blocks redirects to non-HTTP(S) schemes or private/loopback LAN targets from public origins.
+     */
+    private fun executeWithSafeRedirects(initialRequest: Request): okhttp3.Response {
+        val originalHost = initialRequest.url.host
+        var currentRequest = initialRequest
+        var hops = 0
+        while (true) {
+            val response = httpClient.newCall(currentRequest).execute()
+            val code = response.code
+            val isRedirect = code == 301 || code == 302 || code == 303 || code == 307 || code == 308
+            if (!isRedirect) {
+                return response
+            }
+            val location = response.header("Location")
+            if (location.isNullOrBlank() || hops >= 5) {
+                return response
+            }
+            val nextUrl = currentRequest.url.resolve(location)
+            if (nextUrl == null ||
+                BrowserEngineGuards.isUnsafeRedirectTarget(originalHost, nextUrl.scheme, nextUrl.host)
+            ) {
+                response.close()
+                throw IOException("Blocked unsafe download redirect")
+            }
+            response.close()
+            val nextBuilder = currentRequest.newBuilder().url(nextUrl)
+            if (BrowserEngineGuards.shouldStripSensitiveHeadersOnRedirect(originalHost, nextUrl.host)) {
+                nextBuilder.removeHeader("Cookie")
+                nextBuilder.removeHeader("Authorization")
+            }
+            currentRequest = nextBuilder.build()
+            hops++
+        }
     }
 
     private val connectivityManager: ConnectivityManager? =
@@ -492,7 +537,10 @@ class SwiftDownloadEngine(
         clearSpeed(id)
         scope.launch {
             val current = downloadDao.getById(id) ?: return@launch
-            runCatching { File(current.localPath).delete() }
+            val file = File(current.localPath)
+            if (isInsideDownloadsDir(file)) {
+                runCatching { file.delete() }
+            }
             downloadDao.updateProgress(
                 id = id,
                 bytesDownloaded = 0L,
@@ -512,7 +560,10 @@ class SwiftDownloadEngine(
         scope.launch {
             val current = downloadDao.getById(id)
             if (deleteLocalFile && current != null && current.localPath.isNotBlank()) {
-                runCatching { File(current.localPath).delete() }
+                val file = File(current.localPath)
+                if (isInsideDownloadsDir(file)) {
+                    runCatching { file.delete() }
+                }
             }
             downloadDao.deleteById(id)
         }
@@ -552,6 +603,11 @@ class SwiftDownloadEngine(
         syncForegroundService(force = true)
         val job = scope.launch {
             val file = File(transfer.localPath)
+            if (!isInsideDownloadsDir(file)) {
+                downloadDao.updateStatus(id, DownloadStatus.FAILED.name, "Invalid destination path")
+                clearSpeed(id)
+                return@launch
+            }
             val existingBytes = if (file.exists()) file.length() else 0L
 
             try {
@@ -579,7 +635,7 @@ class SwiftDownloadEngine(
                     reqBuilder.header("Range", "bytes=$existingBytes-")
                 }
 
-                httpClient.newCall(reqBuilder.build()).execute().use { response ->
+                executeWithSafeRedirects(reqBuilder.build()).use { response ->
                     if (response.code == 416 && existingBytes > 0L) {
                         // Range no longer valid on remote server: cleanly restart from byte 0
                         runCatching { file.delete() }
@@ -678,7 +734,7 @@ class SwiftDownloadEngine(
                                     val speed = (bytesSinceLastEmit * 1000L) / elapsedMs.coerceAtLeast(1L)
                                     updateSpeed(id, speed)
                                     activeSnapshots[id] = ActiveTransferSnapshot(
-                                        fileName = transfer.fileName,
+                                        fileName = activeFileName,
                                         downloadedBytes = downloaded,
                                         totalBytes = totalBytes,
                                         speedBytesPerSec = speed
@@ -775,7 +831,7 @@ class SwiftDownloadEngine(
 
     fun openDownloadedFile(activityContext: Context, item: DownloadEntity): Boolean {
         val file = File(item.localPath)
-        if (!file.exists()) return false
+        if (!file.exists() || !isInsideDownloadsDir(file)) return false
         return runCatching {
             val uri = FileProvider.getUriForFile(
                 activityContext,
@@ -793,7 +849,7 @@ class SwiftDownloadEngine(
 
     fun shareDownloadedFile(activityContext: Context, item: DownloadEntity): Boolean {
         val file = File(item.localPath)
-        if (!file.exists()) return false
+        if (!file.exists() || !isInsideDownloadsDir(file)) return false
         return runCatching {
             val uri = FileProvider.getUriForFile(
                 activityContext,
