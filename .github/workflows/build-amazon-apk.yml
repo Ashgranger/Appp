@@ -73,7 +73,16 @@ jobs:
           fi
 
           if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | base64 -d > /tmp/fevro-release.jks
+            if [ -z "$SECRET_STORE_PASSWORD" ] || [ -z "$SECRET_KEY_PASSWORD" ]; then
+              echo "::error::KEYSTORE_BASE64 is set, but STORE_PASSWORD or KEY_PASSWORD secret is empty."
+              exit 1
+            fi
+            printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > /tmp/fevro-release.jks
+            if ! keytool -list -keystore /tmp/fevro-release.jks -alias upload -storepass "$SECRET_STORE_PASSWORD" >/dev/null 2>&1; then
+              echo "::error::Could not open alias 'upload' in KEYSTORE_BASE64 with STORE_PASSWORD. Available aliases:"
+              keytool -list -keystore /tmp/fevro-release.jks -storepass "$SECRET_STORE_PASSWORD" || true
+              exit 1
+            fi
             echo "KEYSTORE_PATH=/tmp/fevro-release.jks" >> "$GITHUB_ENV"
             echo "STORE_PASSWORD=$SECRET_STORE_PASSWORD" >> "$GITHUB_ENV"
             echo "KEY_PASSWORD=$SECRET_KEY_PASSWORD" >> "$GITHUB_ENV"
