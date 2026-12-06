@@ -1,20 +1,46 @@
 package com.example.data
 
 import android.content.Context
+import android.util.Log
 import com.example.R
+import com.google.firebase.FirebaseApp
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.tasks.await
 
-class FirebaseFeedbackRepository(
-    private val db: FirebaseFirestore
+class FirebaseFeedbackRepository private constructor(
+    private val appContext: Context?,
+    private val explicitDb: FirebaseFirestore?
 ) {
+    constructor(db: FirebaseFirestore) : this(appContext = null, explicitDb = db)
+
+    // Keep construction side-effect free so opening the app never triggers eager Firestore
+    // initialization or crashes if FirebaseApp is unavailable in the current environment.
     constructor(context: Context) : this(
-        FirebaseFirestore.getInstance(
-            context.applicationContext.getString(R.string.firestore_database_id)
-        )
+        appContext = context.applicationContext,
+        explicitDb = null
     )
+
+    @Volatile
+    private var cachedDb: FirebaseFirestore? = explicitDb
+
+    private fun resolveFirestoreOrNull(): FirebaseFirestore? {
+        cachedDb?.let { return it }
+        val ctx = appContext ?: return null
+        return runCatching {
+            if (FirebaseApp.getApps(ctx).isEmpty()) {
+                FirebaseApp.initializeApp(ctx)
+            }
+            val databaseId = ctx.getString(R.string.firestore_database_id).trim()
+            if (databaseId.isEmpty()) return null
+            FirebaseFirestore.getInstance(databaseId)
+        }.onFailure { err ->
+            Log.e(TAG, "Unable to initialize Firestore feedback client", err)
+        }.getOrNull()?.also { db ->
+            cachedDb = db
+        }
+    }
 
     suspend fun submitFeedback(
         rating: Int,
@@ -22,6 +48,11 @@ class FirebaseFeedbackRepository(
         message: String,
         appVersion: String
     ): Result<String> {
+        val db = resolveFirestoreOrNull()
+            ?: return Result.failure(
+                IllegalStateException("Feedback service is temporarily unavailable. Please try again later.")
+            )
+
         val safeRating = rating.coerceIn(1, 5)
         val safeCategory = if (category in ALLOWED_CATEGORIES) category else "General"
         val safeMessage = message.trim().take(MAX_MESSAGE_LENGTH)
@@ -48,6 +79,7 @@ class FirebaseFeedbackRepository(
     }
 
     companion object {
+        private const val TAG = "FirebaseFeedbackRepo"
         const val COLLECTION_FEEDBACK = "feedback"
         const val MAX_MESSAGE_LENGTH = 2000
         private const val MAX_VERSION_LENGTH = 32

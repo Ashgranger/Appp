@@ -267,13 +267,15 @@ class MainActivity : ComponentActivity() {
             addAction(ACTION_PIP_PLAY_PAUSE)
             addAction(ACTION_PIP_FORWARD_10)
         }
-        ContextCompat.registerReceiver(
-            this,
-            pipMediaReceiver,
-            filter,
-            ContextCompat.RECEIVER_NOT_EXPORTED
-        )
-        pipReceiverRegistered = true
+        runCatching {
+            ContextCompat.registerReceiver(
+                this,
+                pipMediaReceiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            pipReceiverRegistered = true
+        }
     }
 
     @RequiresApi(Build.VERSION_CODES.O)

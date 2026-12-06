@@ -49,6 +49,7 @@ import com.example.engine.SwiftShieldEngine
 import com.example.engine.WebViewSessionListener
 import com.example.engine.WebViewSessionManager
 import com.example.ui.screens.isApkDownload
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -151,29 +152,35 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         sessionManager.prewarm()
 
         viewModelScope.launch {
-            restorePersistedSession()
-            observeTabSessionPersistence()
+            runCatching {
+                restorePersistedSession()
+                observeTabSessionPersistence()
+            }.onFailure { if (it is CancellationException) throw it }
         }
 
         viewModelScope.launch {
-            repository.ensureSeeded()
-            val prefs = repository.preferencesFlow.first()
-            if (repository.shouldAutoUpdateFilters(prefs)) {
-                launch { updateFilterListsNow(silent = true) }
-            }
+            runCatching {
+                repository.ensureSeeded()
+                val prefs = repository.preferencesFlow.first()
+                if (repository.shouldAutoUpdateFilters(prefs)) {
+                    launch { updateFilterListsNow(silent = true) }
+                }
+            }.onFailure { if (it is CancellationException) throw it }
         }
 
         // Record privacy-safe app session (Firebase Analytics DAU/installs + local insights)
-        analyticsTracker.recordAppOpen()
+        runCatching { analyticsTracker.recordAppOpen() }
         refreshDefaultBrowserStatus()
 
         observeLocalStores()
         observeNetworkConnectivity()
         viewModelScope.launch {
-            val prefs = repository.preferencesFlow.first()
-            if (prefs.startPageShowNews) {
-                refreshNewsFeed(forceRefresh = false)
-            }
+            runCatching {
+                val prefs = repository.preferencesFlow.first()
+                if (prefs.startPageShowNews) {
+                    refreshNewsFeed(forceRefresh = false)
+                }
+            }.onFailure { if (it is CancellationException) throw it }
         }
     }
 
@@ -342,13 +349,23 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 }
                 if (!activeRestored.isStartPage) {
                     updateTab(activeRestored.id) { it.copy(isLoading = true, progress = 10) }
-                    sessionManager.loadUrl(
-                        tabId = activeRestored.id,
-                        url = activeRestored.url,
-                        isIncognito = false,
-                        isDesktopMode = activeRestored.isDesktopMode,
-                        textZoomPercent = activeRestored.textZoomPercent
-                    )
+                    runCatching {
+                        sessionManager.loadUrl(
+                            tabId = activeRestored.id,
+                            url = activeRestored.url,
+                            isIncognito = false,
+                            isDesktopMode = activeRestored.isDesktopMode,
+                            textZoomPercent = activeRestored.textZoomPercent
+                        )
+                    }.onFailure {
+                        updateTab(activeRestored.id) {
+                            it.copy(
+                                isLoading = false,
+                                hasError = true,
+                                errorDescription = "Unable to initialize the web engine for this tab. Tap Retry or Start Page."
+                            )
+                        }
+                    }
                 }
             }
         }

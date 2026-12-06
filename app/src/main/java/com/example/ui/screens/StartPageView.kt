@@ -141,9 +141,11 @@ fun StartPageView(
 
     val clipboard = LocalClipboardManager.current
     val rawClipboardUrl = remember {
-        clipboard.getText()?.text?.trim()?.takeIf {
-            it.startsWith("http://", true) || it.startsWith("https://", true)
-        }
+        runCatching {
+            clipboard.getText()?.text?.trim()?.takeIf {
+                it.startsWith("http://", true) || it.startsWith("https://", true)
+            }
+        }.getOrNull()
     }
     var clipboardDismissedLocally by remember(rawClipboardUrl) { mutableStateOf(false) }
     val clipboardUrl = remember(rawClipboardUrl, consumedClipboardUrls, clipboardDismissedLocally) {

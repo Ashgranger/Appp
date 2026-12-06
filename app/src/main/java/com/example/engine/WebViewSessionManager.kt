@@ -162,10 +162,17 @@ class WebViewSessionManager(
     private var cachedForceDarkJs: String = ""
 
     init {
-        rebuildCachedScripts(currentPrefs)
+        // Build pure-Kotlin scripts eagerly without probing AndroidX WebViewFeature
+        // during ViewModel construction (which would synchronously load the WebView APK
+        // before MainActivity creates its window).
+        rebuildCachedScripts(currentPrefs, includeForceDark = false)
     }
 
-    private fun rebuildCachedScripts(prefs: BrowserPreferencesState) {
+    private fun isWebViewFeatureSupported(feature: String): Boolean {
+        return runCatching { WebViewFeature.isFeatureSupported(feature) }.getOrDefault(false)
+    }
+
+    private fun rebuildCachedScripts(prefs: BrowserPreferencesState, includeForceDark: Boolean = true) {
         cachedYouTubeShieldJs = if (prefs.blockAds || prefs.blockAnnoyances) {
             RenderingOptimizerScripts.buildYouTubeShieldScript(
                 hideAds = prefs.blockAds,
@@ -201,13 +208,15 @@ class WebViewSessionManager(
         } else {
             ""
         }
-        cachedForceDarkJs = buildForceDarkInjectionScript(prefs)
+        cachedForceDarkJs = if (includeForceDark) {
+            runCatching { buildForceDarkInjectionScript(prefs) }.getOrDefault("")
+        } else {
+            ""
+        }
     }
 
     val isMultiProfileIsolationSupported: Boolean
-        get() = runCatching {
-            WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
-        }.getOrDefault(false)
+        get() = isWebViewFeatureSupported(WebViewFeature.MULTI_PROFILE)
 
     private fun getIncognitoProfileOrNull(): Profile? {
         if (!isMultiProfileIsolationSupported) return null
@@ -269,8 +278,8 @@ class WebViewSessionManager(
     }
 
     private fun hasNativeWebViewDarkening(): Boolean {
-        return WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING) ||
-            WebViewFeature.isFeatureSupported(WebViewFeature.FORCE_DARK)
+        return isWebViewFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING) ||
+            isWebViewFeatureSupported(WebViewFeature.FORCE_DARK)
     }
 
     private fun buildForceDarkInjectionScript(prefs: BrowserPreferencesState): String {
@@ -332,7 +341,7 @@ class WebViewSessionManager(
         currentPrefs = prefs
         prefsRevision++
         appliedHostPolicyKeyByTab.clear()
-        rebuildCachedScripts(prefs)
+        rebuildCachedScripts(prefs, includeForceDark = pool.isNotEmpty() || prewarmedWebView != null)
         SecureDnsResolver.configure(prefs.secureDnsProvider, prefs.customDnsUrl)
         if (prevDebug != prefs.webViewDebuggingEnabled || prefs.webViewDebuggingEnabled) {
             runCatching { WebView.setWebContentsDebuggingEnabled(prefs.webViewDebuggingEnabled) }
@@ -340,7 +349,11 @@ class WebViewSessionManager(
         val wantDarkContext = shouldUseDarkWebContext(prefs)
         val newDarkWebPage = isEffectiveDarkWebPage(prefs)
         val newForceDarkOverride = isForceDarkOverride(prefs)
-        val forceDarkJs = cachedForceDarkJs
+        val forceDarkJs = if (pool.isNotEmpty()) {
+            cachedForceDarkJs.ifEmpty { runCatching { buildForceDarkInjectionScript(prefs) }.getOrDefault("") }
+        } else {
+            ""
+        }
 
         // Discard standby prewarmed WebView if its theme context no longer matches
         (prewarmedWebView as? BackgroundAudioWebView)?.let { standby ->
@@ -1126,13 +1139,13 @@ class WebViewSessionManager(
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            s.safeBrowsingEnabled = prefs.safeBrowsingWarningsEnabled
+            runCatching { s.safeBrowsingEnabled = prefs.safeBrowsingWarningsEnabled }
         }
         syncWebViewDarkContext(webView, shouldUseDarkWebContext(prefs))
         val forceDarkOverride = isForceDarkOverride(prefs)
         val darkWebEnabled = isEffectiveDarkWebPage(prefs)
         // Explicit WebSettingsCompat.setForceDark + strategy to force websites into dark theme regardless of site CSS
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.FORCE_DARK)) {
+        if (isWebViewFeatureSupported(WebViewFeature.FORCE_DARK)) {
             runCatching {
                 @Suppress("DEPRECATION")
                 val mode = if (forceDarkOverride || darkWebEnabled) {
@@ -1144,7 +1157,7 @@ class WebViewSessionManager(
                 WebSettingsCompat.setForceDark(s, mode)
             }
         }
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.FORCE_DARK_STRATEGY)) {
+        if (isWebViewFeatureSupported(WebViewFeature.FORCE_DARK_STRATEGY)) {
             runCatching {
                 @Suppress("DEPRECATION")
                 val strategy = if (forceDarkOverride) {
@@ -1157,16 +1170,16 @@ class WebViewSessionManager(
             }
         }
         // Pair with Jetpack WebKit algorithmic darkening for Android 13+ (API 33+)
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
+        if (isWebViewFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
             runCatching {
                 WebSettingsCompat.setAlgorithmicDarkeningAllowed(s, darkWebEnabled)
             }
         }
         val enableOffscreenPreRaster = prefs.hardwareAcceleration && !isEmulatedGpuEnvironment()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            s.offscreenPreRaster = enableOffscreenPreRaster
+            runCatching { s.offscreenPreRaster = enableOffscreenPreRaster }
         }
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.OFF_SCREEN_PRERASTER)) {
+        if (isWebViewFeatureSupported(WebViewFeature.OFF_SCREEN_PRERASTER)) {
             runCatching { WebSettingsCompat.setOffscreenPreRaster(s, enableOffscreenPreRaster) }
         }
         // Use LAYER_TYPE_NONE when hardware acceleration is enabled so Activity's GPU pipeline
@@ -1176,12 +1189,14 @@ class WebViewSessionManager(
             null
         )
 
-        val cm = cookieManagerFor(isIncognito)
-        cm.setAcceptCookie(!isIncognito || isolatedIncognito)
-        cm.setAcceptThirdPartyCookies(
-            webView,
-            (!isIncognito || isolatedIncognito) && !prefs.blockThirdPartyCookies
-        )
+        runCatching {
+            val cm = cookieManagerFor(isIncognito)
+            cm.setAcceptCookie(!isIncognito || isolatedIncognito)
+            cm.setAcceptThirdPartyCookies(
+                webView,
+                (!isIncognito || isolatedIncognito) && !prefs.blockThirdPartyCookies
+            )
+        }
 
         applyUserAgentAndViewport(webView, isDesktopMode)
     }
@@ -1194,7 +1209,7 @@ class WebViewSessionManager(
         if (!isDesktopMode) {
             webView.setInitialScale(0)
         }
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA)) {
+        if (isWebViewFeatureSupported(WebViewFeature.USER_AGENT_METADATA)) {
             runCatching {
                 val metadata = if (isDesktopMode) {
                     UserAgentMetadata.Builder()
@@ -1223,7 +1238,7 @@ class WebViewSessionManager(
     private fun attachClients(webView: WebView, tabId: String, isIncognito: Boolean) {
         // Main-frame-only scoped native messaging channel via AndroidX WebKit WebMessageListener
         // (prevents third-party iframes or ad frames from spoofing credentials, media, or shield events)
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+        if (isWebViewFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
             runCatching {
                 WebViewCompat.addWebMessageListener(
                     webView,
@@ -1854,9 +1869,16 @@ class WebViewSessionManager(
                             append(cachedPerformanceJs)
                             append('\n')
                         }
-                        if (isEffectiveDarkWebPage(prefs) && cachedForceDarkJs.isNotEmpty()) {
-                            append(cachedForceDarkJs)
-                            append('\n')
+                        if (isEffectiveDarkWebPage(prefs)) {
+                            val forceDarkJs = cachedForceDarkJs.ifEmpty {
+                                runCatching { buildForceDarkInjectionScript(prefs) }.getOrDefault("").also {
+                                    cachedForceDarkJs = it
+                                }
+                            }
+                            if (forceDarkJs.isNotEmpty()) {
+                                append(forceDarkJs)
+                                append('\n')
+                            }
                         }
                         append(MEDIA_OBSERVER_JS)
                         append('\n')

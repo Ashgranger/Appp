@@ -146,7 +146,7 @@ class EncryptedPasswordStore(context: Context) {
     }
 
     private fun loadCredentials(): List<SavedCredential> {
-        val raw = prefs.getString(KEY_CREDENTIALS_JSON, null) ?: return emptyList()
+        val raw = runCatching { prefs.getString(KEY_CREDENTIALS_JSON, null) }.getOrNull() ?: return emptyList()
         return runCatching {
             val arr = JSONArray(raw)
             val list = ArrayList<SavedCredential>(arr.length())
@@ -183,15 +183,17 @@ class EncryptedPasswordStore(context: Context) {
                 }
             )
         }
-        prefs.edit().putString(KEY_CREDENTIALS_JSON, arr.toString()).apply()
+        runCatching { prefs.edit().putString(KEY_CREDENTIALS_JSON, arr.toString()).apply() }
     }
 
     private fun loadNeverSaveHosts(): Set<String> {
-        return prefs.getStringSet(KEY_NEVER_SAVE_HOSTS, emptySet())?.toSet() ?: emptySet()
+        return runCatching {
+            prefs.getStringSet(KEY_NEVER_SAVE_HOSTS, emptySet())?.toSet() ?: emptySet()
+        }.getOrDefault(emptySet())
     }
 
     private fun persistNeverSaveHosts(hosts: Set<String>) {
-        prefs.edit().putStringSet(KEY_NEVER_SAVE_HOSTS, hosts).apply()
+        runCatching { prefs.edit().putStringSet(KEY_NEVER_SAVE_HOSTS, hosts).apply() }
     }
 
     companion object {
