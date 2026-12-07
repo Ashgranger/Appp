@@ -42,12 +42,30 @@ class FirebaseFeedbackRepository private constructor(
         }
     }
 
+    @Volatile
+    private var lastSubmittedAtElapsedMs: Long = 0L
+
     suspend fun submitFeedback(
         rating: Int,
         category: String,
         message: String,
         appVersion: String
     ): Result<String> {
+        val safeMessage = message.trim().take(MAX_MESSAGE_LENGTH)
+        if (safeMessage.isEmpty()) {
+            return Result.failure(
+                IllegalArgumentException("Please enter a short message before sending feedback.")
+            )
+        }
+
+        val nowElapsed = android.os.SystemClock.elapsedRealtime()
+        val prevElapsed = lastSubmittedAtElapsedMs
+        if (prevElapsed > 0L && nowElapsed - prevElapsed < SUBMIT_COOLDOWN_MS) {
+            return Result.failure(
+                IllegalStateException("Please wait a few seconds before sending more feedback.")
+            )
+        }
+
         val db = resolveFirestoreOrNull()
             ?: return Result.failure(
                 IllegalStateException("Feedback service is temporarily unavailable. Please try again later.")
@@ -55,7 +73,6 @@ class FirebaseFeedbackRepository private constructor(
 
         val safeRating = rating.coerceIn(1, 5)
         val safeCategory = if (category in ALLOWED_CATEGORIES) category else "General"
-        val safeMessage = message.trim().take(MAX_MESSAGE_LENGTH)
         val safeVersion = appVersion.trim().ifBlank { "1.0" }.take(MAX_VERSION_LENGTH)
 
         val docRef = db.collection(COLLECTION_FEEDBACK).document()
@@ -69,6 +86,7 @@ class FirebaseFeedbackRepository private constructor(
 
         return try {
             docRef.set(payload).await()
+            lastSubmittedAtElapsedMs = android.os.SystemClock.elapsedRealtime()
             Result.success(docRef.id)
         } catch (e: CancellationException) {
             throw e
@@ -83,6 +101,7 @@ class FirebaseFeedbackRepository private constructor(
         const val COLLECTION_FEEDBACK = "feedback"
         const val MAX_MESSAGE_LENGTH = 2000
         private const val MAX_VERSION_LENGTH = 32
+        private const val SUBMIT_COOLDOWN_MS = 10_000L
 
         val ALLOWED_CATEGORIES = setOf(
             "Speed",

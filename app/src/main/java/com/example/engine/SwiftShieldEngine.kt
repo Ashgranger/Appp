@@ -288,14 +288,18 @@ class SwiftShieldEngine {
         return false
     }
 
+    private fun isExactOrSubdomain(host: String, rootDomain: String): Boolean {
+        return host == rootDomain || host.endsWith(".$rootDomain")
+    }
+
     private fun isYouTubeAdRequest(reqHost: String, path: String, query: String): Boolean {
         if (reqHost == "ads.youtube.com" || reqHost == "adservice.google.com") return true
-        if (reqHost.endsWith("youtube.com")) {
+        if (isExactOrSubdomain(reqHost, "youtube.com")) {
             if (YOUTUBE_AD_PATH_PATTERNS.any { path.contains(it) }) return true
             if (path.contains("/generate_204") && (query.contains("ad") || query.contains("adunit"))) return true
             if (path.contains("/get_video_info") && query.contains("adformat=")) return true
         }
-        if (reqHost.endsWith("googlevideo.com")) {
+        if (isExactOrSubdomain(reqHost, "googlevideo.com")) {
             if (path.contains("/ptracking")) return true
             if (query.contains("adformat=") || query.contains("&oad=") || query.startsWith("oad=")) return true
         }
@@ -303,10 +307,13 @@ class SwiftShieldEngine {
     }
 
     private fun isYouTubeCoreAsset(reqHost: String, path: String): Boolean {
-        if (reqHost.endsWith("ytimg.com") || reqHost.endsWith("ggpht.com") || reqHost == "googlevideo.com" || reqHost.endsWith(".googlevideo.com")) {
+        if (isExactOrSubdomain(reqHost, "ytimg.com") ||
+            isExactOrSubdomain(reqHost, "ggpht.com") ||
+            isExactOrSubdomain(reqHost, "googlevideo.com")
+        ) {
             return true
         }
-        if (reqHost.endsWith("youtube.com") && (
+        if (isExactOrSubdomain(reqHost, "youtube.com") && (
                 path.startsWith("/youtubei/v1/player") ||
                     path.startsWith("/youtubei/v1/next") ||
                     path.startsWith("/youtubei/v1/browse") ||
@@ -520,7 +527,7 @@ class SwiftShieldEngine {
             } else {
                 trimmed.substringBefore("/")
             }
-            return (parsedHost ?: trimmed).removePrefix("www.").trim()
+            return (parsedHost ?: trimmed).removePrefix("www.").trim().trimEnd('.')
         }
 
         /**
@@ -615,7 +622,7 @@ class SwiftShieldEngine {
             "marfeel.com", "nitropay.com", "nobid.io", "onetag-sys.com", "playwire.com",
             "raptive.com", "rkdms.com", "setupad.com", "snigelweb.com", "Sortable.com".lowercase(),
             "stpd.cloud", "tappx.com", "thetradedesk.com", "unibots.in", "venatusmedia.com",
-            "vlitag.com", "yahoo.com.ads", "yieldlab.net"
+            "vlitag.com", "yieldlab.net"
         )
 
         val BASELINE_POPUP_REDIRECT_DOMAINS = setOf(
@@ -648,7 +655,7 @@ class SwiftShieldEngine {
             "eyeota.net", "narrative.io", "permutive.com", "piano.io", "tinypass.com", "snowplowanalytics.com",
             "posthog.com", "pendo.io", "intercom-clicks.com", "driftt.com", "qualtrics.com",
             "medallia.com", "contentsquare.net", "quantummetric.com", "glassboxdigital.io", "dynatrace.com",
-            "c.bing.com", "bat.r.msn.com", "analytics.twitter.com", "t.co/i/adsct", "b.scorecardresearch.com",
+            "c.bing.com", "bat.r.msn.com", "analytics.twitter.com", "b.scorecardresearch.com",
             "cdn.segment.com", "api.amplitude.com", "rs.fullstory.com", "cdn.mxpnl.com"
         )
 

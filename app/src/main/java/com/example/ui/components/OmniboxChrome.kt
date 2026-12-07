@@ -149,7 +149,7 @@ fun BrowserOmniboxBar(
     onSwipeSwitchTab: (Int) -> Unit = {},
     swipeTabsEnabled: Boolean = true,
     swipeUpUrlBarForTabs: Boolean = true,
-    quickAction1: ToolbarShortcutAction = ToolbarShortcutAction.NEW_TAB,
+    quickAction1: ToolbarShortcutAction = ToolbarShortcutAction.NONE,
     quickAction2: ToolbarShortcutAction = ToolbarShortcutAction.NONE,
     onQuickActionClick: (ToolbarShortcutAction) -> Unit = {}
 ) {
@@ -191,10 +191,26 @@ fun BrowserOmniboxBar(
                 )
 
                 if (isBottom) {
-                    HorizontalDivider(
-                        thickness = 0.5.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
-                    )
+                    if (animatedProgress > 0.01f) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(2.dp)
+                                .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .fillMaxWidth(animatedProgress)
+                                    .background(MaterialTheme.colorScheme.primary)
+                            )
+                        }
+                    } else {
+                        HorizontalDivider(
+                            thickness = 0.5.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                        )
+                    }
                 }
 
                 if (findInPage.isActive) {
@@ -241,9 +257,9 @@ fun BrowserOmniboxBar(
                                     }
                                 )
                             }
-                            .padding(horizontal = 4.dp),
+                            .padding(horizontal = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        horizontalArrangement = Arrangement.spacedBy(0.dp)
                     ) {
                         // Back (Long-press shows tab history)
                         Box(
@@ -265,9 +281,9 @@ fun BrowserOmniboxBar(
                             )
                         }
 
-                        // Compact Floating URL Capsule with inline Shield, Domain, Reader (when eligible), and Reload
+                        // Compact Floating URL Capsule with inline Shield, Lock, generous Domain space, Reader, and Reload
                         Surface(
-                            shape = RoundedCornerShape(21.dp),
+                            shape = RoundedCornerShape(20.dp),
                             color = MaterialTheme.colorScheme.surfaceContainerHigh,
                             border = BorderStroke(
                                 1.dp,
@@ -277,136 +293,127 @@ fun BrowserOmniboxBar(
                             modifier = Modifier
                                 .weight(1f)
                                 .height(40.dp)
-                                .clip(RoundedCornerShape(21.dp))
+                                .clip(RoundedCornerShape(20.dp))
                                 .clickable(onClick = onOmniboxClick)
                                 .testTag("omnibox_pill")
                         ) {
-                            Box(modifier = Modifier.fillMaxSize()) {
-                                if (animatedProgress > 0.01f) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxHeight()
-                                            .fillMaxWidth(animatedProgress)
-                                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(start = 4.dp, end = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                // Inline SwiftShield badge (compact so domain always stays readable on 360dp phones)
+                                val showBlockedNumber = totalPageBlocked > 0 && activeQuickActions.isEmpty()
+                                Surface(
+                                    onClick = onShieldClick,
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = if (isSiteProtected) {
+                                        ShieldEmerald.copy(alpha = 0.14f)
+                                    } else {
+                                        WarningAmber.copy(alpha = 0.14f)
+                                    },
+                                    modifier = Modifier
+                                        .height(28.dp)
+                                        .testTag("shield_button")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = if (showBlockedNumber) 6.dp else 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isSiteProtected) Icons.Filled.Shield else Icons.Outlined.Shield,
+                                            contentDescription = "SwiftShield status",
+                                            tint = if (isSiteProtected) ShieldEmerald else WarningAmber,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                        if (showBlockedNumber) {
+                                            Text(
+                                                text = if (totalPageBlocked > 99) "99+" else totalPageBlocked.toString(),
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = if (isSiteProtected) ShieldEmerald else WarningAmber,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
+
+                                // Compact tappable Lock / Site Permissions indicator
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(20.dp)
+                                        .clip(CircleShape)
+                                        .clickable(onClick = onSiteInfoClick)
+                                        .testTag("omnibox_site_info_button")
+                                ) {
+                                    Icon(
+                                        imageVector = when {
+                                            tab.isIncognito -> Icons.Filled.VisibilityOff
+                                            tab.isSecure -> Icons.Filled.Lock
+                                            else -> Icons.Filled.Public
+                                        },
+                                        contentDescription = "Site permissions and connection security",
+                                        tint = when {
+                                            tab.isIncognito -> MaterialTheme.colorScheme.primary
+                                            tab.isSecure -> ShieldEmerald
+                                            else -> WarningAmber
+                                        },
+                                        modifier = Modifier.size(13.dp)
                                     )
                                 }
 
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .padding(start = 4.dp, end = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    // Inline SwiftShield button
-                                    Surface(
-                                        onClick = onShieldClick,
-                                        shape = RoundedCornerShape(14.dp),
-                                        color = if (isSiteProtected) {
-                                            ShieldEmerald.copy(alpha = 0.14f)
-                                        } else {
-                                            WarningAmber.copy(alpha = 0.14f)
-                                        },
-                                        modifier = Modifier
-                                            .height(30.dp)
-                                            .testTag("shield_button")
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 7.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(3.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = if (isSiteProtected) Icons.Filled.Shield else Icons.Outlined.Shield,
-                                                contentDescription = "SwiftShield status",
-                                                tint = if (isSiteProtected) ShieldEmerald else WarningAmber,
-                                                modifier = Modifier.size(14.dp)
-                                            )
-                                            if (totalPageBlocked > 0) {
-                                                Text(
-                                                    text = totalPageBlocked.toString(),
-                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                                    color = if (isSiteProtected) ShieldEmerald else WarningAmber
-                                                )
-                                            }
-                                        }
-                                    }
+                                Text(
+                                    text = tab.displayHost,
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontWeight = FontWeight.Medium
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
 
-                                    // Tappable Lock / Site Permissions Button
-                                    Box(
-                                        contentAlignment = Alignment.Center,
+                                if (tab.isDesktopMode) {
+                                    Icon(
+                                        imageVector = Icons.Filled.DesktopWindows,
+                                        contentDescription = "Desktop mode active",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                }
+
+                                // Show 1-tap Reader icon only when article content is detected
+                                if (!tab.isLoading && tab.isReaderEligible) {
+                                    IconButton(
+                                        onClick = onReaderClick,
                                         modifier = Modifier
                                             .size(28.dp)
-                                            .clip(CircleShape)
-                                            .clickable(onClick = onSiteInfoClick)
-                                            .testTag("omnibox_site_info_button")
+                                            .testTag("omnibox_reader_button")
                                     ) {
                                         Icon(
-                                            imageVector = when {
-                                                tab.isIncognito -> Icons.Filled.VisibilityOff
-                                                tab.isSecure -> Icons.Filled.Lock
-                                                else -> Icons.Filled.Public
-                                            },
-                                            contentDescription = "Site permissions and connection security",
-                                            tint = when {
-                                                tab.isIncognito -> MaterialTheme.colorScheme.primary
-                                                tab.isSecure -> ShieldEmerald
-                                                else -> WarningAmber
-                                            },
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                    }
-
-                                    Text(
-                                        text = tab.displayHost,
-                                        style = MaterialTheme.typography.bodyMedium.copy(
-                                            fontWeight = FontWeight.Medium
-                                        ),
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
-
-                                    if (tab.isDesktopMode) {
-                                        Icon(
-                                            imageVector = Icons.Filled.DesktopWindows,
-                                            contentDescription = "Desktop mode active",
+                                            imageVector = Icons.Filled.Article,
+                                            contentDescription = "Open Reading Mode",
                                             tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(14.dp)
+                                            modifier = Modifier.size(15.dp)
                                         )
                                     }
+                                }
 
-                                    // Show 1-tap Reader icon only when article content is detected
-                                    if (!tab.isLoading && tab.isReaderEligible) {
-                                        IconButton(
-                                            onClick = onReaderClick,
-                                            modifier = Modifier
-                                                .size(30.dp)
-                                                .testTag("omnibox_reader_button")
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Filled.Article,
-                                                contentDescription = "Open Reading Mode",
-                                                tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                        }
-                                    }
-
-                                    IconButton(
-                                        onClick = onReloadOrStopClick,
-                                        modifier = Modifier
-                                            .size(30.dp)
-                                            .testTag("reload_stop_button")
-                                    ) {
-                                        Icon(
-                                            imageVector = if (tab.isLoading) Icons.Filled.Close else Icons.Filled.Refresh,
-                                            contentDescription = if (tab.isLoading) "Stop loading" else "Reload page",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
+                                IconButton(
+                                    onClick = onReloadOrStopClick,
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .testTag("reload_stop_button")
+                                ) {
+                                    Icon(
+                                        imageVector = if (tab.isLoading) Icons.Filled.Close else Icons.Filled.Refresh,
+                                        contentDescription = if (tab.isLoading) "Stop loading" else "Reload page",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(15.dp)
+                                    )
                                 }
                             }
                         }
@@ -691,10 +698,26 @@ fun BrowserOmniboxBar(
                 }
 
                 if (!isBottom) {
-                    HorizontalDivider(
-                        thickness = 0.5.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
-                    )
+                    if (animatedProgress > 0.01f) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(2.dp)
+                                .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .fillMaxWidth(animatedProgress)
+                                    .background(MaterialTheme.colorScheme.primary)
+                            )
+                        }
+                    } else {
+                        HorizontalDivider(
+                            thickness = 0.5.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                        )
+                    }
                 }
             }
         }

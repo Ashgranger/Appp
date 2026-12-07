@@ -39,16 +39,41 @@ class BrowserRepository(
     private val tabSessionDao = database.tabSessionDao()
     private val searchHistoryDao = database.searchHistoryDao()
 
+    private val historyPruneCounter = java.util.concurrent.atomic.AtomicInteger(0)
+
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .dns(SecureDnsResolver)
+            .dns(SecureDnsResolver.PublicOnlyDns)
             .connectionSpecs(listOf(ConnectionSpec.MODERN_TLS))
             .cookieJar(CookieJar.NO_COOKIES)
             .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
-            .followRedirects(true)
+            .followRedirects(false)
             .followSslRedirects(false)
             .build()
+    }
+
+    private fun executePublicHttpsGet(initialUrl: String): okhttp3.Response? {
+        var currentUrl = initialUrl
+        for (hop in 0..3) {
+            if (!SecureDnsResolver.isPublicRemoteHttpsUrl(currentUrl)) return null
+            val req = Request.Builder()
+                .url(currentUrl)
+                .header("User-Agent", "Browser-Shield/1.0")
+                .build()
+            val response = httpClient.newCall(req).execute()
+            val code = response.code
+            val isRedirect = code == 301 || code == 302 || code == 303 || code == 307 || code == 308
+            if (!isRedirect) return response
+            val location = response.header("Location")
+            val nextUrl = if (!location.isNullOrBlank()) response.request.url.resolve(location)?.toString() else null
+            response.close()
+            if (nextUrl.isNullOrBlank() || !SecureDnsResolver.isPublicRemoteHttpsUrl(nextUrl)) {
+                return null
+            }
+            currentUrl = nextUrl
+        }
+        return null
     }
 
     val preferencesFlow: Flow<BrowserPreferencesState> = preferencesStore.preferencesFlow
@@ -167,6 +192,9 @@ class BrowserRepository(
     suspend fun recordHistory(title: String, url: String) {
         if (url.isBlank() || url.startsWith("about:")) return
         historyDao.insert(HistoryEntity(title = title.ifBlank { url }, url = url))
+        if (historyPruneCounter.incrementAndGet() % 25 == 0) {
+            historyDao.pruneOldHistory(5000)
+        }
     }
 
     suspend fun searchHistory(query: String): List<HistoryEntity> = historyDao.search(query)
@@ -251,13 +279,14 @@ class BrowserRepository(
 
             for (sub in subs) {
                 try {
-                    val req = Request.Builder()
-                        .url(sub.sourceUrl)
-                        .header("User-Agent", "Browser-Shield/1.0")
-                        .build()
-                    httpClient.newCall(req).execute().use { response ->
-                        if (response.isSuccessful && SecureDnsResolver.isPublicRemoteHttpsUrl(response.request.url.toString())) {
-                            val bodyText = response.body?.byteStream()?.use { stream ->
+                    val response = executePublicHttpsGet(sub.sourceUrl)
+                    if (response == null) {
+                        failed.add(sub.name)
+                        continue
+                    }
+                    response.use { resp ->
+                        if (resp.isSuccessful && SecureDnsResolver.isPublicRemoteHttpsUrl(resp.request.url.toString())) {
+                            val bodyText = resp.body?.byteStream()?.use { stream ->
                                 val out = java.io.ByteArrayOutputStream()
                                 val buf = ByteArray(8192)
                                 var total = 0

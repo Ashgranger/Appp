@@ -68,6 +68,18 @@ class AppAnalyticsTracker(
 
     private var lastOpenLoggedAtMillis: Long = 0L
     private var pendingBlockedMilestoneCount: Long = 0L
+    @Volatile
+    private var analyticsCollectionEnabled: Boolean = true
+
+    @Synchronized
+    fun setAnalyticsCollectionEnabled(enabled: Boolean) {
+        if (analyticsCollectionEnabled == enabled) return
+        analyticsCollectionEnabled = enabled
+        runCatching {
+            firebaseAnalytics?.setAnalyticsCollectionEnabled(enabled)
+        }
+        _metricsFlow.value = loadMetrics(System.currentTimeMillis())
+    }
 
     @Synchronized
     fun recordAppOpen(nowMillis: Long = System.currentTimeMillis()) {
@@ -236,6 +248,7 @@ class AppAnalyticsTracker(
     }
 
     private fun logFirebaseEvent(name: String, params: Bundle? = null) {
+        if (!analyticsCollectionEnabled) return
         eventSink?.invoke(name, params)
         runCatching {
             firebaseAnalytics?.logEvent(name, params)
@@ -261,7 +274,7 @@ class AppAnalyticsTracker(
             apkDownloadsStarted = prefs.getInt(KEY_APK_DOWNLOADS_STARTED, 0),
             passwordsSavedCount = prefs.getInt(KEY_PASSWORDS_SAVED, 0),
             autofillUsesCount = prefs.getInt(KEY_AUTOFILL_USES, 0),
-            firebaseAnalyticsActive = firebaseAnalytics != null,
+            firebaseAnalyticsActive = firebaseAnalytics != null && analyticsCollectionEnabled,
             firebaseProjectId = resolvedProjectId
         )
     }

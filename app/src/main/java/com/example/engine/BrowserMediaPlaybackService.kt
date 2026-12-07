@@ -133,9 +133,15 @@ class BrowserMediaPlaybackService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val currentState = BrowserMediaHub.currentState
+        // Always satisfy the foreground service contract before any branch stops the service.
+        promoteToForeground(buildNotification(currentState))
+
         when (intent?.action) {
             ACTION_UPDATE -> {
-                promoteToForeground(buildNotification(BrowserMediaHub.currentState))
+                if (currentState.tabId.isBlank()) {
+                    stopServiceCleanly()
+                }
             }
             ACTION_TOGGLE -> {
                 BrowserMediaHub.dispatchCommand(BrowserMediaCommand.TOGGLE_PLAY_PAUSE)
@@ -155,29 +161,38 @@ class BrowserMediaPlaybackService : Service() {
             ACTION_STOP -> {
                 BrowserMediaHub.dispatchCommand(BrowserMediaCommand.STOP)
                 BrowserMediaHub.stopMedia(this)
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
+                stopServiceCleanly()
             }
             else -> {
-                if (BrowserMediaHub.currentState.tabId.isNotBlank()) {
-                    promoteToForeground(buildNotification(BrowserMediaHub.currentState))
-                } else {
-                    stopSelf()
+                if (currentState.tabId.isBlank()) {
+                    stopServiceCleanly()
                 }
             }
         }
         return START_NOT_STICKY
     }
 
-    private fun promoteToForeground(notification: Notification) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-            )
+    private fun stopServiceCleanly() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
         } else {
-            startForeground(NOTIFICATION_ID, notification)
+            @Suppress("DEPRECATION")
+            stopForeground(true)
+        }
+        stopSelf()
+    }
+
+    private fun promoteToForeground(notification: Notification) {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
         }
     }
 

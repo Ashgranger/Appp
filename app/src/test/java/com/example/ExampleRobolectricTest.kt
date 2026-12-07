@@ -9,6 +9,7 @@ import com.example.data.FeedbackStore
 import com.example.data.ThemeMode
 import com.example.engine.OmniboxMathEvaluator
 import com.example.engine.RenderingOptimizerScripts
+import com.example.engine.SafeBrowsingGuard
 import com.example.engine.SearchSuggestionService
 import com.example.engine.SwiftShieldEngine
 import com.example.ui.screens.isApkDownload
@@ -91,25 +92,52 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `encrypted password store saves updates matches subdomains and respects never-save`() {
+    fun `swift shield youtube bypass uses exact subdomain match only`() {
+        val shield = SwiftShieldEngine()
+        assertFalse(shield.shouldBlock("https://www.youtube.com/watch?v=abc", "youtube.com"))
+        // Ad-looking domain merely containing "youtube.com" must NOT bypass blocking
+        assertTrue(shield.shouldBlock("https://ads-youtube.com/scripts/prebid.js", "news.example.com"))
+        // Trailing FQDN dot normalized cleanly
+        assertEquals("doubleclick.net", SwiftShieldEngine.normalizeHost("https://doubleclick.net./ad.js"))
+    }
+
+    @Test
+    fun `safe browsing guard handles trailing dots regional brands and idn correctly`() {
+        // Legitimate regional brands & clean single-script IDNs must NOT be false-positived
+        assertNull(SafeBrowsingGuard.evaluateUrl("https://www.amazon.de/dp/B0001"))
+        assertNull(SafeBrowsingGuard.evaluateUrl("https://www.google.co.uk/search?q=kotlin"))
+        assertNull(SafeBrowsingGuard.evaluateUrl("https://www.paypal.co.uk/signin"))
+        assertNull(SafeBrowsingGuard.evaluateUrl("https://xn--mnchen-3ya.de/news")) // münchen.de
+
+        // Trailing-dot lookalike and brand-phishing hosts must be caught
+        assertNotNull(SafeBrowsingGuard.evaluateUrl("https://paypal-verify-login.evil.com./auth"))
+        // Mixed-script / Cyrillic confusable IDN lookalike must be caught
+        assertNotNull(SafeBrowsingGuard.evaluateUrl("https://xn--pypal-4ve.com/login")) // Cyrillic 'а' in paypal
+    }
+
+    @Test
+    fun `encrypted password store enforces exact origin isolation and respects never-save`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val store = EncryptedPasswordStore(context)
-        store.clearAllCredentials()
+        val testPrefs = context.getSharedPreferences("fevro_unit_test_vault", Context.MODE_PRIVATE)
+        testPrefs.edit().clear().commit()
+        val store = EncryptedPasswordStore(context, testPrefs)
 
-        val saved = store.upsertCredential("https://www.github.com/login", "https://github.com/login", "dev@example.com", "Secret!123")
-        assertEquals("github.com", saved.host)
+        val saved = requireNotNull(
+            store.upsertCredential("https://www.github.com/login", "https://www.github.com/login", "dev@example.com", "Secret!123")
+        )
+        assertEquals("www.github.com", saved.host)
         assertEquals(1, store.credentialsFlow.value.size)
-        assertTrue(store.hasExactCredential("github.com", "dev@example.com", "Secret!123"))
+        assertTrue(store.hasExactCredential("www.github.com", "dev@example.com", "Secret!123"))
 
-        // Subdomain match for autofill
-        val matches = store.findForHost("https://gist.github.com/auth")
-        assertEquals(1, matches.size)
-        assertEquals("dev@example.com", matches.first().username)
+        // Exact host match succeeds; sibling subdomains and apex without www must stay isolated
+        assertEquals(1, store.findForHost("https://www.github.com/settings").size)
+        assertTrue(store.findForHost("https://gist.github.com/auth").isEmpty())
+        assertTrue(store.findForHost("https://github.com/login").isEmpty())
 
-        // Update existing credential for same host+username
-        store.upsertCredential("github.com", "https://github.com/login", "dev@example.com", "NewPass!456")
+        // Update existing credential for same exact host+username
+        store.upsertCredential("www.github.com", "https://www.github.com/login", "dev@example.com", "NewPass!456")
         assertEquals(1, store.credentialsFlow.value.size)
-        assertEquals("NewPass!456", store.findForHost("github.com").first().password)
+        assertEquals("NewPass!456", store.findForHost("www.github.com").first().password)
 
         // Never-save list
         store.addNeverSaveHost("https://bank.example.org/signin")
@@ -138,10 +166,17 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `autofill script safely quotes special characters and apk detector identifies apps`() {
-        val script = RenderingOptimizerScripts.buildPasswordAutofillScript("user\"'test", "p@ss\\word\"1")
+    fun `autofill script checks exact origin quotes special characters and apk detector identifies apps`() {
+        val script = RenderingOptimizerScripts.buildPasswordAutofillScript(
+            username = "user\"'test",
+            password = "p@ss\\word\"1",
+            expectedOrigin = "https://accounts.example.com"
+        )
         assertTrue(script.contains("setNativeValue"))
         assertTrue(script.contains("HTMLInputElement"))
+        assertTrue(script.contains("window.location.origin"))
+        assertTrue(script.contains("currentOrigin !== expectedOrigin"))
+        assertTrue(script.contains("https://accounts.example.com"))
 
         assertTrue(isApkDownload("SwiftApp_v2.apk", "application/octet-stream"))
         assertTrue(isApkDownload("bundle.xapk", ""))
@@ -234,12 +269,17 @@ class ExampleRobolectricTest {
         assertEquals("tab_opened", eventName)
         assertEquals("manual", params?.getString("source"))
         assertFalse(params?.containsKey("mode") == true)
+
+        // Disabling analytics collection suppresses subsequent remote events
+        tracker.setAnalyticsCollectionEnabled(false)
+        tracker.recordTabOpened(isIncognito = false, isPopupChild = false)
+        assertEquals(1, loggedEvents.size)
     }
 
     @Test
-    fun `default browser preferences use AMOLED black theme and live search suggestions`() {
+    fun `default browser preferences use System theme and live search suggestions`() {
         val defaults = BrowserPreferencesState()
-        assertEquals(ThemeMode.AMOLED, defaults.themeMode)
+        assertEquals(ThemeMode.SYSTEM, defaults.themeMode)
         assertTrue(defaults.searchSuggestionsEnabled)
     }
 

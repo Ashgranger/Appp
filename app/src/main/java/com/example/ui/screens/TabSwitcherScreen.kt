@@ -123,6 +123,7 @@ fun TabSwitcherScreen(
     layoutMode: TabLayoutMode,
     isMultiSelectMode: Boolean,
     selectedTabIds: Set<String>,
+    confirmCloseAllTabs: Boolean = true,
     onSegmentChange: (Boolean) -> Unit,
     onSearchQueryChange: (String) -> Unit = {},
     onUndoCloseTab: () -> Unit = {},
@@ -190,6 +191,7 @@ fun TabSwitcherScreen(
     var createGroupTargetTabIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var editingGroup by remember { mutableStateOf<TabGroup?>(null) }
     var moveTabTarget by remember { mutableStateOf<TabSession?>(null) }
+    var showConfirmCloseAllDialog by remember { mutableStateOf(false) }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -301,7 +303,11 @@ fun TabSwitcherScreen(
                                         },
                                         onClick = {
                                             showOverflowMenu = false
-                                            onCloseAll()
+                                            if (confirmCloseAllTabs && allSegmentTabs.size > 1) {
+                                                showConfirmCloseAllDialog = true
+                                            } else {
+                                                onCloseAll()
+                                            }
                                         }
                                     )
                                 }
@@ -812,6 +818,45 @@ fun TabSwitcherScreen(
                 }
             }
         }
+    }
+
+    // Confirm Close All Tabs Dialog (when enabled in Preferences)
+    if (showConfirmCloseAllDialog) {
+        AlertDialog(
+            onDismissRequest = { showConfirmCloseAllDialog = false },
+            title = {
+                Text(
+                    if (isIncognitoSegment) "Close all private tabs?" else "Close all tabs?",
+                    fontWeight = FontWeight.SemiBold
+                )
+            },
+            text = {
+                Text(
+                    if (isIncognitoSegment) {
+                        "This will close ${allSegmentTabs.size} private tabs and wipe their cookies and downloads."
+                    } else {
+                        "This will close all ${allSegmentTabs.size} open tabs in this list."
+                    }
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showConfirmCloseAllDialog = false
+                        onCloseAll()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.testTag("confirm_close_all_tabs_button")
+                ) {
+                    Text("Close All")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showConfirmCloseAllDialog = false }) {
+                    Text(strings.cancel)
+                }
+            }
+        )
     }
 
     // Create New Named Category / Group Dialog

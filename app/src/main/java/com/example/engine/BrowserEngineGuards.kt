@@ -1,12 +1,14 @@
 package com.example.engine
 
+import java.net.InetAddress
 import java.net.URI
 import java.util.Locale
 
 /**
  * Pure-Kotlin browser engine helpers for Desktop Mode URL/User-Agent handling and
  * defense-in-depth security validation (scheme guards, HTTPS-First upgrades, redirect
- * credential isolation, sandboxed local HTML CSP wrapping, and executable download checks).
+ * credential isolation, sandboxed local HTML CSP wrapping, IP/SSRF validation, and
+ * executable download checks).
  */
 object BrowserEngineGuards {
 
@@ -63,10 +65,66 @@ object BrowserEngineGuards {
         "application/x-sharedlib"
     )
 
+    private val ALLOWED_LOCAL_HTML_MIMES = setOf(
+        "text/html",
+        "application/xhtml+xml"
+    )
+
+    private const val RESOURCE_VIDEO_CAPTURE = "android.webkit.resource.VIDEO_CAPTURE"
+    private const val RESOURCE_AUDIO_CAPTURE = "android.webkit.resource.AUDIO_CAPTURE"
+    private const val RESOURCE_PROTECTED_MEDIA_ID = "android.webkit.resource.PROTECTED_MEDIA_ID"
+
+    /** Known non-mobile infrastructure/CDN hosts starting with `m.` that must NEVER be rewritten. */
+    private val NON_MOBILE_M_HOSTS = setOf(
+        "m.stripe.com",
+        "m.stripe.network",
+        "m.media-amazon.com",
+        "m.gstatic.com",
+        "m.googleapis.com",
+        "m.doubleclick.net",
+        "m.cloudflare.com",
+        "m.github.com"
+    )
+
+    /** Curated allowlist of `m.` subdomains that genuinely represent mobile web versions. */
+    private val KNOWN_M_SUBDOMAIN_PARENTS = setOf(
+        "youtube.com",
+        "wikipedia.org",
+        "facebook.com",
+        "twitter.com",
+        "x.com",
+        "reddit.com",
+        "imdb.com",
+        "twitch.tv",
+        "bbc.com",
+        "bbc.co.uk",
+        "cnn.com",
+        "nytimes.com",
+        "espn.com",
+        "ebay.com",
+        "aliexpress.com",
+        "flickr.com",
+        "dailymotion.com",
+        "vimeo.com",
+        "yelp.com",
+        "craigslist.org",
+        "indiatimes.com",
+        "ndtv.com",
+        "cricbuzz.com",
+        "espncricinfo.com",
+        "naver.com",
+        "yahoo.com",
+        "forbes.com",
+        "reuters.com",
+        "theguardian.com"
+    )
+
     private val CHROME_VERSION_REGEX = Regex("""Chrome/(\d+(?:\.\d+){1,3})""")
 
     private const val LOCAL_HTML_CSP_META =
-        "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src 'none'; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none';\">"
+        "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src 'none'; connect-src 'none'; frame-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none';\">"
+
+    private val LEADING_DOCTYPE_REGEX = Regex("""^\s*(<!DOCTYPE\s+[^>]+>)""", RegexOption.IGNORE_CASE)
 
     fun extractChromiumVersion(defaultSystemUa: String?): String {
         if (defaultSystemUa.isNullOrBlank()) return FALLBACK_CHROMIUM_VERSION
@@ -90,7 +148,8 @@ object BrowserEngineGuards {
 
     /**
      * Rewrites mobile-specific subdomains & query flags so toggling Desktop Site genuinely loads
-     * the full desktop experience on sites like YouTube, Wikipedia, Facebook, Reddit, IMDb, X, etc.
+     * the full desktop experience on sites like YouTube, Wikipedia, Facebook, Reddit, IMDb, X, etc.,
+     * without breaking non-mobile `m.` infrastructure hosts like `m.stripe.com` or `m.media-amazon.com`.
      */
     fun rewriteUrlForDesktopMode(rawUrl: String, desktopEnabled: Boolean): String {
         val trimmed = rawUrl.trim()
@@ -100,13 +159,16 @@ object BrowserEngineGuards {
             return trimmed
         }
         val uri = runCatching { URI(trimmed) }.getOrNull() ?: return trimmed
-        val host = uri.host?.lowercase(Locale.US) ?: return trimmed
+        val host = uri.host?.lowercase(Locale.US)?.trimEnd('.') ?: return trimmed
 
         var newHost = host
         val queryPairs = parseQueryPairs(uri.rawQuery).toMutableList()
         var queryChanged = false
 
         if (desktopEnabled) {
+            if (host in NON_MOBILE_M_HOSTS) {
+                return trimmed
+            }
             when {
                 host == "m.youtube.com" || host == "mobile.youtube.com" -> {
                     newHost = "www.youtube.com"
@@ -147,8 +209,11 @@ object BrowserEngineGuards {
                 host.startsWith("mobile.") && host.removePrefix("mobile.").contains('.') -> {
                     newHost = host.removePrefix("mobile.")
                 }
-                host.startsWith("m.") && host.removePrefix("m.").contains('.') -> {
-                    newHost = "www." + host.removePrefix("m.")
+                host.startsWith("m.") -> {
+                    val parent = host.removePrefix("m.")
+                    if (parent in KNOWN_M_SUBDOMAIN_PARENTS) {
+                        newHost = "www.$parent"
+                    }
                 }
             }
         } else {
@@ -185,13 +250,14 @@ object BrowserEngineGuards {
     }
 
     fun isMobileSubdomainHost(host: String): Boolean {
-        val h = host.lowercase(Locale.US).trim()
-        if (h.isBlank()) return false
-        return h.startsWith("m.") && h.removePrefix("m.").contains('.') ||
-            h.startsWith("mobile.") && h.removePrefix("mobile.").contains('.') ||
+        val h = host.lowercase(Locale.US).trim().trimEnd('.')
+        if (h.isBlank() || h in NON_MOBILE_M_HOSTS) return false
+        if (h.startsWith("m.") && h.removePrefix("m.") in KNOWN_M_SUBDOMAIN_PARENTS) return true
+        return (h.startsWith("mobile.") && h.removePrefix("mobile.").contains('.')) ||
             h.endsWith(".m.wikipedia.org") ||
             h == "mbasic.facebook.com" ||
-            h == "touch.facebook.com"
+            h == "touch.facebook.com" ||
+            h == "i.reddit.com"
     }
 
     fun isBlockedNavigationScheme(scheme: String?): Boolean {
@@ -209,23 +275,143 @@ object BrowserEngineGuards {
         return s in ALLOWED_EXTERNAL_SCHEMES
     }
 
-    fun isPrivateOrLoopbackHost(host: String?): Boolean {
-        if (host.isNullOrBlank()) return false
-        val h = host.lowercase(Locale.US).trim().trim('[', ']')
-        if (h == "localhost" || h.endsWith(".local") || h.endsWith(".localhost") || h == "0.0.0.0" || h == "::1") {
+    /**
+     * Checks whether a resolved [InetAddress] points to loopback, link-local, RFC-1918 private,
+     * CGNAT (100.64.0.0/10), 0.0.0.0/8, IPv6 ULA (fc00::/7), fe80::/10, multicast, or
+     * IPv4-mapped IPv6 (::ffff:a.b.c.d) private ranges.
+     */
+    fun isPrivateOrLoopbackAddress(addr: InetAddress): Boolean {
+        if (addr.isAnyLocalAddress ||
+            addr.isLoopbackAddress ||
+            addr.isLinkLocalAddress ||
+            addr.isSiteLocalAddress ||
+            addr.isMulticastAddress
+        ) {
             return true
         }
-        if (h.startsWith("127.") || h.startsWith("10.") || h.startsWith("192.168.") || h.startsWith("169.254.")) {
-            return true
+        val bytes = addr.address
+        if (bytes.size == 4) {
+            return isPrivateIpv4Bytes(
+                bytes[0].toInt() and 0xFF,
+                bytes[1].toInt() and 0xFF
+            )
         }
-        if (h.startsWith("fc") || h.startsWith("fd") || h.startsWith("fe80:")) {
-            return h.contains(':')
-        }
-        if (h.startsWith("172.")) {
-            val secondOctet = h.removePrefix("172.").substringBefore('.').toIntOrNull()
-            if (secondOctet != null && secondOctet in 16..31) return true
+        if (bytes.size == 16) {
+            val b0 = bytes[0].toInt() and 0xFF
+            val b1 = bytes[1].toInt() and 0xFF
+            // IPv6 ULA fc00::/7
+            if ((b0 and 0xFE) == 0xFC) return true
+            // IPv6 link-local fe80::/10 (fe80..febf)
+            if (b0 == 0xFE && (b1 and 0xC0) == 0x80) return true
+            // IPv4-mapped IPv6 ::ffff:a.b.c.d
+            val isV4Mapped = (0 until 10).all { bytes[it].toInt() == 0 } &&
+                (bytes[10].toInt() and 0xFF) == 0xFF &&
+                (bytes[11].toInt() and 0xFF) == 0xFF
+            if (isV4Mapped) {
+                return isPrivateIpv4Bytes(
+                    bytes[12].toInt() and 0xFF,
+                    bytes[13].toInt() and 0xFF
+                )
+            }
+            // All-zero / ::1 check in raw bytes
+            val prefixZero = (0 until 15).all { bytes[it].toInt() == 0 }
+            if (prefixZero && ((bytes[15].toInt() and 0xFF) == 0 || (bytes[15].toInt() and 0xFF) == 1)) {
+                return true
+            }
         }
         return false
+    }
+
+    private fun isPrivateIpv4Bytes(b0: Int, b1: Int): Boolean {
+        // 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10 (CGNAT), 127.0.0.0/8, 169.254.0.0/16,
+        // 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4+ (multicast/reserved)
+        if (b0 == 0 || b0 == 10 || b0 == 127 || b0 >= 224) return true
+        if (b0 == 100 && b1 in 64..127) return true
+        if (b0 == 169 && b1 == 254) return true
+        if (b0 == 172 && b1 in 16..31) return true
+        if (b0 == 192 && b1 == 168) return true
+        return false
+    }
+
+    /**
+     * Parses textual IP literals (dotted IPv4, single-integer/hex/octal IPv4 like `2130706433`
+     * or `0x7f000001`, and IPv6 / IPv4-mapped IPv6 like `::ffff:127.0.0.1` or `0:0:0:0:0:0:0:1`)
+     * without performing network DNS queries.
+     */
+    fun isPrivateOrLoopbackHost(host: String?): Boolean {
+        if (host.isNullOrBlank()) return false
+        val h = host.lowercase(Locale.US).trim().removePrefix("[").removeSuffix("]").trimEnd('.')
+        if (h.isBlank()) return false
+        if (h == "localhost" ||
+            h.endsWith(".local") ||
+            h.endsWith(".localhost") ||
+            h.endsWith(".internal") ||
+            h.endsWith(".invalid") ||
+            h == "0.0.0.0" ||
+            h == "::1" ||
+            h == "::"
+        ) {
+            return true
+        }
+
+        // Single-integer or hex/octal non-dotted IPv4 literal (e.g. 2130706433, 0x7f000001, 0177.0.0.1)
+        val numericIpv4 = parseNonStandardIpv4Literal(h)
+        if (numericIpv4 != null) {
+            return isPrivateIpv4Bytes(numericIpv4[0], numericIpv4[1])
+        }
+
+        // Standard IPv4 or IPv6 literal (checked safely without triggering DNS lookup)
+        val looksLikeIpv4 = h.all { it.isDigit() || it == '.' } && h.contains('.')
+        val looksLikeIpv6 = h.contains(':')
+        if (looksLikeIpv4 || looksLikeIpv6) {
+            val addr = runCatching { InetAddress.getByName(h) }.getOrNull() ?: return true
+            return isPrivateOrLoopbackAddress(addr)
+        }
+        return false
+    }
+
+    private fun parseNonStandardIpv4Literal(host: String): IntArray? {
+        if (host.contains(':')) return null
+        val parts = host.split('.')
+        if (parts.isEmpty() || parts.size > 4) return null
+        // All parts must be valid decimal/hex/octal integer tokens
+        val values = LongArray(parts.size)
+        for (i in parts.indices) {
+            val part = parts[i]
+            if (part.isEmpty()) return null
+            val parsed = when {
+                part.startsWith("0x") -> part.substring(2).toLongOrNull(16)
+                part.length > 1 && part.startsWith("0") -> part.toLongOrNull(8)
+                else -> part.toLongOrNull(10)
+            } ?: return null
+            if (parsed < 0L) return null
+            values[i] = parsed
+        }
+        val ip32: Long = when (values.size) {
+            1 -> {
+                if (values[0] > 0xFFFFFFFFL) return null
+                values[0]
+            }
+            2 -> {
+                if (values[0] > 0xFFL || values[1] > 0xFFFFFFL) return null
+                (values[0] shl 24) or values[1]
+            }
+            3 -> {
+                if (values[0] > 0xFFL || values[1] > 0xFFL || values[2] > 0xFFFFL) return null
+                (values[0] shl 24) or (values[1] shl 16) or values[2]
+            }
+            4 -> {
+                if (values.any { it > 0xFFL }) return null
+                (values[0] shl 24) or (values[1] shl 16) or (values[2] shl 8) or values[3]
+            }
+            else -> return null
+        }
+        return intArrayOf(
+            ((ip32 ushr 24) and 0xFFL).toInt(),
+            ((ip32 ushr 16) and 0xFFL).toInt(),
+            ((ip32 ushr 8) and 0xFFL).toInt(),
+            (ip32 and 0xFFL).toInt()
+        )
     }
 
     fun upgradeToHttpsIfEligible(rawUrl: String, httpsOnlyMode: Boolean): String {
@@ -240,43 +426,67 @@ object BrowserEngineGuards {
 
     /**
      * Prevents session cookies or auth headers from leaking when an HTTP download redirects
-     * across different hosts.
+     * across different hosts or downgrades from HTTPS to HTTP.
      */
-    fun shouldStripSensitiveHeadersOnRedirect(originalHost: String?, targetHost: String?): Boolean {
+    fun shouldStripSensitiveHeadersOnRedirect(
+        originalHost: String?,
+        targetHost: String?,
+        originalScheme: String? = null,
+        targetScheme: String? = null
+    ): Boolean {
         val orig = originalHost?.lowercase(Locale.US)?.trim()?.trimEnd('.').orEmpty()
         val target = targetHost?.lowercase(Locale.US)?.trim()?.trimEnd('.').orEmpty()
         if (orig.isEmpty() || target.isEmpty()) return true
-        return orig != target
-    }
-
-    /**
-     * Blocks public downloads from redirecting into private/loopback LAN services.
-     */
-    fun isUnsafeRedirectTarget(originalHost: String?, targetScheme: String?, targetHost: String?): Boolean {
-        val scheme = targetScheme?.lowercase(Locale.US).orEmpty()
-        if (scheme != "http" && scheme != "https") return true
-        if (!isPrivateOrLoopbackHost(originalHost) && isPrivateOrLoopbackHost(targetHost)) {
+        if (orig != target) return true
+        if (originalScheme.equals("https", ignoreCase = true) && !targetScheme.equals("https", ignoreCase = true)) {
             return true
         }
         return false
     }
 
     /**
-     * Injects a strict Content-Security-Policy into locally opened HTML files so untrusted files
-     * cannot execute scripts, load remote trackers, or exfiltrate local data over the network.
+     * Blocks public downloads from redirecting into private/loopback LAN services,
+     * non-HTTP(S) schemes, or downgrading from HTTPS to plaintext HTTP on public hosts.
+     */
+    fun isUnsafeRedirectTarget(
+        originalHost: String?,
+        targetScheme: String?,
+        targetHost: String?,
+        originalScheme: String? = null
+    ): Boolean {
+        val scheme = targetScheme?.lowercase(Locale.US).orEmpty()
+        if (scheme != "http" && scheme != "https") return true
+        if (!isPrivateOrLoopbackHost(originalHost) && isPrivateOrLoopbackHost(targetHost)) {
+            return true
+        }
+        if (originalScheme.equals("https", ignoreCase = true) &&
+            scheme == "http" &&
+            !isPrivateOrLoopbackHost(targetHost)
+        ) {
+            return true
+        }
+        return false
+    }
+
+    /**
+     * Unconditionally prepends a strict Content-Security-Policy meta tag at the very start of
+     * locally opened HTML files (never relying on a `<head>` regex that HTML comments like
+     * `<!-- <head> -->` could trick) so untrusted files cannot execute scripts or make network requests.
      */
     fun wrapLocalHtmlWithCsp(html: String): String {
-        val headMatch = Regex("<head(?:\\s[^>]*)?>", RegexOption.IGNORE_CASE).find(html)
-        if (headMatch != null) {
-            val insertPos = headMatch.range.last + 1
-            return buildString(html.length + LOCAL_HTML_CSP_META.length + 2) {
-                append(html, 0, insertPos)
+        val clean = html.removePrefix("\uFEFF")
+        val doctypeMatch = LEADING_DOCTYPE_REGEX.find(clean)
+        if (doctypeMatch != null) {
+            val end = doctypeMatch.range.last + 1
+            return buildString(clean.length + LOCAL_HTML_CSP_META.length + 4) {
+                append(clean, 0, end)
                 append('\n')
                 append(LOCAL_HTML_CSP_META)
-                append(html, insertPos, html.length)
+                append('\n')
+                append(clean, end, clean.length)
             }
         }
-        return "$LOCAL_HTML_CSP_META\n$html"
+        return "<!DOCTYPE html>\n$LOCAL_HTML_CSP_META\n$clean"
     }
 
     fun isDangerousExecutableDownload(fileName: String, mimeType: String?): Boolean {
@@ -284,6 +494,60 @@ object BrowserEngineGuards {
         val cleanMime = mimeType?.substringBefore(';')?.trim()?.lowercase(Locale.US).orEmpty()
         if (cleanMime in DANGEROUS_DOWNLOAD_MIMES) return true
         return DANGEROUS_DOWNLOAD_EXTENSIONS.any { lowerName.endsWith(it) }
+    }
+
+    /**
+     * Validates external ACTION_VIEW local HTML URIs before opening via ContentResolver:
+     * - Requires content:// (rejects file:// URIs on API 24+ to prevent reading app-private files).
+     * - Rejects empty authorities and any authority belonging to this app's own FileProvider/package.
+     * - Requires resolved MIME type to be text/html or application/xhtml+xml.
+     */
+    fun isAllowedLocalHtmlIntentUri(
+        scheme: String?,
+        authority: String?,
+        appPackageName: String,
+        mimeType: String?
+    ): Boolean {
+        val normScheme = scheme?.trim()?.lowercase(Locale.US).orEmpty()
+        if (normScheme != "content") return false
+
+        val normAuthority = authority?.trim()?.lowercase(Locale.US).orEmpty()
+        if (normAuthority.isEmpty()) return false
+
+        val normPkg = appPackageName.trim().lowercase(Locale.US)
+        if (normPkg.isNotEmpty() && (
+                normAuthority == normPkg ||
+                    normAuthority == "$normPkg.fileprovider" ||
+                    normAuthority.startsWith("$normPkg.")
+                )
+        ) {
+            return false
+        }
+
+        val cleanMime = mimeType?.substringBefore(';')?.trim()?.lowercase(Locale.US).orEmpty()
+        return cleanMime in ALLOWED_LOCAL_HTML_MIMES
+    }
+
+    /**
+     * Filters WebView PermissionRequest.resources down to ONLY the specific resource types
+     * explicitly approved for this origin (never granting unrequested or unapproved capabilities).
+     * Protected media (EME/DRM) is only granted on secure https:// origins.
+     */
+    fun filterApprovedWebPermissions(
+        requestedResources: Array<String>,
+        cameraAllowed: Boolean,
+        micAllowed: Boolean,
+        isHttpsOrigin: Boolean
+    ): Array<String> {
+        val approved = ArrayList<String>(requestedResources.size)
+        for (resource in requestedResources) {
+            when (resource) {
+                RESOURCE_VIDEO_CAPTURE -> if (cameraAllowed) approved.add(resource)
+                RESOURCE_AUDIO_CAPTURE -> if (micAllowed) approved.add(resource)
+                RESOURCE_PROTECTED_MEDIA_ID -> if (isHttpsOrigin) approved.add(resource)
+            }
+        }
+        return approved.distinct().toTypedArray()
     }
 
     private fun parseQueryPairs(rawQuery: String?): List<Pair<String, String?>> {

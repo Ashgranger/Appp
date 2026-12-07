@@ -123,15 +123,26 @@ internal fun LazyListScope.advancedSettingsSection(
         }
     }
 
-    item { SettingsSectionTitle("Site Permissions & Developer Tools") }
+    item { SettingsSectionTitle("Telemetry, Permissions & Developer Tools") }
     item {
         SettingSwitchRow(
-            title = "Remote WebView Debugging (USB)",
-            subtitle = "Expose active tabs to Chrome DevTools (chrome://inspect) over ADB",
-            checked = preferences.webViewDebuggingEnabled,
-            onCheckedChange = { v -> onUpdatePreferences { it.copy(webViewDebuggingEnabled = v) } },
-            tag = "adv_webview_debugging"
+            title = "Anonymous Usage Telemetry",
+            subtitle = "Share privacy-safe feature counts (never URLs, search queries, or Incognito activity). Off automatically in Paranoid mode.",
+            checked = preferences.analyticsEnabled,
+            onCheckedChange = { v -> onUpdatePreferences { it.copy(analyticsEnabled = v) } },
+            tag = "adv_analytics_enabled"
         )
+    }
+    if (com.example.BuildConfig.DEBUG) {
+        item {
+            SettingSwitchRow(
+                title = "Remote WebView Debugging (USB)",
+                subtitle = "Expose active tabs to Chrome DevTools (chrome://inspect) over ADB (Debug builds only)",
+                checked = preferences.webViewDebuggingEnabled,
+                onCheckedChange = { v -> onUpdatePreferences { it.copy(webViewDebuggingEnabled = v) } },
+                tag = "adv_webview_debugging"
+            )
+        }
     }
     item {
         Surface(

@@ -279,6 +279,44 @@ fun StartPageView(
                 }
             }
 
+            // 1b. Optional Brand Hero Header (controlled by Start Page -> Show Hero setting)
+            if (!isIncognito && preferences.startPageShowHero) {
+                item(key = "start_page_hero_header") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                            .testTag("start_page_hero_section"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Image(
+                            painter = painterResource(id = R.drawable.fevro_browser_icon),
+                            contentDescription = "Fevro Browser",
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Fevro",
+                                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onBackground,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = if (preferences.shieldEnabledGlobally) "Shield active • ${preferences.privacyLevel.label}"
+                                else "Fast & private browsing",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
             // 2. Refined Floating Search Capsule
             item(key = "start_search_capsule") {
                 Surface(
@@ -416,6 +454,83 @@ fun StartPageView(
             }
 
             if (!isIncognito) {
+                // 2b. Compact Privacy Stats Card (controlled by Start Page -> Show Stats setting)
+                if (preferences.startPageShowStats) {
+                    item(key = "start_page_stats_card") {
+                        val blocked = preferences.totalTrackersBlocked
+                        val savedKb = blocked * 42L
+                        val dataSavedLabel = when {
+                            savedKb >= 1024L * 1024L -> String.format("%.1f GB", savedKb / (1024.0 * 1024.0))
+                            savedKb >= 1024L -> String.format("%.1f MB", savedKb / 1024.0)
+                            else -> "$savedKb KB"
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = if (isDarkTheme) {
+                                MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f)
+                            } else {
+                                MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)
+                            },
+                            border = BorderStroke(1.dp, ShieldEmerald.copy(alpha = 0.25f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("start_page_stats_section")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(30.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(ShieldEmerald.copy(alpha = 0.14f))
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Shield,
+                                            contentDescription = null,
+                                            tint = ShieldEmerald,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                    Column {
+                                        Text(
+                                            text = "$blocked blocked",
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = "Ads & trackers stopped",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text(
+                                        text = dataSavedLabel,
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                        color = ShieldEmerald
+                                    )
+                                    Text(
+                                        text = "Est. data saved",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // 3. Most Visited Single-Row Horizontal Slider (Chrome & Brave style, collapses when empty)
                 if (preferences.startPageShowMostVisited && mostVisitedSites.isNotEmpty()) {
                     item(key = "most_visited_header") {

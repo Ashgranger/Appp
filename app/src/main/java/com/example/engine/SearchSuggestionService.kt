@@ -6,7 +6,9 @@ import okhttp3.ConnectionSpec
 import okhttp3.CookieJar
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.ResponseBody
 import org.json.JSONArray
+import java.io.ByteArrayOutputStream
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
@@ -16,7 +18,7 @@ import java.util.concurrent.TimeUnit
  */
 class SearchSuggestionService(
     private val client: OkHttpClient = OkHttpClient.Builder()
-        .dns(SecureDnsResolver)
+        .dns(SecureDnsResolver.PublicOnlyDns)
         .connectionSpecs(listOf(ConnectionSpec.MODERN_TLS))
         .cookieJar(CookieJar.NO_COOKIES)
         .connectTimeout(2500, TimeUnit.MILLISECONDS)
@@ -47,13 +49,32 @@ class SearchSuggestionService(
         runCatching {
             client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return@use emptyList()
-                val body = response.body?.string().orEmpty()
+                val body = readUtf8Bounded(response.body, MAX_SUGGESTION_BYTES)
                 parseSuggestionsJson(body, trimmed, maxResults)
             }
         }.getOrDefault(emptyList())
     }
 
     companion object {
+        private const val MAX_SUGGESTION_BYTES = 128 * 1024 // 128 KB hard cap
+
+        private fun readUtf8Bounded(body: ResponseBody?, maxBytes: Int): String {
+            val stream = body?.byteStream() ?: return ""
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(4 * 1024)
+            var total = 0
+            while (true) {
+                val n = stream.read(buf)
+                if (n < 0) break
+                val allowed = (maxBytes - total).coerceAtMost(n)
+                if (allowed > 0) {
+                    out.write(buf, 0, allowed)
+                    total += allowed
+                }
+                if (total >= maxBytes) break
+            }
+            return out.toString(Charsets.UTF_8.name())
+        }
         fun shouldFetchRemoteSuggestions(query: String): Boolean {
             val trimmed = query.trim()
             if (trimmed.length < 2) return false

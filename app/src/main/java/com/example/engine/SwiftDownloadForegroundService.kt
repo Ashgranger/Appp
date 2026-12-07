@@ -81,19 +81,27 @@ class SwiftDownloadForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val state = DownloadForegroundHub.currentState
+        val notification = buildProgressNotification(state)
+        // Always call startForeground() synchronously before any early stopSelf() branch so
+        // Android 12+ never raises ForegroundServiceDidNotStartInTimeException.
+        promoteToForeground(notification)
+
         if (intent?.action == ACTION_PAUSE_ALL) {
             DownloadForegroundHub.requestPauseAll()
             stopServiceCleanly()
             return START_NOT_STICKY
         }
 
-        val state = DownloadForegroundHub.currentState
         if (state.activeCount <= 0) {
             stopServiceCleanly()
             return START_NOT_STICKY
         }
 
-        val notification = buildProgressNotification(state)
+        return START_NOT_STICKY
+    }
+
+    private fun promoteToForeground(notification: Notification) {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(
@@ -107,7 +115,6 @@ class SwiftDownloadForegroundService : Service() {
         } catch (_: Exception) {
             postNotificationIfAllowed(this, PROGRESS_NOTIFICATION_ID, notification)
         }
-        return START_NOT_STICKY
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {

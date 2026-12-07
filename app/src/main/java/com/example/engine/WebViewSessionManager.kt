@@ -38,13 +38,16 @@ import android.webkit.WebViewClient
 import android.webkit.WebViewDatabase
 import android.content.Intent
 import android.content.res.Configuration
+import android.os.Handler
 import android.os.Looper
 import androidx.webkit.Profile
 import androidx.webkit.ProfileStore
+import androidx.webkit.ScriptHandler
 import androidx.webkit.UserAgentMetadata
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import com.example.BuildConfig
 import com.example.R
 import com.example.data.BrowserPreferencesState
 import com.example.data.DarkWebpageMode
@@ -62,7 +65,9 @@ import com.example.viewmodel.PendingWebDialog
 import com.example.viewmodel.SitePermissionKind
 import com.example.viewmodel.TabHistoryEntry
 import org.json.JSONObject
+import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 interface WebViewSessionListener {
     fun onPageStarted(tabId: String, url: String)
@@ -120,18 +125,27 @@ class WebViewSessionManager(
     private val sitePermissionsByHost = ConcurrentHashMap<String, SitePermissionEntity>()
     private val pendingSafeBrowsingResponses = ConcurrentHashMap<String, SafeBrowsingResponse>()
     private val bypassedSafeBrowsingUrls = ConcurrentHashMap.newKeySet<String>()
-    private val pendingWebPermissionRequests = ConcurrentHashMap<String, Pair<String, PermissionRequest>>()
+    private val pendingWebPermissionRequests = ConcurrentHashMap<String, Triple<String, PermissionRequest, Array<String>>>()
     private val pendingGeolocationCallbacks = ConcurrentHashMap<String, Triple<String, String, GeolocationPermissions.Callback>>()
     private val pendingFilePathCallbacks = ConcurrentHashMap<String, Pair<String, ValueCallback<Array<Uri>>>>()
     private val pendingJsResults = ConcurrentHashMap<String, Pair<String, JsResult>>()
     private val pendingJsPromptResults = ConcurrentHashMap<String, Pair<String, JsPromptResult>>()
     private val pendingHttpAuthHandlers = ConcurrentHashMap<String, Pair<String, HttpAuthHandler>>()
     private val mediaActiveTabIds = ConcurrentHashMap.newKeySet<String>()
+    private val sandboxedLocalTabIds = ConcurrentHashMap.newKeySet<String>()
+    private val bridgeNonceByTab = ConcurrentHashMap<String, String>()
+    private val adBlockedCountByTab = ConcurrentHashMap<String, AtomicInteger>()
+    private val lastMediaStateAtByTab = ConcurrentHashMap<String, Long>()
+    private val documentStartPrivacyHandlers = ConcurrentHashMap<String, ScriptHandler>()
     private val appliedHostPolicyKeyByTab = ConcurrentHashMap<String, String>()
     private val desktopRewriteCountByTab = ConcurrentHashMap<String, Pair<String, Int>>()
     private val pendingReaderChecks = ConcurrentHashMap<String, Runnable>()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val secureRandom = SecureRandom()
     private var prewarmedWebView: WebView? = null
     private var prewarmScheduled: Boolean = false
+    @Volatile
+    private var cleanedStaleIncognitoProfile: Boolean = false
 
     private val defaultSystemUserAgent: String? by lazy {
         runCatching { WebSettings.getDefaultUserAgent(context) }.getOrNull()
@@ -151,9 +165,9 @@ class WebViewSessionManager(
     @Volatile
     private var prefsRevision: Int = 0
     @Volatile
-    private var cachedYouTubeShieldJs: String = ""
+    private var cachedYouTubeShieldTemplateJs: String = ""
     @Volatile
-    private var cachedCosmeticShieldJs: String = ""
+    private var cachedCosmeticShieldTemplateJs: String = ""
     @Volatile
     private var cachedPerformanceJs: String = ""
     @Volatile
@@ -172,20 +186,77 @@ class WebViewSessionManager(
         return runCatching { WebViewFeature.isFeatureSupported(feature) }.getOrDefault(false)
     }
 
+    private fun generateBridgeNonce(tabId: String): String {
+        val bytes = ByteArray(16)
+        secureRandom.nextBytes(bytes)
+        val hex = buildString(32) {
+            for (b in bytes) {
+                val v = b.toInt() and 0xFF
+                append(HEX_CHARS[v ushr 4])
+                append(HEX_CHARS[v and 0x0F])
+            }
+        }
+        bridgeNonceByTab[tabId] = hex
+        adBlockedCountByTab[tabId] = AtomicInteger(0)
+        return hex
+    }
+
+    private fun currentOrNewBridgeNonce(tabId: String): String {
+        return bridgeNonceByTab[tabId] ?: generateBridgeNonce(tabId)
+    }
+
+    private fun purgeStaleIncognitoProfileIfNeeded() {
+        if (cleanedStaleIncognitoProfile) return
+        if (pool.values.any { it.tag == INCOGNITO_TAG }) {
+            cleanedStaleIncognitoProfile = true
+            return
+        }
+        cleanedStaleIncognitoProfile = true
+        if (isMultiProfileIsolationSupported) {
+            runCatching {
+                val store = ProfileStore.getInstance()
+                store.getProfile(INCOGNITO_PROFILE_NAME)?.let { profile ->
+                    runCatching {
+                        profile.cookieManager.removeAllCookies(null)
+                        profile.cookieManager.flush()
+                    }
+                    runCatching { profile.webStorage.deleteAllData() }
+                    runCatching { profile.geolocationPermissions.clearAll() }
+                }
+                store.deleteProfile(INCOGNITO_PROFILE_NAME)
+            }
+        }
+    }
+
+    private fun syncDocumentStartPrivacyScript(tabId: String, webView: WebView) {
+        if (!isWebViewFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
+        documentStartPrivacyHandlers.remove(tabId)?.let { old ->
+            runCatching { old.remove() }
+        }
+        val script = cachedPrivacyHardeningJs
+        if (script.isBlank()) return
+        runCatching {
+            val handler = WebViewCompat.addDocumentStartJavaScript(webView, script, setOf("*"))
+            documentStartPrivacyHandlers[tabId] = handler
+        }
+    }
+
     private fun rebuildCachedScripts(prefs: BrowserPreferencesState, includeForceDark: Boolean = true) {
-        cachedYouTubeShieldJs = if (prefs.blockAds || prefs.blockAnnoyances) {
+        cachedYouTubeShieldTemplateJs = if (prefs.blockAds || prefs.blockAnnoyances) {
             RenderingOptimizerScripts.buildYouTubeShieldScript(
                 hideAds = prefs.blockAds,
-                hideAnnoyances = prefs.blockAnnoyances
+                hideAnnoyances = prefs.blockAnnoyances,
+                bridgeNonce = NONCE_PLACEHOLDER
             )
         } else {
             ""
         }
-        cachedCosmeticShieldJs = if (prefs.cosmeticBlockingEnabled) {
+        cachedCosmeticShieldTemplateJs = if (prefs.cosmeticBlockingEnabled) {
             RenderingOptimizerScripts.buildCosmeticBlockingScript(
                 hideAds = prefs.blockAds,
                 hideAnnoyances = prefs.blockAnnoyances,
-                blockPopups = prefs.blockPopupsAndRedirects
+                blockPopups = prefs.blockPopupsAndRedirects,
+                bridgeNonce = NONCE_PLACEHOLDER
             )
         } else {
             ""
@@ -200,10 +271,17 @@ class WebViewSessionManager(
         } else {
             ""
         }
-        cachedPrivacyHardeningJs = if (prefs.enableWebRtcProtection || prefs.enableAntiFingerprinting) {
+        cachedPrivacyHardeningJs = if (
+            prefs.enableWebRtcProtection ||
+            prefs.enableAntiFingerprinting ||
+            prefs.sendDoNotTrack ||
+            prefs.sendGlobalPrivacyControl
+        ) {
             RenderingOptimizerScripts.buildPrivacyHardeningScript(
                 blockWebRtcLeak = prefs.enableWebRtcProtection,
-                antiFingerprint = prefs.enableAntiFingerprinting
+                antiFingerprint = prefs.enableAntiFingerprinting,
+                sendDoNotTrack = prefs.sendDoNotTrack,
+                sendGlobalPrivacyControl = prefs.sendGlobalPrivacyControl
             )
         } else {
             ""
@@ -343,8 +421,10 @@ class WebViewSessionManager(
         appliedHostPolicyKeyByTab.clear()
         rebuildCachedScripts(prefs, includeForceDark = pool.isNotEmpty() || prewarmedWebView != null)
         SecureDnsResolver.configure(prefs.secureDnsProvider, prefs.customDnsUrl)
-        if (prevDebug != prefs.webViewDebuggingEnabled || prefs.webViewDebuggingEnabled) {
-            runCatching { WebView.setWebContentsDebuggingEnabled(prefs.webViewDebuggingEnabled) }
+        // Never allow remote WebView DevTools debugging in release builds
+        val effectiveDebugging = BuildConfig.DEBUG && prefs.webViewDebuggingEnabled
+        if (BuildConfig.DEBUG && (prevDebug != prefs.webViewDebuggingEnabled || effectiveDebugging)) {
+            runCatching { WebView.setWebContentsDebuggingEnabled(effectiveDebugging) }
         }
         val wantDarkContext = shouldUseDarkWebContext(prefs)
         val newDarkWebPage = isEffectiveDarkWebPage(prefs)
@@ -374,9 +454,12 @@ class WebViewSessionManager(
                 isDesktopMode = tabDesktopMode,
                 textZoomPercent = (webView.getTag(ZOOM_TAG_KEY) as? Int) ?: prefs.defaultTextZoomPercent
             )
+            syncDocumentStartPrivacyScript(tabId, webView)
             val host = currentHostByTab[tabId] ?: SwiftShieldEngine.normalizeHost(webView.url.orEmpty())
             applyHostPermissionsToWebView(tabId, webView, host, isIncognito)
-            webView.evaluateJavascript(forceDarkJs, null)
+            if (tabId !in sandboxedLocalTabIds && forceDarkJs.isNotEmpty()) {
+                webView.evaluateJavascript(forceDarkJs, null)
+            }
             val currentUrl = webView.url.orEmpty()
             if ((darkContextFlipped || prevDarkWebPage != newDarkWebPage || prevForceDarkOverride != newForceDarkOverride) &&
                 currentUrl.startsWith("http")
@@ -411,8 +494,9 @@ class WebViewSessionManager(
         if (webEntry != null) {
             pendingWebPermissionRequests.remove(webEntry.key, webEntry.value)
             runCatching {
-                if (allow) {
-                    webEntry.value.second.grant(webEntry.value.second.resources)
+                val approvedResources = webEntry.value.third
+                if (allow && approvedResources.isNotEmpty()) {
+                    webEntry.value.second.grant(approvedResources)
                 } else {
                     webEntry.value.second.deny()
                 }
@@ -480,11 +564,17 @@ class WebViewSessionManager(
 
     fun loadLocalHtml(tabId: String, isIncognito: Boolean, isDesktopMode: Boolean, textZoomPercent: Int, html: String) {
         val wv = getOrCreateWebView(tabId, isIncognito, isDesktopMode, textZoomPercent)
-        // Sandbox untrusted local HTML files: disable script execution, inject strict CSP, and use an opaque origin
+        // Sandbox untrusted local HTML files: lock down script & storage execution, inject strict CSP, and use an opaque origin
+        sandboxedLocalTabIds.add(tabId)
         currentHostByTab.remove(tabId)
         currentPageUrlByTab.remove(tabId)
+        bridgeNonceByTab.remove(tabId)
         appliedHostPolicyKeyByTab.remove(tabId)
         wv.settings.javaScriptEnabled = false
+        wv.settings.domStorageEnabled = false
+        @Suppress("DEPRECATION")
+        wv.settings.databaseEnabled = false
+        wv.settings.setGeolocationEnabled(false)
         val sandboxedHtml = BrowserEngineGuards.wrapLocalHtmlWithCsp(html)
         wv.loadDataWithBaseURL("about:blank", sandboxedHtml, "text/html", "UTF-8", null)
     }
@@ -581,6 +671,7 @@ class WebViewSessionManager(
         runCatching {
             Looper.getMainLooper().queue.addIdleHandler {
                 prewarmScheduled = false
+                purgeStaleIncognitoProfileIfNeeded()
                 if (prewarmedWebView == null && pool.size < 6) {
                     runCatching { prewarmedWebView = createRawWebView() }
                 }
@@ -625,6 +716,9 @@ class WebViewSessionManager(
             return existing
         }
 
+        if (isIncognito) {
+            purgeStaleIncognitoProfileIfNeeded()
+        }
         val useIsolatedProfile = isIncognito && isMultiProfileIsolationSupported
         val webView = if (!useIsolatedProfile && prewarmedWebView != null) {
             prewarmedWebView!!.also {
@@ -688,10 +782,12 @@ class WebViewSessionManager(
             }
         }
         val normalizedHost = SwiftShieldEngine.normalizeHost(targetUrl)
+        if (sandboxedLocalTabIds.remove(tabId)) {
+            appliedHostPolicyKeyByTab.remove(tabId)
+        }
         currentHostByTab[tabId] = normalizedHost
         desktopRewriteCountByTab.remove(tabId)
-        // Restore JS policy in case this tab previously displayed a sandboxed local HTML file
-        webView.settings.javaScriptEnabled = currentPrefs.javaScriptEnabled
+        // Let applyHostPermissionsToWebView exclusively enforce global + per-site JS/storage policy
         applyHostPermissionsToWebView(tabId, webView, normalizedHost, isIncognito)
         if (isIncognito && normalizedHost.isNotBlank()) {
             incognitoVisitedHosts.add(normalizedHost)
@@ -749,6 +845,17 @@ class WebViewSessionManager(
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun applyHostPermissionsToWebView(tabId: String, webView: WebView, host: String, isIncognito: Boolean) {
+        if (tabId in sandboxedLocalTabIds) {
+            appliedHostPolicyKeyByTab[tabId] = "SANDBOXED"
+            val s = webView.settings
+            s.javaScriptEnabled = false
+            s.domStorageEnabled = false
+            @Suppress("DEPRECATION")
+            s.databaseEnabled = false
+            s.setGeolocationEnabled(false)
+            return
+        }
+
         val policyKey = "$prefsRevision|$isIncognito|$host"
         if (appliedHostPolicyKeyByTab[tabId] == policyKey) return
         appliedHostPolicyKeyByTab[tabId] = policyKey
@@ -760,6 +867,10 @@ class WebViewSessionManager(
             SitePermissionPolicy.BLOCK -> false
             else -> currentPrefs.javaScriptEnabled
         }
+        val isolated = isIncognito && isMultiProfileIsolationSupported
+        s.domStorageEnabled = (!isIncognito || isolated) && currentPrefs.domStorageEnabled
+        @Suppress("DEPRECATION")
+        s.databaseEnabled = (!isIncognito || isolated) && currentPrefs.domStorageEnabled
         s.mediaPlaybackRequiresUserGesture = when (perm?.autoplayPolicy) {
             SitePermissionPolicy.ALLOW -> false
             SitePermissionPolicy.BLOCK -> true
@@ -768,7 +879,6 @@ class WebViewSessionManager(
         val geoEnabled = currentPrefs.allowGeolocationGlobally && perm?.locationPolicy != SitePermissionPolicy.BLOCK
         s.setGeolocationEnabled(geoEnabled)
         syncCookiePolicyForActiveTab(isIncognito, host)
-        val isolated = isIncognito && isMultiProfileIsolationSupported
         val allowThirdParty = when {
             isIncognito && !isolated -> false
             perm?.cookiesPolicy == SitePermissionPolicy.BLOCK -> false
@@ -884,16 +994,37 @@ class WebViewSessionManager(
         pool[tabId]?.clearMatches()
     }
 
-    fun autofillCredentials(tabId: String, username: String, password: String, onDone: (Boolean) -> Unit = {}) {
+    fun autofillCredentials(
+        tabId: String,
+        expectedOriginUrl: String,
+        username: String,
+        password: String,
+        onDone: (Boolean) -> Unit = {}
+    ) {
         val wv = pool[tabId]
         if (wv == null) {
             onDone(false)
             return
         }
-        wv.evaluateJavascript(
-            RenderingOptimizerScripts.buildPasswordAutofillScript(username, password)
-        ) { raw ->
-            onDone(raw == "true")
+        val expectedCanonical = canonicalHttpsOrigin(runCatching { Uri.parse(expectedOriginUrl) }.getOrNull())
+        if (expectedCanonical == null) {
+            onDone(false)
+            return
+        }
+        // Re-verify live WebView URL on the UI thread AND inside JS (window.location.origin) to prevent TOCTOU cross-origin autofill
+        wv.post {
+            val liveUri = runCatching { Uri.parse(wv.url.orEmpty()) }.getOrNull()
+            val liveCanonical = canonicalHttpsOrigin(liveUri)
+            val jsExpectedOrigin = jsHttpsOrigin(liveUri)
+            if (liveCanonical == null || liveCanonical != expectedCanonical || jsExpectedOrigin.isNullOrBlank()) {
+                onDone(false)
+                return@post
+            }
+            wv.evaluateJavascript(
+                RenderingOptimizerScripts.buildPasswordAutofillScript(username, password, jsExpectedOrigin)
+            ) { raw ->
+                onDone(raw == "true")
+            }
         }
     }
 
@@ -963,6 +1094,11 @@ class WebViewSessionManager(
         cancelPendingCallbacksForTab(tabId)
         currentHostByTab.remove(tabId)
         currentPageUrlByTab.remove(tabId)
+        sandboxedLocalTabIds.remove(tabId)
+        bridgeNonceByTab.remove(tabId)
+        adBlockedCountByTab.remove(tabId)
+        lastMediaStateAtByTab.remove(tabId)
+        documentStartPrivacyHandlers.remove(tabId)?.let { runCatching { it.remove() } }
         lastPasswordSubmitAtByTab.remove(tabId)
         earlyInjectedUrlByTab.remove(tabId)
         appliedHostPolicyKeyByTab.remove(tabId)
@@ -1038,18 +1174,53 @@ class WebViewSessionManager(
     }
 
     fun clearSiteDataForHost(host: String) {
-        if (host.isBlank()) return
+        val cleanHost = SwiftShieldEngine.normalizeHost(host)
+        if (cleanHost.isBlank()) return
+        val candidateHosts = buildSet {
+            add(cleanHost)
+            if (cleanHost.startsWith("www.")) {
+                add(cleanHost.removePrefix("www."))
+            } else {
+                add("www.$cleanHost")
+            }
+        }
+        val origins = candidateHosts.flatMap { h -> listOf("https://$h", "http://$h") }
         runCatching {
-            WebStorage.getInstance().deleteOrigin("https://$host")
-            WebStorage.getInstance().deleteOrigin("http://$host")
-            CookieManager.getInstance().removeSessionCookies(null)
-            CookieManager.getInstance().flush()
+            val storage = WebStorage.getInstance()
+            origins.forEach { origin -> storage.deleteOrigin(origin) }
+            expireCookiesForOrigins(CookieManager.getInstance(), origins, candidateHosts)
+            if (isMultiProfileIsolationSupported) {
+                ProfileStore.getInstance().getProfile(INCOGNITO_PROFILE_NAME)?.let { profile ->
+                    origins.forEach { origin -> runCatching { profile.webStorage.deleteOrigin(origin) } }
+                    expireCookiesForOrigins(profile.cookieManager, origins, candidateHosts)
+                }
+            }
         }
         pool.values.forEach { wv ->
-            if (wv.url?.contains(host, ignoreCase = true) == true) {
+            val current = SwiftShieldEngine.normalizeHost(wv.url.orEmpty())
+            if (current.isNotBlank() && current in candidateHosts) {
                 wv.clearCache(false)
                 wv.reload()
             }
+        }
+    }
+
+    private fun expireCookiesForOrigins(cm: CookieManager, origins: List<String>, hosts: Set<String>) {
+        runCatching {
+            for (origin in origins) {
+                val rawCookies = cm.getCookie(origin) ?: continue
+                rawCookies.split(';').forEach { pair ->
+                    val name = pair.substringBefore('=').trim()
+                    if (name.isNotEmpty()) {
+                        cm.setCookie(origin, "$name=; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/")
+                        hosts.forEach { h ->
+                            cm.setCookie(origin, "$name=; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Domain=$h; Path=/")
+                            cm.setCookie(origin, "$name=; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Domain=.$h; Path=/")
+                        }
+                    }
+                }
+            }
+            cm.flush()
         }
     }
 
@@ -1122,7 +1293,6 @@ class WebViewSessionManager(
         s.mixedContentMode = when (prefs.mixedContentPolicy) {
             MixedContentPolicy.NEVER_ALLOW -> WebSettings.MIXED_CONTENT_NEVER_ALLOW
             MixedContentPolicy.COMPATIBILITY -> WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-            MixedContentPolicy.ALWAYS_ALLOW -> WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
         }
         s.mediaPlaybackRequiresUserGesture = prefs.requireUserGestureForMedia
 
@@ -1236,22 +1406,35 @@ class WebViewSessionManager(
     }
 
     private fun attachClients(webView: WebView, tabId: String, isIncognito: Boolean) {
+        syncDocumentStartPrivacyScript(tabId, webView)
+
         // Main-frame-only scoped native messaging channel via AndroidX WebKit WebMessageListener
-        // (prevents third-party iframes or ad frames from spoofing credentials, media, or shield events)
+        // (prevents third-party iframes or untrusted page scripts from spoofing credentials, media, or shield events)
         if (isWebViewFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
             runCatching {
+                // Note: AndroidX WebKit OriginMatcher requires "*" for general-purpose browsers
+                // visiting arbitrary origins (patterns like "https://*" throw IllegalArgumentException).
+                // Security is enforced strictly inside the callback below via per-navigation random nonce,
+                // isMainFrame, payload bounds, canonical origin matching against WebView.url, and rate limits.
                 WebViewCompat.addWebMessageListener(
                     webView,
                     NATIVE_MESSAGE_CHANNEL,
                     setOf("*")
                 ) { view, message, sourceOrigin, isMainFrame, _ ->
-                    // Strictly reject all messages originating from subframes/iframes
-                    if (!isMainFrame) return@addWebMessageListener
+                    // Strictly reject all messages originating from subframes/iframes or sandboxed local files
+                    if (!isMainFrame || tabId in sandboxedLocalTabIds) return@addWebMessageListener
                     val payload = message.data ?: return@addWebMessageListener
+                    if (payload.length > MAX_NATIVE_MESSAGE_CHARS) return@addWebMessageListener
                     val json = runCatching { JSONObject(payload) }.getOrNull() ?: return@addWebMessageListener
+                    val expectedNonce = bridgeNonceByTab[tabId]
+                    val incomingNonce = json.optString("nonce")
+                    if (expectedNonce.isNullOrBlank() || incomingNonce != expectedNonce) {
+                        return@addWebMessageListener
+                    }
                     val originScheme = sourceOrigin.scheme?.lowercase().orEmpty()
                     val originHost = SwiftShieldEngine.normalizeHost(sourceOrigin.toString())
-                    if (originScheme !in setOf("http", "https") || originHost.isBlank() || originHost == "local-file.invalid") {
+                    val verifiedWebOrigin = canonicalWebOrigin(sourceOrigin)
+                    if (verifiedWebOrigin == null || originScheme !in setOf("http", "https") || originHost.isBlank() || originHost == "local-file.invalid") {
                         return@addWebMessageListener
                     }
 
@@ -1305,19 +1488,33 @@ class WebViewSessionManager(
                             }
                         }
                         "ad_blocked" -> {
-                            val safeSource = json.optString("source").take(64).ifBlank { "script-ad" }
+                            val counter = adBlockedCountByTab.computeIfAbsent(tabId) { AtomicInteger(0) }
+                            if (counter.incrementAndGet() > MAX_AD_BLOCKED_REPORTS_PER_NAV) return@addWebMessageListener
+                            val rawSource = json.optString("source").take(64)
+                            val safeSource = rawSource.replace(Regex("[^a-zA-Z0-9._-]"), "").ifBlank { "script-ad" }
                             view.post {
+                                val realOrigin = canonicalWebOrigin(runCatching { Uri.parse(view.url.orEmpty()) }.getOrNull())
+                                if (realOrigin != verifiedWebOrigin) return@post
                                 listener.onTrackerBlocked(tabId, "shield://$safeSource")
                             }
                         }
                         "media_state" -> {
                             val safeState = json.optString("state").lowercase()
-                            val safeTitle = json.optString("title").take(120)
-                            val safeSub = json.optString("subtitle").take(80)
+                            if (safeState !in ALLOWED_MEDIA_STATES) return@addWebMessageListener
+                            val now = SystemClock.elapsedRealtime()
+                            if (safeState != "ended") {
+                                val prevMedia = lastMediaStateAtByTab[tabId] ?: 0L
+                                if (now - prevMedia < 120L) return@addWebMessageListener
+                            }
+                            lastMediaStateAtByTab[tabId] = now
+                            val safeTitle = json.optString("title").trim().take(120)
+                            val safeSub = json.optString("subtitle").trim().take(80)
                             val isVideo = json.optBoolean("isVideo", false)
-                            val videoWidth = json.optInt("videoWidth", 0).coerceAtLeast(0)
-                            val videoHeight = json.optInt("videoHeight", 0).coerceAtLeast(0)
+                            val videoWidth = json.optInt("videoWidth", 0).coerceIn(0, 8192)
+                            val videoHeight = json.optInt("videoHeight", 0).coerceIn(0, 8192)
                             view.post {
+                                val realOrigin = canonicalWebOrigin(runCatching { Uri.parse(view.url.orEmpty()) }.getOrNull())
+                                if (realOrigin != verifiedWebOrigin) return@post
                                 val isPlaying = safeState == "playing"
                                 val isEnded = safeState == "ended"
                                 if (isPlaying) {
@@ -1456,16 +1653,16 @@ class WebViewSessionManager(
                             val destUrl = req?.url?.toString().orEmpty()
                             if (!consumed) {
                                 consumed = true
-                                tempWebView.removeCallbacks(cleanup)
+                                mainHandler.removeCallbacks(cleanup)
                                 if (destUrl.startsWith("http://", true) || destUrl.startsWith("https://", true)) {
                                     handleNewWindowUrl(tabId, destUrl, pageHost, blockPopups, isIncognito)
                                 }
-                                v?.post { runCatching { v.destroy() } }
+                                mainHandler.post { runCatching { v?.destroy() } }
                             }
                             return true
                         }
                     }
-                    tempWebView.postDelayed(cleanup, 3000L)
+                    mainHandler.postDelayed(cleanup, 3000L)
                     transport.webView = tempWebView
                     resultMsg.sendToTarget()
                     return true
@@ -1479,7 +1676,9 @@ class WebViewSessionManager(
 
             override fun onPermissionRequest(request: PermissionRequest?) {
                 val req = request ?: return
-                val host = SwiftShieldEngine.normalizeHost(req.origin?.toString() ?: webView.url.orEmpty())
+                val originUri = req.origin ?: runCatching { Uri.parse(webView.url.orEmpty()) }.getOrNull()
+                val isHttpsOrigin = originUri?.scheme.equals("https", ignoreCase = true)
+                val host = SwiftShieldEngine.normalizeHost(originUri?.toString() ?: webView.url.orEmpty())
                 val sitePerm = sitePermissionsByHost[host]
                 val resources = req.resources.toSet()
                 val wantsCamera = PermissionRequest.RESOURCE_VIDEO_CAPTURE in resources
@@ -1491,32 +1690,71 @@ class WebViewSessionManager(
                 }
 
                 if (kinds.isEmpty()) {
-                    // Non-hardware resources (e.g., EME/protected media)
-                    if (resources.contains(PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID)) {
-                        req.grant(arrayOf(PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID))
+                    // Non-hardware resources (e.g., EME/protected media) are only allowed over HTTPS
+                    val filtered = BrowserEngineGuards.filterApprovedWebPermissions(
+                        requestedResources = req.resources,
+                        cameraAllowed = false,
+                        micAllowed = false,
+                        isHttpsOrigin = isHttpsOrigin
+                    )
+                    if (filtered.isNotEmpty()) {
+                        req.grant(filtered)
                     } else {
                         req.deny()
                     }
                     return
                 }
 
+                val cameraAllowed = wantsCamera && sitePerm?.cameraPolicy == SitePermissionPolicy.ALLOW
+                val micAllowed = wantsMic && sitePerm?.microphonePolicy == SitePermissionPolicy.ALLOW
                 val anyBlocked = (wantsCamera && sitePerm?.cameraPolicy == SitePermissionPolicy.BLOCK) ||
                     (wantsMic && sitePerm?.microphonePolicy == SitePermissionPolicy.BLOCK)
                 if (anyBlocked) {
-                    req.deny()
+                    // Grant only the already-allowed subset if any, otherwise deny completely
+                    val partialApproved = BrowserEngineGuards.filterApprovedWebPermissions(
+                        requestedResources = req.resources,
+                        cameraAllowed = cameraAllowed,
+                        micAllowed = micAllowed,
+                        isHttpsOrigin = isHttpsOrigin
+                    )
+                    if (partialApproved.isNotEmpty()) {
+                        req.grant(partialApproved)
+                    } else {
+                        req.deny()
+                    }
                     return
                 }
 
-                val allAllowed = (!wantsCamera || sitePerm?.cameraPolicy == SitePermissionPolicy.ALLOW) &&
-                    (!wantsMic || sitePerm?.microphonePolicy == SitePermissionPolicy.ALLOW)
+                val allAllowed = (!wantsCamera || cameraAllowed) && (!wantsMic || micAllowed)
                 if (allAllowed) {
-                    req.grant(req.resources)
+                    val approvedResources = BrowserEngineGuards.filterApprovedWebPermissions(
+                        requestedResources = req.resources,
+                        cameraAllowed = cameraAllowed,
+                        micAllowed = micAllowed,
+                        isHttpsOrigin = isHttpsOrigin
+                    )
+                    if (approvedResources.isNotEmpty()) {
+                        req.grant(approvedResources)
+                    } else {
+                        req.deny()
+                    }
+                    return
+                }
+
+                val resourcesIfApproved = BrowserEngineGuards.filterApprovedWebPermissions(
+                    requestedResources = req.resources,
+                    cameraAllowed = wantsCamera,
+                    micAllowed = wantsMic,
+                    isHttpsOrigin = isHttpsOrigin
+                )
+                if (resourcesIfApproved.isEmpty()) {
+                    req.deny()
                     return
                 }
 
                 pendingWebPermissionRequests.remove(tabId)?.second?.let { runCatching { it.deny() } }
                 val promptId = java.util.UUID.randomUUID().toString()
-                pendingWebPermissionRequests[tabId] = promptId to req
+                pendingWebPermissionRequests[tabId] = Triple(promptId, req, resourcesIfApproved)
                 listener.onSitePermissionPromptRequested(
                     PendingSitePermissionPrompt(
                         id = promptId,
@@ -1724,12 +1962,33 @@ class WebViewSessionManager(
                         if (!launched && !safeFallback.isNullOrBlank() &&
                             (safeFallback.startsWith("http://", true) || safeFallback.startsWith("https://", true))
                         ) {
-                            val threat = if (currentPrefs.safeBrowsingWarningsEnabled) SafeBrowsingGuard.evaluateUrl(safeFallback) else null
-                            if (threat != null) {
-                                listener.onSafeBrowsingThreat(tabId, threat)
+                            val pageHost = currentHostByTab[tabId]
+                            val popupOverride = pageHost?.let { sitePermissionsByHost[it]?.popupsPolicy }
+                            if (popupOverride != SitePermissionPolicy.ALLOW &&
+                                shieldEngine.isPopupOrAdRedirect(safeFallback, pageHost)
+                            ) {
+                                listener.onPopupOrRedirectBlocked(tabId, safeFallback)
                             } else {
-                                val isDesk = (view?.getTag(DESKTOP_TAG_KEY) as? Boolean) ?: false
-                                view?.loadUrl(safeFallback, buildPrivacyRequestHeaders(isDesktopMode = isDesk))
+                                val upgradedFallback = BrowserEngineGuards.upgradeToHttpsIfEligible(
+                                    safeFallback,
+                                    currentPrefs.httpsOnlyMode
+                                )
+                                val sanitizedFallback = shieldEngine.sanitizeTrackingParameters(upgradedFallback)
+                                if (sanitizedFallback.strippedCount > 0) {
+                                    listener.onTrackingParamsStripped(tabId, sanitizedFallback.strippedCount)
+                                }
+                                val finalFallback = sanitizedFallback.cleanUrl
+                                val threat = if (currentPrefs.safeBrowsingWarningsEnabled && finalFallback !in bypassedSafeBrowsingUrls) {
+                                    SafeBrowsingGuard.evaluateUrl(finalFallback)
+                                } else {
+                                    null
+                                }
+                                if (threat != null) {
+                                    listener.onSafeBrowsingThreat(tabId, threat)
+                                } else {
+                                    val isDesk = (view?.getTag(DESKTOP_TAG_KEY) as? Boolean) ?: false
+                                    view?.loadUrl(finalFallback, buildPrivacyRequestHeaders(isDesktopMode = isDesk))
+                                }
                             }
                         }
                     }
@@ -1820,6 +2079,16 @@ class WebViewSessionManager(
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 if (!url.isNullOrBlank()) {
                     pendingReaderChecks.remove(tabId)?.let { view?.removeCallbacks(it) }
+                    val isWebUrl = url.startsWith("http://", ignoreCase = true) ||
+                        url.startsWith("https://", ignoreCase = true)
+                    if (isWebUrl) {
+                        if (sandboxedLocalTabIds.remove(tabId)) {
+                            appliedHostPolicyKeyByTab.remove(tabId)
+                        }
+                        generateBridgeNonce(tabId)
+                    } else {
+                        bridgeNonceByTab.remove(tabId)
+                    }
                     val normalized = SwiftShieldEngine.normalizeHost(url)
                     currentHostByTab[tabId] = normalized
                     currentPageUrlByTab[tabId] = url
@@ -1843,12 +2112,13 @@ class WebViewSessionManager(
                 val loadTimeMs = startTime?.let { (SystemClock.elapsedRealtime() - it).coerceAtLeast(1L) }
 
                 // Batch page-load JS injections into ONE V8 IPC call for faster page finish & lower jank
-                if (view != null && finalUrl.startsWith("http")) {
+                if (view != null && finalUrl.startsWith("http") && tabId !in sandboxedLocalTabIds) {
                     val prefs = currentPrefs
                     val isDesktopMode = (view.getTag(DESKTOP_TAG_KEY) as? Boolean) ?: false
                     val alreadyInjectedEarly = earlyInjectedUrlByTab[tabId] == finalUrl
                     val pageHost = currentHostByTab[tabId] ?: SwiftShieldEngine.normalizeHost(finalUrl)
                     val siteProtected = prefs.shieldEnabledGlobally && shieldEngine.isSiteProtected(pageHost)
+                    val nonce = currentOrNewBridgeNonce(tabId)
 
                     val batchedJs = buildString(2048) {
                         if (isDesktopMode) {
@@ -1856,12 +2126,12 @@ class WebViewSessionManager(
                             append('\n')
                         }
                         if (!alreadyInjectedEarly && siteProtected) {
-                            if (SwiftShieldEngine.isYouTubeHost(pageHost) && cachedYouTubeShieldJs.isNotEmpty()) {
-                                append(cachedYouTubeShieldJs)
+                            if (SwiftShieldEngine.isYouTubeHost(pageHost) && cachedYouTubeShieldTemplateJs.isNotEmpty()) {
+                                append(cachedYouTubeShieldTemplateJs.replace(NONCE_PLACEHOLDER, nonce))
                                 append('\n')
                             }
-                            if (cachedCosmeticShieldJs.isNotEmpty()) {
-                                append(cachedCosmeticShieldJs)
+                            if (cachedCosmeticShieldTemplateJs.isNotEmpty()) {
+                                append(cachedCosmeticShieldTemplateJs.replace(NONCE_PLACEHOLDER, nonce))
                                 append('\n')
                             }
                         }
@@ -1880,9 +2150,9 @@ class WebViewSessionManager(
                                 append('\n')
                             }
                         }
-                        append(MEDIA_OBSERVER_JS)
+                        append(buildMediaObserverScript(nonce))
                         append('\n')
-                        if (cachedPrivacyHardeningJs.isNotEmpty()) {
+                        if (!isWebViewFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT) && cachedPrivacyHardeningJs.isNotEmpty()) {
                             append(cachedPrivacyHardeningJs)
                             append('\n')
                         }
@@ -1890,18 +2160,8 @@ class WebViewSessionManager(
                             append(FORCE_ENABLE_ZOOM_JS)
                             append('\n')
                         }
-                        if (prefs.sendDoNotTrack || prefs.sendGlobalPrivacyControl) {
-                            append("(function(){try{")
-                            if (prefs.sendDoNotTrack) {
-                                append("Object.defineProperty(navigator,'doNotTrack',{get:function(){return '1';},configurable:true});")
-                            }
-                            if (prefs.sendGlobalPrivacyControl) {
-                                append("Object.defineProperty(navigator,'globalPrivacyControl',{get:function(){return true;},configurable:true});")
-                            }
-                            append("}catch(e){}})();\n")
-                        }
                         if (prefs.passwordManagerEnabled && !isIncognito && finalUrl.startsWith("https://", ignoreCase = true)) {
-                            append(RenderingOptimizerScripts.PASSWORD_FORM_OBSERVER_JS)
+                            append(RenderingOptimizerScripts.buildPasswordFormObserverScript(nonce))
                             append('\n')
                         }
                     }
@@ -2052,11 +2312,12 @@ class WebViewSessionManager(
     }
 
     private fun injectEarlyScripts(view: WebView?, tabId: String, pageUrl: String) {
-        if (view == null) return
+        if (view == null || tabId in sandboxedLocalTabIds) return
         val prefs = currentPrefs
         val isDesktopMode = (view.getTag(DESKTOP_TAG_KEY) as? Boolean) ?: false
         val pageHost = currentHostByTab[tabId] ?: SwiftShieldEngine.normalizeHost(pageUrl)
         val siteProtected = prefs.shieldEnabledGlobally && shieldEngine.isSiteProtected(pageHost)
+        val nonce = currentOrNewBridgeNonce(tabId)
 
         val script = buildString(1024) {
             if (isDesktopMode) {
@@ -2064,12 +2325,12 @@ class WebViewSessionManager(
                 append('\n')
             }
             if (siteProtected) {
-                if (SwiftShieldEngine.isYouTubeHost(pageHost) && cachedYouTubeShieldJs.isNotEmpty()) {
-                    append(cachedYouTubeShieldJs)
+                if (SwiftShieldEngine.isYouTubeHost(pageHost) && cachedYouTubeShieldTemplateJs.isNotEmpty()) {
+                    append(cachedYouTubeShieldTemplateJs.replace(NONCE_PLACEHOLDER, nonce))
                     append('\n')
                 }
-                if (cachedCosmeticShieldJs.isNotEmpty()) {
-                    append(cachedCosmeticShieldJs)
+                if (cachedCosmeticShieldTemplateJs.isNotEmpty()) {
+                    append(cachedCosmeticShieldTemplateJs.replace(NONCE_PLACEHOLDER, nonce))
                     append('\n')
                 }
             }
@@ -2156,8 +2417,14 @@ class WebViewSessionManager(
                 "if(typeof window.__fevroPipScrollY==='number'){window.scrollTo(window.__fevroPipScrollX||0,window.__fevroPipScrollY);delete window.__fevroPipScrollX;delete window.__fevroPipScrollY;}" +
                 "}catch(e){}})();"
 
-        private const val MEDIA_OBSERVER_JS =
-            "(function(){try{if(window!==window.top||window.__fevroMediaHooked)return;window.__fevroMediaHooked=true;" +
+        private const val HEX_CHARS = "0123456789abcdef"
+        private const val NONCE_PLACEHOLDER = "__FEVRO_BRIDGE_NONCE__"
+        private const val MAX_AD_BLOCKED_REPORTS_PER_NAV = 30
+
+        private fun buildMediaObserverScript(bridgeNonce: String): String {
+            val safeNonce = bridgeNonce.replace("'", "")
+            return "(function(){try{if(window!==window.top||window.__fevroMediaHooked)return;window.__fevroMediaHooked=true;" +
+                "var NONCE='$safeNonce';" +
                 "var pauseTimer=null;" +
                 "function meta(){var ms=(navigator.mediaSession&&navigator.mediaSession.metadata)||null;" +
                 "var t=(ms&&ms.title)||document.title||location.hostname||'Media';" +
@@ -2167,7 +2434,7 @@ class WebViewSessionManager(
                 "function findActiveVideo(){var vids=Array.from(document.querySelectorAll('video'));return vids.find(function(v){return isAudiblePlaying(v);})||null;}" +
                 "function findAnyActiveMedia(){var all=Array.from(document.querySelectorAll('video,audio'));return all.find(function(el){return isAudiblePlaying(el);})||null;}" +
                 "function notify(st,vid){if(!window.FevroNativeChannel)return;var m=meta();var vw=vid?(vid.videoWidth||0):0;var vh=vid?(vid.videoHeight||0):0;" +
-                "window.FevroNativeChannel.postMessage(JSON.stringify({type:'media_state',state:st,title:m[0],subtitle:m[1],isVideo:!!vid,videoWidth:vw,videoHeight:vh}));}" +
+                "window.FevroNativeChannel.postMessage(JSON.stringify({nonce:NONCE,type:'media_state',state:st,title:m[0],subtitle:m[1],isVideo:!!vid,videoWidth:vw,videoHeight:vh}));}" +
                 "function syncNow(){var v=findActiveVideo();if(v){if(pauseTimer){clearTimeout(pauseTimer);pauseTimer=null;}notify('playing',v);return;}" +
                 "var a=findAnyActiveMedia();if(a){if(pauseTimer){clearTimeout(pauseTimer);pauseTimer=null;}notify('playing',null);return;}" +
                 "notify('paused',null);}" +
@@ -2181,6 +2448,10 @@ class WebViewSessionManager(
                 "if(!findAnyActiveMedia())notify('ended',null);else syncNow();}},true);" +
                 "window.addEventListener('pagehide',function(){notify('ended',null);});" +
                 "}catch(e){}})();"
+        }
+
+        private const val MAX_NATIVE_MESSAGE_CHARS = 16_384
+        private val ALLOWED_MEDIA_STATES = setOf("playing", "paused", "ended")
 
         fun canonicalHttpsOrigin(uri: Uri?): String? {
             if (uri == null) return null
@@ -2188,6 +2459,23 @@ class WebViewSessionManager(
             val host = uri.host?.lowercase()?.trim()?.trimEnd('.')?.takeIf { it.isNotBlank() } ?: return null
             val port = if (uri.port == -1 || uri.port == 443) 443 else uri.port
             return "https://$host:$port"
+        }
+
+        fun jsHttpsOrigin(uri: Uri?): String? {
+            if (uri == null) return null
+            if (!uri.scheme.equals("https", ignoreCase = true)) return null
+            val host = uri.host?.lowercase()?.trim()?.trimEnd('.')?.takeIf { it.isNotBlank() } ?: return null
+            return if (uri.port == -1 || uri.port == 443) "https://$host" else "https://$host:${uri.port}"
+        }
+
+        fun canonicalWebOrigin(uri: Uri?): String? {
+            if (uri == null) return null
+            val scheme = uri.scheme?.lowercase()?.trim() ?: return null
+            if (scheme != "https" && scheme != "http") return null
+            val host = uri.host?.lowercase()?.trim()?.trimEnd('.')?.takeIf { it.isNotBlank() } ?: return null
+            val defaultPort = if (scheme == "https") 443 else 80
+            val port = if (uri.port == -1 || uri.port == defaultPort) defaultPort else uri.port
+            return "$scheme://$host:$port"
         }
 
         fun resolveUserAgent(isDesktopMode: Boolean): String {

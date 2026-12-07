@@ -4,7 +4,6 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
-
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
@@ -23,7 +22,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         PersistedTabEntity::class,
         SearchQueryHistoryEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class SwiftWebDatabase : RoomDatabase() {
@@ -42,7 +41,56 @@ abstract class SwiftWebDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: SwiftWebDatabase? = null
 
-        private val MIGRATION_2_3 = object : Migration(2, 3) {
+        internal val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `filter_subscriptions` (
+                        `id` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `category` TEXT NOT NULL,
+                        `sourceUrl` TEXT NOT NULL,
+                        `isEnabled` INTEGER NOT NULL,
+                        `ruleCount` INTEGER NOT NULL,
+                        `lastUpdatedAt` INTEGER NOT NULL,
+                        `isBuiltIn` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `filter_rules` (
+                        `domain` TEXT NOT NULL,
+                        `subscriptionId` TEXT NOT NULL,
+                        `isUserCustom` INTEGER NOT NULL,
+                        PRIMARY KEY(`domain`, `subscriptionId`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `shield_allowlist` (
+                        `host` TEXT NOT NULL,
+                        `addedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`host`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `custom_search_engines` (
+                        `id` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `searchUrlTemplate` TEXT NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
+        internal val MIGRATION_2_3 = object : Migration(2, 3) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL(
                     """
@@ -85,7 +133,7 @@ abstract class SwiftWebDatabase : RoomDatabase() {
             }
         }
 
-        private val MIGRATION_3_4 = object : Migration(3, 4) {
+        internal val MIGRATION_3_4 = object : Migration(3, 4) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL(
                     """
@@ -129,6 +177,12 @@ abstract class SwiftWebDatabase : RoomDatabase() {
             }
         }
 
+        internal val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `downloads` ADD COLUMN `isIncognito` INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun getInstance(context: Context): SwiftWebDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -136,8 +190,7 @@ abstract class SwiftWebDatabase : RoomDatabase() {
                     SwiftWebDatabase::class.java,
                     "swiftweb_local.db"
                 )
-                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4)
-                    .fallbackToDestructiveMigration(dropAllTables = true)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .build()
                     .also {
                         INSTANCE = it
@@ -146,4 +199,3 @@ abstract class SwiftWebDatabase : RoomDatabase() {
         }
     }
 }
-

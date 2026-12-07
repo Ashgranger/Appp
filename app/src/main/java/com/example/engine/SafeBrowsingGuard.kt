@@ -2,6 +2,7 @@ package com.example.engine
 
 import android.net.Uri
 import android.webkit.WebViewClient
+import java.net.IDN
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.min
@@ -68,15 +69,30 @@ object SafeBrowsingGuard {
         "jupiter" to setOf("jup.ag"),
         "raydium" to setOf("raydium.io"),
         "revoke" to setOf("revoke.cash"),
-        "paypal" to setOf("paypal.com"),
-        "google" to setOf("google.com", "google.co.in", "google.co.uk", "googleapis.com"),
+        "paypal" to setOf("paypal.com", "paypal.me", "paypal.co.uk", "paypal.de", "paypal.fr", "paypal.ca", "paypal.com.au"),
+        "google" to setOf(
+            "google.com", "google.co.in", "google.co.uk", "google.de", "google.fr", "google.ca",
+            "google.co.jp", "google.com.au", "google.com.br", "google.es", "google.it", "google.nl",
+            "googleapis.com", "googleusercontent.com", "gstatic.com"
+        ),
         "apple" to setOf("apple.com", "icloud.com"),
         "microsoft" to setOf("microsoft.com", "live.com", "office.com", "outlook.com"),
-        "amazon" to setOf("amazon.com", "amazon.in", "amazon.co.uk", "aws.amazon.com"),
+        "amazon" to setOf(
+            "amazon.com", "amazon.in", "amazon.co.uk", "amazon.de", "amazon.fr", "amazon.ca",
+            "amazon.co.jp", "amazon.com.au", "amazon.es", "amazon.it", "amazon.nl", "amazon.com.br",
+            "amazon.sg", "amazon.ae", "aws.amazon.com"
+        ),
         "netflix" to setOf("netflix.com"),
         "instagram" to setOf("instagram.com"),
         "facebook" to setOf("facebook.com"),
         "whatsapp" to setOf("whatsapp.com")
+    )
+
+    private val OFFICIAL_MULTI_REGION_BRANDS = setOf("google", "amazon", "paypal", "ebay")
+    private val STANDARD_COUNTRY_TLDS = setOf(
+        "de", "fr", "it", "es", "nl", "be", "ch", "at", "se", "no", "dk", "fi", "pl", "pt", "ie",
+        "ca", "au", "nz", "jp", "kr", "sg", "in", "br", "mx", "ar", "cl", "ae", "sa", "tr", "za",
+        "co.uk", "co.in", "co.jp", "co.kr", "co.nz", "co.za", "com.au", "com.br", "com.mx", "com.sg", "com.tr"
     )
 
     private val DRAINER_KEYWORDS = listOf(
@@ -110,7 +126,8 @@ object SafeBrowsingGuard {
 
     fun evaluateUrl(url: String): SafeBrowsingThreatInfo? {
         val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return null
-        val rawHost = uri.host?.lowercase(Locale.ROOT).orEmpty()
+        // Strip trailing FQDN dots (e.g. "metamask-wallet-sync.com.") so trailing-dot URLs cannot bypass rules
+        val rawHost = uri.host?.lowercase(Locale.ROOT)?.trim()?.trimEnd('.').orEmpty()
         if (rawHost.isBlank()) return null
         val host = rawHost.removePrefix("www.")
         val baseDomain = extractRegistrableDomain(host)
@@ -143,9 +160,7 @@ object SafeBrowsingGuard {
         }
 
         // 3. Wallet-drainer / fake airdrop / seed-phrase harvester patterns (skip official trusted domains)
-        val isTrustedBrandDomain = PROTECTED_BRANDS.values.any { trustedSet ->
-            baseDomain in trustedSet || host in trustedSet
-        }
+        val isTrustedBrandDomain = isOfficialBrandDomain(host, baseDomain)
         if (!isTrustedBrandDomain) {
             val matchedDrainer = DRAINER_KEYWORDS.firstOrNull { kw ->
                 host.contains(kw) || pathAndQuery.contains(kw)
@@ -182,11 +197,12 @@ object SafeBrowsingGuard {
             }
 
             // 4. Lookalike / typosquatting domain detector (Levenshtein distance 1–2 + homoglyph normalization)
-            val sld = baseDomain.substringBefore('.')
+            val unicodeBase = runCatching { IDN.toUnicode(baseDomain) }.getOrDefault(baseDomain).lowercase(Locale.ROOT)
+            val sld = unicodeBase.substringBefore('.')
             val normalizedSld = normalizeConfusables(sld)
             if (sld.length >= 4) {
                 for ((brand, officialDomains) in PROTECTED_BRANDS) {
-                    if (baseDomain in officialDomains || host in officialDomains) continue
+                    if (isOfficialBrandMatch(host, baseDomain, brand, officialDomains)) continue
                     if (normalizedSld == brand && sld != brand) {
                         return lookalikeThreat(url, baseDomain, brand, officialDomains.first())
                     }
@@ -197,7 +213,11 @@ object SafeBrowsingGuard {
                             return lookalikeThreat(url, baseDomain, brand, officialDomains.first())
                         }
                     }
-                    if (host.contains("$brand.") && !officialDomains.any { host == it || host.endsWith(".$it") }) {
+                    // Catch brand-as-subdomain phishing like paypal.evil.com, but allow official ccTLD domains
+                    val labels = host.split('.')
+                    val baseLabels = baseDomain.split('.')
+                    val subdomainLabels = if (labels.size > baseLabels.size) labels.dropLast(baseLabels.size) else emptyList()
+                    if (brand in subdomainLabels) {
                         return lookalikeThreat(url, baseDomain, brand, officialDomains.first())
                     }
                 }
@@ -216,16 +236,26 @@ object SafeBrowsingGuard {
             )
         }
 
-        // 6. Punycode / IDN homograph impersonation
+        // 6. Punycode / IDN mixed-script or brand-homograph impersonation (allows legitimate single-script IDNs like münchen.de)
         if (rawHost.contains("xn--")) {
-            return SafeBrowsingThreatInfo(
-                url = url,
-                title = "This contract or site is flagged",
-                description = "This domain uses internationalized punycode characters ($rawHost) often used in lookalike phishing and crypto scam domains.",
-                badge = "Lookalike Homograph Shield",
-                isCryptoOrScam = true,
-                flaggedReason = "Internationalized punycode lookalike host ($rawHost)."
-            )
+            val decodedHost = runCatching { IDN.toUnicode(rawHost) }.getOrDefault(rawHost)
+            val decodedSld = extractRegistrableDomain(decodedHost.removePrefix("www.")).substringBefore('.')
+            val normalizedDecodedSld = normalizeConfusables(decodedSld)
+            val hasMixedScript = hasSuspiciousMixedScripts(decodedHost)
+            val mimicsProtectedBrand = PROTECTED_BRANDS.keys.any { brand ->
+                normalizedDecodedSld == brand ||
+                    (abs(normalizedDecodedSld.length - brand.length) <= 1 && levenshtein(normalizedDecodedSld, brand) <= 1)
+            }
+            if (hasMixedScript || mimicsProtectedBrand) {
+                return SafeBrowsingThreatInfo(
+                    url = url,
+                    title = "This contract or site is flagged",
+                    description = "This domain uses mixed-script or lookalike internationalized characters ($rawHost) commonly used in homograph phishing attacks.",
+                    badge = "Lookalike Homograph Shield",
+                    isCryptoOrScam = true,
+                    flaggedReason = "Deceptive internationalized homograph host ($rawHost)."
+                )
+            }
         }
 
         // 7. Generic phishing keyword heuristics
@@ -309,11 +339,59 @@ object SafeBrowsingGuard {
         }
     }
 
+    private fun isOfficialBrandDomain(host: String, baseDomain: String): Boolean {
+        return PROTECTED_BRANDS.entries.any { (brand, officialDomains) ->
+            isOfficialBrandMatch(host, baseDomain, brand, officialDomains)
+        }
+    }
+
+    private fun isOfficialBrandMatch(
+        host: String,
+        baseDomain: String,
+        brand: String,
+        officialDomains: Set<String>
+    ): Boolean {
+        if (baseDomain in officialDomains || host in officialDomains) return true
+        if (officialDomains.any { host.endsWith(".$it") }) return true
+        if (brand in OFFICIAL_MULTI_REGION_BRANDS) {
+            val sld = baseDomain.substringBefore('.')
+            val tld = baseDomain.substringAfter('.', "")
+            if (sld == brand && tld in STANDARD_COUNTRY_TLDS) return true
+        }
+        return false
+    }
+
+    private fun hasSuspiciousMixedScripts(unicodeHost: String): Boolean {
+        for (label in unicodeHost.split('.')) {
+            var hasLatin = false
+            var hasCyrillic = false
+            var hasGreek = false
+            for (ch in label) {
+                if (!ch.isLetter()) continue
+                val block = Character.UnicodeBlock.of(ch)
+                when {
+                    block == Character.UnicodeBlock.BASIC_LATIN ||
+                        block == Character.UnicodeBlock.LATIN_1_SUPPLEMENT ||
+                        block == Character.UnicodeBlock.LATIN_EXTENDED_A ||
+                        block == Character.UnicodeBlock.LATIN_EXTENDED_B -> hasLatin = true
+                    block == Character.UnicodeBlock.CYRILLIC ||
+                        block == Character.UnicodeBlock.CYRILLIC_SUPPLEMENTARY -> hasCyrillic = true
+                    block == Character.UnicodeBlock.GREEK ||
+                        block == Character.UnicodeBlock.GREEK_EXTENDED -> hasGreek = true
+                }
+            }
+            if ((hasLatin && hasCyrillic) || (hasLatin && hasGreek) || (hasCyrillic && hasGreek)) {
+                return true
+            }
+        }
+        return false
+    }
+
     private fun extractRegistrableDomain(host: String): String {
         val parts = host.split('.').filter { it.isNotBlank() }
         if (parts.size <= 2) return host
         val lastTwo = "${parts[parts.size - 2]}.${parts.last()}"
-        val commonTwoPartTlds = setOf("co.uk", "co.in", "com.au", "co.jp", "com.br", "org.uk")
+        val commonTwoPartTlds = setOf("co.uk", "co.in", "com.au", "co.jp", "com.br", "org.uk", "co.kr", "co.nz", "com.mx", "com.sg")
         return if (lastTwo in commonTwoPartTlds && parts.size >= 3) {
             "${parts[parts.size - 3]}.$lastTwo"
         } else {
@@ -322,8 +400,38 @@ object SafeBrowsingGuard {
     }
 
     private fun normalizeConfusables(input: String): String {
-        return input
-            .lowercase(Locale.ROOT)
+        val mapped = buildString(input.length) {
+            for (ch in input.lowercase(Locale.ROOT)) {
+                append(
+                    when (ch) {
+                        // Cyrillic homoglyphs
+                        '\u0430' -> 'a' // а
+                        '\u0435' -> 'e' // е
+                        '\u043E' -> 'o' // о
+                        '\u0440' -> 'p' // р
+                        '\u0441' -> 'c' // с
+                        '\u0443' -> 'y' // у
+                        '\u0445' -> 'x' // х
+                        '\u0456' -> 'i' // і
+                        '\u0458' -> 'j' // ј
+                        '\u0455' -> 's' // ѕ
+                        '\u0475' -> 'v' // ѵ
+                        '\u043A' -> 'k' // к
+                        // Greek homoglyphs
+                        '\u03B1' -> 'a' // α
+                        '\u03BF' -> 'o' // ο
+                        '\u03B5' -> 'e' // ε
+                        '\u03C1' -> 'p' // ρ
+                        '\u03BD' -> 'v' // ν
+                        '\u03B9' -> 'i' // ι
+                        '\u03BA' -> 'k' // κ
+                        '\u03C4' -> 't' // τ
+                        else -> ch
+                    }
+                )
+            }
+        }
+        return mapped
             .replace("rn", "m")
             .replace("vv", "w")
             .replace('0', 'o')

@@ -2,6 +2,7 @@ package com.example
 
 import com.example.data.BrowserPreferencesState
 import com.example.data.ThemeMode
+import com.example.data.ToolbarShortcutAction
 import com.example.engine.NewsCategory
 import com.example.engine.NewsFeedService
 import com.example.engine.SearchSuggestionService
@@ -18,10 +19,12 @@ class ExampleUnitTest {
   }
 
   @Test
-  fun defaultPreferences_useAmoledBlackAndLiveSuggestions() {
+  fun defaultPreferences_useSystemThemeCleanToolbarAndLiveSuggestions() {
     val defaults = BrowserPreferencesState()
-    assertEquals(ThemeMode.AMOLED, defaults.themeMode)
+    assertEquals(ThemeMode.SYSTEM, defaults.themeMode)
+    assertEquals(ToolbarShortcutAction.NONE, defaults.toolbarQuickAction1)
     assertTrue(defaults.searchSuggestionsEnabled)
+    assertTrue(defaults.analyticsEnabled)
   }
 
   @Test
@@ -41,13 +44,13 @@ class ExampleUnitTest {
   }
 
   @Test
-  fun newsFeedService_parsesRssItemsImagesAndRelativeTime() {
+  fun newsFeedService_parsesRssItemsNumericEntitiesUniqueIdsAndRelativeTime() {
     val sampleRss = """
       <?xml version="1.0" encoding="UTF-8"?>
       <rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/">
         <channel>
           <item>
-            <title>Major Discovery in Quantum Computing - Tech Daily</title>
+            <title>Major Discovery in Quantum&#8217;s Future &#x2014; Tech - Tech Daily</title>
             <link>https://example.com/quantum-news</link>
             <description>&lt;p&gt;Researchers achieved a new milestone &amp;amp; published results.&lt;/p&gt;</description>
             <source>Tech Daily</source>
@@ -65,7 +68,8 @@ class ExampleUnitTest {
     val parsed = NewsFeedService.parseRssXml(sampleRss, NewsCategory.TECH)
     assertEquals(1, parsed.size)
     val article = parsed.first()
-    assertEquals("Major Discovery in Quantum Computing", article.title)
+    assertEquals("TECH_https://example.com/quantum-news", article.id)
+    assertEquals("Major Discovery in Quantum\u2019s Future \u2014 Tech", article.title)
     assertEquals("Tech Daily", article.source)
     assertEquals("Researchers achieved a new milestone & published results.", article.summary)
     assertEquals("https://ichef.bbci.co.uk/ace/standard/800/cpsprodpb/photo.jpg", article.imageUrl)

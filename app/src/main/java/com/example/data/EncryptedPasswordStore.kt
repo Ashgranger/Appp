@@ -2,17 +2,22 @@ package com.example.data
 
 import android.content.Context
 import android.content.SharedPreferences
-import android.os.Build
+import android.net.Uri
+import android.util.Log
+import androidx.annotation.VisibleForTesting
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
-import com.example.engine.SwiftShieldEngine
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
+import java.security.GeneralSecurityException
+import java.security.KeyStore
 import java.security.SecureRandom
+import java.util.Locale
 import java.util.UUID
+import javax.crypto.AEADBadTagException
 
 data class SavedCredential(
     val id: String = UUID.randomUUID().toString(),
@@ -27,45 +32,139 @@ data class SavedCredential(
 /**
  * Local-only encrypted password manager backed by Android's EncryptedSharedPreferences
  * (MasterKey AES-256-GCM with AES-256-SIV key encryption and AES-256-GCM value encryption).
- * Credentials never leave the device.
+ *
+ * Security guarantees:
+ * - Credentials never leave the device.
+ * - Fails closed when Android Keystore is unavailable or corrupted: NEVER falls back to
+ *   plaintext disk SharedPreferences and NEVER silently wipes the vault or master key.
+ * - Vault reset only occurs via explicit user confirmation ([resetCorruptedVault]).
  */
-class EncryptedPasswordStore(context: Context) {
+class EncryptedPasswordStore private constructor(
+    context: Context,
+    private val injectedTestPrefs: SharedPreferences?,
+    @Suppress("UNUSED_PARAMETER") internalMarker: Unit
+) {
 
-    private val prefs: SharedPreferences = createEncryptedPrefs(context.applicationContext)
+    constructor(context: Context) : this(context, null, Unit)
 
-    private val _credentialsFlow = MutableStateFlow<List<SavedCredential>>(loadCredentials())
+    @VisibleForTesting
+    internal constructor(context: Context, testPrefs: SharedPreferences) :
+        this(context, testPrefs, Unit)
+
+    private val appContext: Context = context.applicationContext
+
+    @Volatile
+    private var prefs: SharedPreferences? = null
+
+    private val _vaultErrorFlow = MutableStateFlow<String?>(null)
+    val vaultErrorFlow: StateFlow<String?> = _vaultErrorFlow.asStateFlow()
+
+    private val _isVaultCorruptedFlow = MutableStateFlow(false)
+    val isVaultCorruptedFlow: StateFlow<Boolean> = _isVaultCorruptedFlow.asStateFlow()
+
+    private val _credentialsFlow = MutableStateFlow<List<SavedCredential>>(emptyList())
     val credentialsFlow: StateFlow<List<SavedCredential>> = _credentialsFlow.asStateFlow()
 
-    private val _neverSaveHostsFlow = MutableStateFlow<Set<String>>(loadNeverSaveHosts())
+    private val _neverSaveHostsFlow = MutableStateFlow<Set<String>>(emptySet())
     val neverSaveHostsFlow: StateFlow<Set<String>> = _neverSaveHostsFlow.asStateFlow()
 
+    val isVaultAvailable: Boolean
+        get() = prefs != null
+
+    init {
+        retryUnlock()
+    }
+
+    /**
+     * Attempts to unlock the encrypted vault without deleting any persisted data.
+     * Safe to invoke after transient Android Keystore errors or Direct Boot unlock.
+     */
+    @Synchronized
+    fun retryUnlock(): Boolean {
+        val result = runCatching {
+            injectedTestPrefs ?: buildEncryptedPrefs(appContext)
+        }
+        return result.fold(
+            onSuccess = { opened ->
+                prefs = opened
+                _vaultErrorFlow.value = null
+                _isVaultCorruptedFlow.value = false
+                _credentialsFlow.value = loadCredentials(opened)
+                _neverSaveHostsFlow.value = loadNeverSaveHosts(opened)
+                true
+            },
+            onFailure = { err ->
+                Log.e(TAG, "Encrypted password vault unavailable; failing closed without wiping data", err)
+                prefs = null
+                val corrupted = isLikelyCorruptionError(err)
+                _isVaultCorruptedFlow.value = corrupted
+                _vaultErrorFlow.value = if (corrupted) {
+                    "Encrypted vault key could not be verified. Password saving is paused to protect your data. Retry or reset the vault if this persists."
+                } else {
+                    "Device secure storage is temporarily unavailable. Password saving is paused until Android Keystore unlocks."
+                }
+                _credentialsFlow.value = emptyList()
+                _neverSaveHostsFlow.value = emptySet()
+                false
+            }
+        )
+    }
+
+    /**
+     * Explicitly resets a corrupted vault after user confirmation.
+     * Clears the unreadable encrypted prefs file and recreates a fresh Keystore-backed vault.
+     */
+    @Synchronized
+    fun resetCorruptedVault(): Boolean {
+        if (injectedTestPrefs != null) {
+            injectedTestPrefs.edit().clear().apply()
+            return retryUnlock()
+        }
+        runCatching { appContext.deleteSharedPreferences(VAULT_PREFS_NAME) }
+        runCatching {
+            val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE)
+            keyStore.load(null)
+            if (keyStore.containsAlias(MasterKey.DEFAULT_MASTER_KEY_ALIAS)) {
+                keyStore.deleteEntry(MasterKey.DEFAULT_MASTER_KEY_ALIAS)
+            }
+        }
+        return retryUnlock()
+    }
+
     fun findForHost(hostOrUrl: String): List<SavedCredential> {
-        val norm = SwiftShieldEngine.normalizeHost(hostOrUrl)
-        if (norm.isBlank()) return emptyList()
+        if (prefs == null) return emptyList()
+        val exactHost = normalizeExactHost(hostOrUrl)
+        if (exactHost.isBlank()) return emptyList()
         return _credentialsFlow.value.filter { cred ->
-            cred.host.equals(norm, ignoreCase = true)
+            val credHost = normalizeExactHost(cred.originUrl.ifBlank { cred.host })
+            credHost.equals(exactHost, ignoreCase = true)
         }
     }
 
     fun isHostNeverSave(hostOrUrl: String): Boolean {
-        val norm = SwiftShieldEngine.normalizeHost(hostOrUrl)
-        return norm.isNotBlank() && norm in _neverSaveHostsFlow.value
+        if (prefs == null) return false
+        val exactHost = normalizeExactHost(hostOrUrl)
+        return exactHost.isNotBlank() && exactHost in _neverSaveHostsFlow.value
     }
 
     fun hasExactCredential(hostOrUrl: String, username: String, password: String): Boolean {
-        val norm = SwiftShieldEngine.normalizeHost(hostOrUrl)
-        return _credentialsFlow.value.any {
-            it.host.equals(norm, ignoreCase = true) &&
-                it.username.equals(username.trim(), ignoreCase = true) &&
-                it.password == password
+        if (prefs == null) return false
+        val exactHost = normalizeExactHost(hostOrUrl)
+        return _credentialsFlow.value.any { cred ->
+            val credHost = normalizeExactHost(cred.originUrl.ifBlank { cred.host })
+            credHost.equals(exactHost, ignoreCase = true) &&
+                cred.username.equals(username.trim(), ignoreCase = true) &&
+                cred.password == password
         }
     }
 
     fun hasUsernameForHost(hostOrUrl: String, username: String): Boolean {
-        val norm = SwiftShieldEngine.normalizeHost(hostOrUrl)
-        return _credentialsFlow.value.any {
-            it.host.equals(norm, ignoreCase = true) &&
-                it.username.equals(username.trim(), ignoreCase = true)
+        if (prefs == null) return false
+        val exactHost = normalizeExactHost(hostOrUrl)
+        return _credentialsFlow.value.any { cred ->
+            val credHost = normalizeExactHost(cred.originUrl.ifBlank { cred.host })
+            credHost.equals(exactHost, ignoreCase = true) &&
+                cred.username.equals(username.trim(), ignoreCase = true)
         }
     }
 
@@ -76,32 +175,36 @@ class EncryptedPasswordStore(context: Context) {
         username: String,
         password: String,
         existingId: String? = null
-    ): SavedCredential {
-        val normHost = SwiftShieldEngine.normalizeHost(hostOrUrl).ifBlank {
-            SwiftShieldEngine.normalizeHost(originUrl)
+    ): SavedCredential? {
+        val activePrefs = prefs ?: return null
+        val exactHost = normalizeExactHost(originUrl).ifBlank {
+            normalizeExactHost(hostOrUrl)
         }
+        if (exactHost.isBlank()) return null
         val cleanUser = username.trim()
         val now = System.currentTimeMillis()
         val current = _credentialsFlow.value.toMutableList()
 
-        val matchIdx = current.indexOfFirst {
-            (existingId != null && it.id == existingId) ||
-                (it.host.equals(normHost, ignoreCase = true) && it.username.equals(cleanUser, ignoreCase = true))
+        val matchIdx = current.indexOfFirst { cred ->
+            val credHost = normalizeExactHost(cred.originUrl.ifBlank { cred.host })
+            (existingId != null && cred.id == existingId) ||
+                (credHost.equals(exactHost, ignoreCase = true) && cred.username.equals(cleanUser, ignoreCase = true))
         }
 
+        val resolvedOriginUrl = originUrl.trim().ifBlank { "https://$exactHost" }
         val saved = if (matchIdx >= 0) {
             val prev = current[matchIdx]
             prev.copy(
-                host = normHost,
-                originUrl = originUrl.ifBlank { prev.originUrl },
+                host = exactHost,
+                originUrl = resolvedOriginUrl.ifBlank { prev.originUrl },
                 username = cleanUser,
                 password = password,
                 updatedAt = now
             ).also { current[matchIdx] = it }
         } else {
             SavedCredential(
-                host = normHost,
-                originUrl = originUrl.ifBlank { "https://$normHost" },
+                host = exactHost,
+                originUrl = resolvedOriginUrl,
                 username = cleanUser,
                 password = password,
                 createdAt = now,
@@ -110,53 +213,66 @@ class EncryptedPasswordStore(context: Context) {
         }
 
         val sorted = current.sortedByDescending { it.updatedAt }
-        persistCredentials(sorted)
+        if (!persistCredentials(activePrefs, sorted)) {
+            return null
+        }
         _credentialsFlow.value = sorted
         return saved
     }
 
     @Synchronized
-    fun deleteCredential(id: String) {
+    fun deleteCredential(id: String): Boolean {
+        val activePrefs = prefs ?: return false
         val updated = _credentialsFlow.value.filterNot { it.id == id }
-        persistCredentials(updated)
+        if (!persistCredentials(activePrefs, updated)) return false
         _credentialsFlow.value = updated
+        return true
     }
 
     @Synchronized
-    fun clearAllCredentials() {
-        persistCredentials(emptyList())
+    fun clearAllCredentials(): Boolean {
+        val activePrefs = prefs ?: return false
+        if (!persistCredentials(activePrefs, emptyList())) return false
         _credentialsFlow.value = emptyList()
+        return true
     }
 
     @Synchronized
-    fun addNeverSaveHost(hostOrUrl: String) {
-        val norm = SwiftShieldEngine.normalizeHost(hostOrUrl)
-        if (norm.isBlank()) return
-        val updated = _neverSaveHostsFlow.value + norm
-        persistNeverSaveHosts(updated)
+    fun addNeverSaveHost(hostOrUrl: String): Boolean {
+        val activePrefs = prefs ?: return false
+        val exactHost = normalizeExactHost(hostOrUrl)
+        if (exactHost.isBlank()) return false
+        val updated = _neverSaveHostsFlow.value + exactHost
+        if (!persistNeverSaveHosts(activePrefs, updated)) return false
         _neverSaveHostsFlow.value = updated
+        return true
     }
 
     @Synchronized
-    fun removeNeverSaveHost(host: String) {
-        val norm = SwiftShieldEngine.normalizeHost(host)
-        val updated = _neverSaveHostsFlow.value - norm
-        persistNeverSaveHosts(updated)
+    fun removeNeverSaveHost(host: String): Boolean {
+        val activePrefs = prefs ?: return false
+        val exactHost = normalizeExactHost(host)
+        val updated = _neverSaveHostsFlow.value - exactHost
+        if (!persistNeverSaveHosts(activePrefs, updated)) return false
         _neverSaveHostsFlow.value = updated
+        return true
     }
 
-    private fun loadCredentials(): List<SavedCredential> {
-        val raw = runCatching { prefs.getString(KEY_CREDENTIALS_JSON, null) }.getOrNull() ?: return emptyList()
+    private fun loadCredentials(activePrefs: SharedPreferences): List<SavedCredential> {
+        val raw = runCatching { activePrefs.getString(KEY_CREDENTIALS_JSON, null) }.getOrNull() ?: return emptyList()
         return runCatching {
             val arr = JSONArray(raw)
             val list = ArrayList<SavedCredential>(arr.length())
             for (i in 0 until arr.length()) {
                 val obj = arr.getJSONObject(i)
+                val origin = obj.optString("originUrl")
+                val storedHost = obj.optString("host")
+                val exactHost = normalizeExactHost(origin).ifBlank { normalizeExactHost(storedHost) }
                 list.add(
                     SavedCredential(
                         id = obj.optString("id").ifBlank { UUID.randomUUID().toString() },
-                        host = obj.optString("host"),
-                        originUrl = obj.optString("originUrl"),
+                        host = exactHost.ifBlank { storedHost },
+                        originUrl = origin.ifBlank { if (exactHost.isNotBlank()) "https://$exactHost" else "" },
                         username = obj.optString("username"),
                         password = obj.optString("password"),
                         createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
@@ -168,7 +284,7 @@ class EncryptedPasswordStore(context: Context) {
         }.getOrDefault(emptyList())
     }
 
-    private fun persistCredentials(list: List<SavedCredential>) {
+    private fun persistCredentials(activePrefs: SharedPreferences, list: List<SavedCredential>): Boolean {
         val arr = JSONArray()
         for (cred in list) {
             arr.put(
@@ -183,23 +299,54 @@ class EncryptedPasswordStore(context: Context) {
                 }
             )
         }
-        runCatching { prefs.edit().putString(KEY_CREDENTIALS_JSON, arr.toString()).apply() }
+        return runCatching {
+            activePrefs.edit().putString(KEY_CREDENTIALS_JSON, arr.toString()).apply()
+            true
+        }.getOrDefault(false)
     }
 
-    private fun loadNeverSaveHosts(): Set<String> {
+    private fun loadNeverSaveHosts(activePrefs: SharedPreferences): Set<String> {
         return runCatching {
-            prefs.getStringSet(KEY_NEVER_SAVE_HOSTS, emptySet())?.toSet() ?: emptySet()
+            activePrefs.getStringSet(KEY_NEVER_SAVE_HOSTS, emptySet())
+                ?.mapNotNull { normalizeExactHost(it).takeIf(String::isNotBlank) }
+                ?.toSet()
+                ?: emptySet()
         }.getOrDefault(emptySet())
     }
 
-    private fun persistNeverSaveHosts(hosts: Set<String>) {
-        runCatching { prefs.edit().putStringSet(KEY_NEVER_SAVE_HOSTS, hosts).apply() }
+    private fun persistNeverSaveHosts(activePrefs: SharedPreferences, hosts: Set<String>): Boolean {
+        return runCatching {
+            activePrefs.edit().putStringSet(KEY_NEVER_SAVE_HOSTS, hosts).apply()
+            true
+        }.getOrDefault(false)
     }
 
     companion object {
+        private const val TAG = "EncryptedPasswordStore"
+        private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val VAULT_PREFS_NAME = "swiftweb_encrypted_passwords"
         private const val KEY_CREDENTIALS_JSON = "credentials_json_v1"
         private const val KEY_NEVER_SAVE_HOSTS = "never_save_hosts_v1"
+
+        /**
+         * Extracts the exact lowercase hostname (preserving `www.` and subdomains) so
+         * credential lookup and strict HTTPS origin autofill matching are always 1:1 consistent.
+         */
+        fun normalizeExactHost(hostOrUrl: String): String {
+            val trimmed = hostOrUrl.trim()
+            if (trimmed.isEmpty()) return ""
+            val withScheme = if (trimmed.contains("://")) trimmed else "https://$trimmed"
+            val parsedHost = runCatching { Uri.parse(withScheme).host }.getOrNull()
+            val candidate = parsedHost
+                ?.takeIf { it.isNotBlank() }
+                ?: trimmed
+                    .substringAfter("://", trimmed)
+                    .substringBefore('/')
+                    .substringBefore('?')
+                    .substringBefore('#')
+                    .substringBefore(':')
+            return candidate.lowercase(Locale.ROOT).trim().trimEnd('.')
+        }
 
         private fun buildEncryptedPrefs(context: Context): SharedPreferences {
             val masterKey = MasterKey.Builder(context)
@@ -214,83 +361,22 @@ class EncryptedPasswordStore(context: Context) {
             )
         }
 
-        private fun createEncryptedPrefs(context: Context): SharedPreferences {
-            return runCatching {
-                buildEncryptedPrefs(context)
-            }.getOrElse {
-                if (Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) {
-                    // Fallback strictly for headless JVM/Robolectric unit tests lacking AndroidKeyStore
-                    return context.getSharedPreferences("${VAULT_PREFS_NAME}_test_fallback", Context.MODE_PRIVATE)
-                }
-                // On real devices, attempt one clean recovery of a corrupted keyset before falling back
-                // to volatile in-memory storage (never persist credentials to plaintext disk files).
-                runCatching {
-                    context.deleteSharedPreferences(VAULT_PREFS_NAME)
-                    buildEncryptedPrefs(context)
-                }.getOrElse {
-                    VolatileInMemorySharedPreferences()
-                }
-            }
-        }
-
-        private class VolatileInMemorySharedPreferences : SharedPreferences {
-            private val values = java.util.concurrent.ConcurrentHashMap<String, Any>()
-
-            override fun getAll(): MutableMap<String, *> = HashMap(values)
-            override fun getString(key: String?, defValue: String?): String? =
-                (key?.let { values[it] } as? String) ?: defValue
-            @Suppress("UNCHECKED_CAST")
-            override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? =
-                (key?.let { values[it] } as? Set<String>)?.toMutableSet() ?: defValues
-            override fun getInt(key: String?, defValue: Int): Int =
-                (key?.let { values[it] } as? Int) ?: defValue
-            override fun getLong(key: String?, defValue: Long): Long =
-                (key?.let { values[it] } as? Long) ?: defValue
-            override fun getFloat(key: String?, defValue: Float): Float =
-                (key?.let { values[it] } as? Float) ?: defValue
-            override fun getBoolean(key: String?, defValue: Boolean): Boolean =
-                (key?.let { values[it] } as? Boolean) ?: defValue
-            override fun contains(key: String?): Boolean = key != null && values.containsKey(key)
-            override fun registerOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
-            override fun unregisterOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
-
-            override fun edit(): SharedPreferences.Editor = object : SharedPreferences.Editor {
-                private val pending = LinkedHashMap<String, Any?>()
-                private var clearAll = false
-
-                override fun putString(key: String?, value: String?): SharedPreferences.Editor = apply {
-                    if (key != null) pending[key] = value
-                }
-                override fun putStringSet(key: String?, valuesSet: MutableSet<String>?): SharedPreferences.Editor = apply {
-                    if (key != null) pending[key] = valuesSet?.toSet()
-                }
-                override fun putInt(key: String?, value: Int): SharedPreferences.Editor = apply {
-                    if (key != null) pending[key] = value
-                }
-                override fun putLong(key: String?, value: Long): SharedPreferences.Editor = apply {
-                    if (key != null) pending[key] = value
-                }
-                override fun putFloat(key: String?, value: Float): SharedPreferences.Editor = apply {
-                    if (key != null) pending[key] = value
-                }
-                override fun putBoolean(key: String?, value: Boolean): SharedPreferences.Editor = apply {
-                    if (key != null) pending[key] = value
-                }
-                override fun remove(key: String?): SharedPreferences.Editor = apply {
-                    if (key != null) pending[key] = null
-                }
-                override fun clear(): SharedPreferences.Editor = apply { clearAll = true }
-                override fun commit(): Boolean {
-                    apply()
+        private fun isLikelyCorruptionError(error: Throwable): Boolean {
+            var current: Throwable? = error
+            var depth = 0
+            while (current != null && depth < 12) {
+                if (current is AEADBadTagException) return true
+                val className = current.javaClass.name
+                if (className.contains("InvalidProtocolBufferException", ignoreCase = true) ||
+                    className.contains("BadPaddingException", ignoreCase = true) ||
+                    (current is GeneralSecurityException && current.message?.contains("decryption failed", ignoreCase = true) == true)
+                ) {
                     return true
                 }
-                override fun apply() {
-                    if (clearAll) values.clear()
-                    pending.forEach { (k, v) ->
-                        if (v == null) values.remove(k) else values[k] = v
-                    }
-                }
+                current = current.cause
+                depth++
             }
+            return false
         }
 
         fun generateStrongPassword(

@@ -17,6 +17,7 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.util.Rational
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -35,6 +36,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import com.example.data.ThemeMode
 import com.example.engine.BrowserMediaCommand
 import com.example.engine.BrowserMediaHub
@@ -43,8 +45,12 @@ import com.example.localization.LocalAppStrings
 import com.example.localization.appStringsFor
 import com.example.ui.BrowserRootScreen
 import com.example.ui.theme.SwiftWebTheme
+import com.example.viewmodel.ActiveBottomSheet
 import com.example.viewmodel.ActiveOverlay
 import com.example.viewmodel.BrowserViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.util.Locale
 
@@ -74,7 +80,9 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         registerPipReceiver()
-        handleIncomingIntent(intent)
+        if (savedInstanceState == null) {
+            handleIncomingIntent(intent)
+        }
 
         setContent {
             val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -82,6 +90,17 @@ class MainActivity : ComponentActivity() {
             val mediaState by BrowserMediaHub.stateFlow.collectAsStateWithLifecycle()
             val isIncognito = state.activeTab?.isIncognito == true ||
                 (state.activeOverlay == ActiveOverlay.TAB_SWITCHER && state.tabSwitcherIncognitoSegment)
+            val protectScreenContent = isIncognito ||
+                state.activeOverlay == ActiveOverlay.PASSWORDS ||
+                state.activeSheet == ActiveBottomSheet.SAVE_PASSWORD
+
+            LaunchedEffect(protectScreenContent) {
+                if (protectScreenContent) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                }
+            }
             val configuration = LocalConfiguration.current
             val selectedLanguage = remember(state.preferences.appLanguageTag) {
                 AppLanguage.fromTag(state.preferences.appLanguageTag)
@@ -376,7 +395,7 @@ class MainActivity : ComponentActivity() {
             Intent.ACTION_VIEW -> {
                 val uri = intent.data
                 val scheme = uri?.scheme?.lowercase(Locale.ROOT)
-                if (uri != null && (scheme == "content" || scheme == "file")) {
+                if (uri != null && scheme == "content") {
                     openLocalHtmlUri(uri)
                 } else if (uri != null && (scheme == "http" || scheme == "https")) {
                     val incomingUrl = intent.dataString
@@ -389,27 +408,47 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openLocalHtmlUri(uri: Uri) {
-        val maxBytes = 2 * 1024 * 1024 // 2 MB cap to guard memory
-        val html = runCatching {
-            contentResolver.openInputStream(uri)?.use { input ->
-                val out = ByteArrayOutputStream()
-                val buffer = ByteArray(8192)
-                var total = 0
-                while (total < maxBytes) {
-                    val read = input.read(buffer, 0, minOf(buffer.size, maxBytes - total))
-                    if (read <= 0) break
-                    out.write(buffer, 0, read)
-                    total += read
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                val resolvedMimeType = runCatching { contentResolver.getType(uri) }.getOrNull()
+                val isSafeHtmlUri = com.example.engine.BrowserEngineGuards.isAllowedLocalHtmlIntentUri(
+                    scheme = uri.scheme,
+                    authority = uri.authority,
+                    appPackageName = packageName,
+                    mimeType = resolvedMimeType
+                )
+                if (!isSafeHtmlUri) {
+                    return@withContext Triple(false, "", "")
                 }
-                out.toString(Charsets.UTF_8.name())
+                val maxBytes = 2 * 1024 * 1024 // 2 MB cap to guard memory
+                val html = runCatching {
+                    contentResolver.openInputStream(uri)?.use { input ->
+                        val out = ByteArrayOutputStream()
+                        val buffer = ByteArray(8192)
+                        var total = 0
+                        while (total < maxBytes) {
+                            val read = input.read(buffer, 0, minOf(buffer.size, maxBytes - total))
+                            if (read <= 0) break
+                            out.write(buffer, 0, read)
+                            total += read
+                        }
+                        out.toString(Charsets.UTF_8.name())
+                    }
+                }.getOrNull().orEmpty()
+                val displayName = if (html.isNotBlank()) {
+                    resolveUriDisplayName(uri) ?: uri.lastPathSegment ?: "Local Document"
+                } else {
+                    ""
+                }
+                Triple(true, displayName, html)
             }
-        }.getOrNull()
 
-        if (!html.isNullOrBlank()) {
-            val displayName = resolveUriDisplayName(uri) ?: uri.lastPathSegment ?: "Local Document"
-            viewModel.openLocalHtmlContent(displayName, html)
-        } else {
-            viewModel.showMessage("Could not open local HTML file")
+            val (allowed, displayName, html) = result
+            when {
+                !allowed -> viewModel.showMessage("Blocked unsupported or unsafe local file")
+                html.isNotBlank() -> viewModel.openLocalHtmlContent(displayName, html)
+                else -> viewModel.showMessage("Could not open local HTML file")
+            }
         }
     }
 

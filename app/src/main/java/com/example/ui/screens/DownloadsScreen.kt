@@ -85,8 +85,11 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -689,8 +692,10 @@ fun DownloadsScreen(
     }
 
     inspectedDownload?.let { item ->
-        val fileExists = remember(item.localPath, item.status) {
-            item.localPath.isNotBlank() && File(item.localPath).exists()
+        val fileExists by produceState(initialValue = true, item.localPath, item.status) {
+            value = withContext(Dispatchers.IO) {
+                item.localPath.isNotBlank() && File(item.localPath).exists()
+            }
         }
         val dateFull = remember(item.timestamp) {
             SimpleDateFormat("MMM d, yyyy • h:mm a", Locale.getDefault()).format(Date(item.timestamp))

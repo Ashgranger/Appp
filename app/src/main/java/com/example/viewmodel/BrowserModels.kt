@@ -305,6 +305,8 @@ data class BrowserUiState(
     // Encrypted Local Password Manager & Feedback
     val savedCredentials: List<SavedCredential> = emptyList(),
     val neverSavePasswordHosts: Set<String> = emptySet(),
+    val passwordVaultError: String? = null,
+    val isPasswordVaultCorrupted: Boolean = false,
     val pendingCredentialPrompt: PendingCredentialPrompt? = null,
     val autofillMatchesForActiveTab: List<SavedCredential> = emptyList(),
     val autofillBannerDismissedForHost: String? = null,

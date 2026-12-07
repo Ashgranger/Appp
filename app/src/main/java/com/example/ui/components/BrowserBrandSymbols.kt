@@ -238,14 +238,20 @@ fun FavoriteSiteIcon(
     modifier: Modifier = Modifier
 ) {
     val host = remember(url) {
-        runCatching { Uri.parse(url).host?.removePrefix("www.") }.getOrNull().orEmpty()
+        runCatching { Uri.parse(url).host?.lowercase()?.trim()?.trimEnd('.') }.getOrNull().orEmpty()
     }
-    val identity = remember(host, url) { resolveSiteVisualIdentity(host, url) }
-    val initial = remember(title, host) {
-        (title.trim().firstOrNull() ?: host.firstOrNull() ?: 'W').uppercaseChar().toString()
+    val displayHost = remember(host) { host.removePrefix("www.") }
+    val identity = remember(displayHost, url) { resolveSiteVisualIdentity(displayHost, url) }
+    val initial = remember(title, displayHost) {
+        (title.trim().firstOrNull() ?: displayHost.firstOrNull() ?: 'W').uppercaseChar().toString()
     }
-    val faviconUrl = remember(host) {
-        if (host.isNotBlank()) "https://www.google.com/s2/favicons?domain=$host&sz=128" else null
+    // Never send browsed or internal hosts to a third-party Google favicon proxy.
+    // Fetch direct first-party favicon.ico strictly for public HTTPS hosts; fall back to local emblem/monogram.
+    val faviconUrl = remember(host, url) {
+        val isPublic = host.contains('.') &&
+            !com.example.engine.BrowserEngineGuards.isPrivateOrLoopbackHost(host) &&
+            (url.startsWith("https://", ignoreCase = true) || url.startsWith("http://", ignoreCase = true))
+        if (isPublic) "https://$host/favicon.ico" else null
     }
     val outerCorner = (size * 0.28f).coerceIn(7.dp, 16.dp)
     val plateSize = (size * 0.76f).coerceAtLeast(22.dp)

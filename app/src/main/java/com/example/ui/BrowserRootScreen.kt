@@ -590,11 +590,16 @@ fun BrowserRootScreen(
                                 onOpenOmnibox = { viewModel.openOmnibox() },
                                 onNavigateUrl = { viewModel.navigateActiveTab(it) },
                                 onOpenInNewTab = { url, incognito ->
+                                    val openInBg = state.preferences.openLinksInBackground
                                     viewModel.createNewTab(
                                         url = url,
                                         isIncognito = incognito,
+                                        switchToTab = !openInBg,
                                         parentTabId = activeTab.id
                                     )
+                                    if (openInBg) {
+                                        viewModel.showMessage("Opened in background tab")
+                                    }
                                 },
                                 onSwitchMode = { incognito -> viewModel.switchBrowsingMode(incognito) },
                                 onBurnSession = { viewModel.burnSessionData() },
@@ -670,6 +675,9 @@ fun BrowserRootScreen(
                                 loadProgress = activeTab.progress,
                                 pullToRefreshEnabled = state.preferences.pullToRefreshEnabled,
                                 onRefresh = { viewModel.reloadActiveTab() },
+                                swipeNavigateEnabled = state.preferences.swipeNavigateEnabled,
+                                onSwipeBack = { viewModel.goBack() },
+                                onSwipeForward = { viewModel.goForward() },
                                 modifier = Modifier.fillMaxSize()
                             )
 
@@ -774,6 +782,7 @@ fun BrowserRootScreen(
                     layoutMode = state.effectiveTabLayout,
                     isMultiSelectMode = state.isTabMultiSelectMode,
                     selectedTabIds = state.selectedTabIds,
+                    confirmCloseAllTabs = state.preferences.confirmCloseAllTabs,
                     onSegmentChange = { viewModel.setTabSwitcherSegment(it) },
                     onSearchQueryChange = { viewModel.setTabSearchQuery(it) },
                     onUndoCloseTab = { viewModel.undoCloseTabs() },
@@ -903,6 +912,10 @@ fun BrowserRootScreen(
                 PasswordVaultScreen(
                     credentials = state.savedCredentials,
                     neverSaveHosts = state.neverSavePasswordHosts,
+                    vaultError = state.passwordVaultError,
+                    isVaultCorrupted = state.isPasswordVaultCorrupted,
+                    onRetryUnlock = { viewModel.retryUnlockPasswordVault() },
+                    onResetVault = { viewModel.resetCorruptedPasswordVault() },
                     onSaveCredential = { host, user, pass, existingId ->
                         viewModel.saveManualCredential(host, user, pass, existingId)
                     },
@@ -1097,10 +1110,28 @@ fun BrowserRootScreen(
                         payload = payload,
                         onDismiss = { viewModel.setBottomSheet(ActiveBottomSheet.NONE) },
                         onOpenNewTab = { url ->
-                            viewModel.createNewTab(url = url, isIncognito = false, parentTabId = activeTab.id)
+                            val openInBg = state.preferences.openLinksInBackground
+                            viewModel.createNewTab(
+                                url = url,
+                                isIncognito = false,
+                                switchToTab = !openInBg,
+                                parentTabId = activeTab.id
+                            )
+                            if (openInBg) {
+                                viewModel.showMessage("Opened in background tab")
+                            }
                         },
                         onOpenIncognito = { url ->
-                            viewModel.createNewTab(url = url, isIncognito = true, parentTabId = activeTab.id)
+                            val openInBg = state.preferences.openLinksInBackground
+                            viewModel.createNewTab(
+                                url = url,
+                                isIncognito = true,
+                                switchToTab = !openInBg,
+                                parentTabId = activeTab.id
+                            )
+                            if (openInBg) {
+                                viewModel.showMessage("Opened in private background tab")
+                            }
                         },
                         onDownloadUrl = { url, isImage ->
                             viewModel.startManualDownload(url, if (isImage) "image/*" else null)

@@ -102,6 +102,8 @@ import com.example.ui.theme.AccentPreset
 import com.example.ui.theme.LocalIsDarkTheme
 import com.example.ui.theme.MonoCodeStyle
 import com.example.viewmodel.CustomizationSection
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 @Composable
@@ -117,18 +119,21 @@ fun CustomizationScreen(
     var homepageDraft by remember(preferences.customHomepageUrl) { mutableStateOf(preferences.customHomepageUrl) }
     val strings = LocalAppStrings.current
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
 
     val wallpaperPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            val savedPath = persistPickedWallpaper(context, uri)
-            if (savedPath != null) {
-                onUpdatePreferences {
-                    it.copy(
-                        startPageWallpaper = StartPageWallpaper.CUSTOM,
-                        customWallpaperUri = savedPath
-                    )
+            coroutineScope.launch {
+                val savedPath = persistPickedWallpaper(context, uri)
+                if (savedPath != null) {
+                    onUpdatePreferences {
+                        it.copy(
+                            startPageWallpaper = StartPageWallpaper.CUSTOM,
+                            customWallpaperUri = savedPath
+                        )
+                    }
                 }
             }
         }

@@ -10,7 +10,7 @@ import org.junit.Test
 class BrowserEngineAuditTest {
 
     @Test
-    fun desktopMode_rewritesMobileSubdomainsToDesktopUrls() {
+    fun desktopMode_rewritesMobileSubdomainsAndPreservesNonMobileMHosts() {
         assertEquals(
             "https://www.youtube.com/watch?v=dQw4w9WgXcQ&app=desktop",
             BrowserEngineGuards.rewriteUrlForDesktopMode("https://m.youtube.com/watch?v=dQw4w9WgXcQ", desktopEnabled = true)
@@ -34,6 +34,15 @@ class BrowserEngineAuditTest {
         assertEquals(
             "https://www.bbc.com/news",
             BrowserEngineGuards.rewriteUrlForDesktopMode("https://m.bbc.com/news", desktopEnabled = true)
+        )
+        // Non-mobile API/CDN m.* hosts must NOT be rewritten
+        assertEquals(
+            "https://m.stripe.com/6",
+            BrowserEngineGuards.rewriteUrlForDesktopMode("https://m.stripe.com/6", desktopEnabled = true)
+        )
+        assertEquals(
+            "https://m.media-amazon.com/images/I/sample.jpg",
+            BrowserEngineGuards.rewriteUrlForDesktopMode("https://m.media-amazon.com/images/I/sample.jpg", desktopEnabled = true)
         )
     }
 
@@ -84,7 +93,7 @@ class BrowserEngineAuditTest {
     }
 
     @Test
-    fun securityGuards_blockDangerousSchemesAndUnsafeRedirects() {
+    fun securityGuards_blockDangerousSchemesSsrfVariantsAndHttpsDowngrades() {
         assertTrue(BrowserEngineGuards.isBlockedNavigationScheme("javascript"))
         assertTrue(BrowserEngineGuards.isBlockedNavigationScheme("file"))
         assertTrue(BrowserEngineGuards.isBlockedNavigationScheme("content"))
@@ -96,21 +105,34 @@ class BrowserEngineAuditTest {
         assertFalse(BrowserEngineGuards.isBlockedSubresourceScheme("https"))
 
         assertTrue(BrowserEngineGuards.shouldStripSensitiveHeadersOnRedirect("site-a.com", "cdn.site-b.com"))
-        assertFalse(BrowserEngineGuards.shouldStripSensitiveHeadersOnRedirect("site-a.com", "site-a.com"))
+        assertTrue(BrowserEngineGuards.shouldStripSensitiveHeadersOnRedirect("site-a.com", "site-a.com", "https", "http"))
+        assertFalse(BrowserEngineGuards.shouldStripSensitiveHeadersOnRedirect("site-a.com", "site-a.com", "https", "https"))
 
         assertTrue(BrowserEngineGuards.isUnsafeRedirectTarget("downloads.example.com", "http", "127.0.0.1"))
         assertTrue(BrowserEngineGuards.isUnsafeRedirectTarget("downloads.example.com", "http", "192.168.0.10"))
+        assertTrue(BrowserEngineGuards.isUnsafeRedirectTarget("downloads.example.com", "http", "::ffff:127.0.0.1"))
+        assertTrue(BrowserEngineGuards.isUnsafeRedirectTarget("downloads.example.com", "http", "2130706433"))
+        assertTrue(BrowserEngineGuards.isUnsafeRedirectTarget("downloads.example.com", "http", "100.64.0.1"))
+        assertTrue(BrowserEngineGuards.isUnsafeRedirectTarget("downloads.example.com", "http", "fe80::1"))
         assertTrue(BrowserEngineGuards.isUnsafeRedirectTarget("downloads.example.com", "file", "localhost"))
-        assertFalse(BrowserEngineGuards.isUnsafeRedirectTarget("downloads.example.com", "https", "cdn.example.com"))
+        // Public HTTPS -> HTTP downgrade must be blocked
+        assertTrue(BrowserEngineGuards.isUnsafeRedirectTarget("downloads.example.com", "http", "cdn.example.com", "https"))
+        assertFalse(BrowserEngineGuards.isUnsafeRedirectTarget("downloads.example.com", "https", "cdn.example.com", "https"))
     }
 
     @Test
-    fun localHtmlCspWrapper_injectsStrictContentSecurityPolicy() {
+    fun localHtmlCspWrapper_prependsCspUnconditionallyImmuneToCommentInjection() {
         val raw = "<html><head><title>Doc</title></head><body><img src=\"https://evil.test/p\"></body></html>"
         val wrapped = BrowserEngineGuards.wrapLocalHtmlWithCsp(raw)
         assertTrue(wrapped.contains("Content-Security-Policy"))
         assertTrue(wrapped.contains("default-src 'none'"))
         assertTrue(wrapped.contains("connect-src 'none'"))
+
+        val commentAttack = "<!-- <head> --><script>alert(1)</script><p>Hi</p>"
+        val wrappedAttack = BrowserEngineGuards.wrapLocalHtmlWithCsp(commentAttack)
+        val cspIndex = wrappedAttack.indexOf("Content-Security-Policy")
+        val commentIndex = wrappedAttack.indexOf("<!-- <head> -->")
+        assertTrue(cspIndex in 0 until commentIndex)
     }
 
     @Test
@@ -122,11 +144,69 @@ class BrowserEngineAuditTest {
     }
 
     @Test
-    fun scripts_includeDesktopViewportAndAvoidLayoutThrashInnerText() {
+    fun scripts_includeDesktopViewportNonceOriginCheckAndAvoidInnerText() {
         assertTrue(RenderingOptimizerScripts.DESKTOP_MODE_JS.contains("DESKTOP_WIDTH = 1180"))
         assertTrue(RenderingOptimizerScripts.DESKTOP_MODE_JS.contains("userAgentData"))
         assertFalse(RenderingOptimizerScripts.READER_ARTICLE_DETECT_JS.contains("innerText"))
-        assertTrue(RenderingOptimizerScripts.PASSWORD_FORM_OBSERVER_JS.contains("window.location.protocol !== 'https:'"))
-        assertTrue(RenderingOptimizerScripts.buildPasswordAutofillScript("u", "p").contains("window.location.protocol !== 'https:'"))
+        val observer = RenderingOptimizerScripts.buildPasswordFormObserverScript("nonce_abc_123")
+        assertTrue(observer.contains("window.location.protocol !== 'https:'"))
+        assertTrue(observer.contains("nonce_abc_123"))
+        assertTrue(observer.contains("isLikelySubmitControl"))
+        val autofill = RenderingOptimizerScripts.buildPasswordAutofillScript("u", "p", "https://example.com")
+        assertTrue(autofill.contains("window.location.protocol !== 'https:'"))
+        assertTrue(autofill.contains("window.location.origin"))
+        assertTrue(autofill.contains("currentOrigin !== expectedOrigin"))
+    }
+
+    @Test
+    fun localHtmlIntentGuard_blocksFileUrisOwnFileProviderAndNonHtmlMimeTypes() {
+        val pkg = "com.aistudio.swiftweb.k7m9px"
+        // Reject file:// completely
+        assertFalse(BrowserEngineGuards.isAllowedLocalHtmlIntentUri("file", "", pkg, "text/html"))
+        // Reject app's own FileProvider or package authority
+        assertFalse(BrowserEngineGuards.isAllowedLocalHtmlIntentUri("content", "$pkg.fileprovider", pkg, "text/html"))
+        assertFalse(BrowserEngineGuards.isAllowedLocalHtmlIntentUri("content", pkg, pkg, "text/html"))
+        assertFalse(BrowserEngineGuards.isAllowedLocalHtmlIntentUri("content", "$pkg.internal.provider", pkg, "text/html"))
+        // Reject empty authority or non-HTML MIME types
+        assertFalse(BrowserEngineGuards.isAllowedLocalHtmlIntentUri("content", "", pkg, "text/html"))
+        assertFalse(BrowserEngineGuards.isAllowedLocalHtmlIntentUri("content", "com.android.externalstorage.documents", pkg, "application/xml"))
+        assertFalse(BrowserEngineGuards.isAllowedLocalHtmlIntentUri("content", "com.android.externalstorage.documents", pkg, null))
+        // Allow external content:// providers serving text/html or application/xhtml+xml
+        assertTrue(BrowserEngineGuards.isAllowedLocalHtmlIntentUri("content", "com.android.externalstorage.documents", pkg, "text/html; charset=utf-8"))
+        assertTrue(BrowserEngineGuards.isAllowedLocalHtmlIntentUri("content", "com.google.android.apps.docs.storage", pkg, "application/xhtml+xml"))
+    }
+
+    @Test
+    fun webPermissionFilter_grantsOnlyExplicitlyApprovedResources() {
+        val video = "android.webkit.resource.VIDEO_CAPTURE"
+        val audio = "android.webkit.resource.AUDIO_CAPTURE"
+        val drm = "android.webkit.resource.PROTECTED_MEDIA_ID"
+        val midi = "android.webkit.resource.MIDI_SYSEX"
+
+        // Only camera allowed -> never grants mic or unprompted MIDI
+        val cameraOnly = BrowserEngineGuards.filterApprovedWebPermissions(
+            requestedResources = arrayOf(video, audio, midi),
+            cameraAllowed = true,
+            micAllowed = false,
+            isHttpsOrigin = true
+        )
+        assertEquals(listOf(video), cameraOnly.toList())
+
+        // Protected media (DRM) only granted on HTTPS origins, never HTTP
+        val drmHttp = BrowserEngineGuards.filterApprovedWebPermissions(
+            requestedResources = arrayOf(drm),
+            cameraAllowed = false,
+            micAllowed = false,
+            isHttpsOrigin = false
+        )
+        assertTrue(drmHttp.isEmpty())
+
+        val drmHttps = BrowserEngineGuards.filterApprovedWebPermissions(
+            requestedResources = arrayOf(drm),
+            cameraAllowed = false,
+            micAllowed = false,
+            isHttpsOrigin = true
+        )
+        assertEquals(listOf(drm), drmHttps.toList())
     }
 }

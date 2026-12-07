@@ -393,7 +393,7 @@ fun FeedbackBottomSheet(
                     onClearError()
                 },
                 enabled = !isSubmitting,
-                label = { Text("Tell us what works well or what to improve (optional)") },
+                label = { Text("Tell us what works well or what to improve") },
                 supportingText = {
                     Text("${message.length}/${FirebaseFeedbackRepository.MAX_MESSAGE_LENGTH}")
                 },
@@ -414,7 +414,7 @@ fun FeedbackBottomSheet(
 
             Button(
                 onClick = { onSubmit(rating, selectedCategory, message) },
-                enabled = !isSubmitting,
+                enabled = !isSubmitting && message.isNotBlank(),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                 modifier = Modifier
                     .fillMaxWidth()

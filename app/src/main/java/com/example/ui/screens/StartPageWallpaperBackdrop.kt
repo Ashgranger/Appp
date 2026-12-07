@@ -15,6 +15,8 @@ import androidx.compose.ui.layout.ContentScale
 import coil.compose.AsyncImage
 import com.example.data.StartPageWallpaper
 import com.example.ui.theme.LocalIsDarkTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 
 internal fun wallpaperGradientColors(
@@ -145,32 +147,39 @@ internal fun StartPageWallpaperBackdrop(
  */
 private const val MAX_WALLPAPER_BYTES = 15L * 1024L * 1024L
 
-internal fun persistPickedWallpaper(context: Context, sourceUri: Uri): String? {
-    return runCatching {
-        val dir = File(context.filesDir, "wallpapers").apply { mkdirs() }
-        val dest = File(dir, "start_page_wallpaper_${System.currentTimeMillis()}.jpg")
-        // Clean up older custom wallpaper files
-        dir.listFiles()?.forEach { old -> if (old.isFile) old.delete() }
-        var totalBytes = 0L
-        val copied = context.contentResolver.openInputStream(sourceUri)?.use { input ->
-            dest.outputStream().use { output ->
-                val buffer = ByteArray(16 * 1024)
-                while (true) {
-                    val read = input.read(buffer)
-                    if (read < 0) break
-                    totalBytes += read
-                    if (totalBytes > MAX_WALLPAPER_BYTES) {
-                        dest.delete()
-                        return@runCatching null
+internal suspend fun persistPickedWallpaper(context: Context, sourceUri: Uri): String? =
+    withContext(Dispatchers.IO) {
+        runCatching {
+            val dir = File(context.filesDir, "wallpapers").apply { mkdirs() }
+            val dest = File(dir, "start_page_wallpaper_${System.currentTimeMillis()}.jpg")
+            var totalBytes = 0L
+            val copied = context.contentResolver.openInputStream(sourceUri)?.use { input ->
+                dest.outputStream().use { output ->
+                    val buffer = ByteArray(16 * 1024)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        totalBytes += read
+                        if (totalBytes > MAX_WALLPAPER_BYTES) {
+                            dest.delete()
+                            return@runCatching null
+                        }
+                        output.write(buffer, 0, read)
                     }
-                    output.write(buffer, 0, read)
+                    true
                 }
-                true
+            } ?: false
+            if (copied && dest.exists() && dest.length() > 0L) {
+                // Only clean up older wallpapers AFTER the new copy succeeded
+                dir.listFiles()?.forEach { old ->
+                    if (old.isFile && old.absolutePath != dest.absolutePath) {
+                        old.delete()
+                    }
+                }
+                dest.absolutePath
+            } else {
+                dest.delete()
+                null
             }
-        } ?: false
-        if (copied && dest.exists() && dest.length() > 0L) dest.absolutePath else {
-            dest.delete()
-            null
-        }
-    }.getOrNull()
-}
+        }.getOrNull()
+    }

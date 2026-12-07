@@ -58,6 +58,9 @@ interface HistoryDao {
     @Query("DELETE FROM history WHERE visitedAt >= :sinceTimestamp")
     suspend fun deleteSince(sinceTimestamp: Long)
 
+    @Query("DELETE FROM history WHERE id NOT IN (SELECT id FROM history ORDER BY visitedAt DESC LIMIT :keepCount)")
+    suspend fun pruneOldHistory(keepCount: Int = 5000)
+
     @Query("DELETE FROM history")
     suspend fun clearAll()
 }
@@ -99,6 +102,12 @@ interface DownloadDao {
 
     @Query("DELETE FROM downloads WHERE status IN (:statuses)")
     suspend fun deleteByStatuses(statuses: List<String>)
+
+    @Query("SELECT * FROM downloads WHERE isIncognito = 1")
+    suspend fun getIncognitoDownloads(): List<DownloadEntity>
+
+    @Query("DELETE FROM downloads WHERE isIncognito = 1")
+    suspend fun deleteIncognitoDownloads()
 
     @Query("DELETE FROM downloads")
     suspend fun clearAll()

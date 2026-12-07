@@ -6,8 +6,10 @@ import okhttp3.ConnectionSpec
 import okhttp3.CookieJar
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.ResponseBody
 import org.w3c.dom.Element
 import org.xml.sax.InputSource
+import java.io.ByteArrayOutputStream
 import java.io.StringReader
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -78,7 +80,7 @@ data class NewsArticle(
  */
 class NewsFeedService(
     private val client: OkHttpClient = OkHttpClient.Builder()
-        .dns(SecureDnsResolver)
+        .dns(SecureDnsResolver.PublicOnlyDns)
         .connectionSpecs(listOf(ConnectionSpec.MODERN_TLS))
         .cookieJar(CookieJar.NO_COOKIES)
         .connectTimeout(5000, TimeUnit.MILLISECONDS)
@@ -146,7 +148,7 @@ class NewsFeedService(
         return runCatching {
             client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return@use emptyList()
-                val xml = response.body?.string().orEmpty()
+                val xml = readUtf8Bounded(response.body, MAX_FEED_BYTES)
                 parseRssXml(xml, category, defaultSource, maxItems)
             }
         }.getOrDefault(emptyList())
@@ -154,10 +156,30 @@ class NewsFeedService(
 
     companion object {
         private const val CACHE_TTL_MS = 5L * 60L * 1000L
+        private const val MAX_FEED_BYTES = 1024 * 1024 // 1 MB hard cap on RSS XML responses
 
         private val HTML_TAG_REGEX = Regex("<[^>]+>")
         private val IMG_SRC_REGEX = Regex("""<img[^>]+src=["'](https?://[^"']+)["']""", RegexOption.IGNORE_CASE)
         private val WHITESPACE_REGEX = Regex("\\s+")
+        private val NUMERIC_ENTITY_REGEX = Regex("&#(x?[0-9a-fA-F]+);")
+
+        private fun readUtf8Bounded(body: ResponseBody?, maxBytes: Int): String {
+            val stream = body?.byteStream() ?: return ""
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(8 * 1024)
+            var total = 0
+            while (true) {
+                val n = stream.read(buf)
+                if (n < 0) break
+                val allowed = (maxBytes - total).coerceAtMost(n)
+                if (allowed > 0) {
+                    out.write(buf, 0, allowed)
+                    total += allowed
+                }
+                if (total >= maxBytes) break
+            }
+            return out.toString(Charsets.UTF_8.name())
+        }
 
         fun parseRssXml(
             rawXml: String,
@@ -206,7 +228,7 @@ class NewsFeedService(
 
                     results.add(
                         NewsArticle(
-                            id = "${category.name}_${link.hashCode()}",
+                            id = "${category.name}_$link",
                             title = cleanTitle,
                             summary = if (cleanSummary.equals(cleanTitle, ignoreCase = true)) "" else cleanSummary,
                             url = link,
@@ -288,7 +310,7 @@ class NewsFeedService(
         }
 
         private fun unescapeBasicHtml(text: String): String {
-            return text
+            val named = text
                 .replace("&amp;", "&")
                 .replace("&quot;", "\"")
                 .replace("&#39;", "'")
@@ -296,6 +318,19 @@ class NewsFeedService(
                 .replace("&lt;", "<")
                 .replace("&gt;", ">")
                 .replace("&nbsp;", " ")
+            return NUMERIC_ENTITY_REGEX.replace(named) { match ->
+                val token = match.groupValues[1]
+                val codePoint = if (token.startsWith("x", ignoreCase = true)) {
+                    token.substring(1).toIntOrNull(16)
+                } else {
+                    token.toIntOrNull(10)
+                }
+                if (codePoint != null && Character.isValidCodePoint(codePoint) && codePoint >= 0x20) {
+                    String(Character.toChars(codePoint))
+                } else {
+                    match.value
+                }
+            }
         }
 
         fun parseRssDate(dateStr: String): Long {

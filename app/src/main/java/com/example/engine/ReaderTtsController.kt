@@ -1,6 +1,10 @@
 package com.example.engine
 
 import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -39,9 +43,54 @@ class ReaderTtsController(private val context: Context) {
     private var speechSegments: List<Pair<Int, String>> = emptyList() // Pair(blockIndex or -1 for title, text)
     private var currentSegmentPos: Int = 0
     private var pendingAutoPlay: Boolean = false
+    private val audioManager: AudioManager? =
+        context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    private var audioFocusRequest: AudioFocusRequest? = null
+    private val audioFocusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+        when (focusChange) {
+            AudioManager.AUDIOFOCUS_LOSS,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                mainHandler.post { pause() }
+            }
+        }
+    }
 
     private val _state = MutableStateFlow(ReaderTtsUiState())
     val state: StateFlow<ReaderTtsUiState> = _state.asStateFlow()
+
+    private fun requestAudioFocus(): Boolean {
+        val am = audioManager ?: return true
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val req = audioFocusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                .setOnAudioFocusChangeListener(audioFocusChangeListener)
+                .build()
+                .also { audioFocusRequest = it }
+            am.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        } else {
+            @Suppress("DEPRECATION")
+            am.requestAudioFocus(
+                audioFocusChangeListener,
+                AudioManager.STREAM_MUSIC,
+                AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
+            ) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        }
+    }
+
+    private fun abandonAudioFocus() {
+        val am = audioManager ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            audioFocusRequest?.let { am.abandonAudioFocusRequest(it) }
+        } else {
+            @Suppress("DEPRECATION")
+            am.abandonAudioFocus(audioFocusChangeListener)
+        }
+    }
 
     private fun syncLockScreenMedia(isPlaying: Boolean) {
         BrowserMediaHub.updateMedia(
@@ -100,12 +149,12 @@ class ReaderTtsController(private val context: Context) {
                                         )
                                     }
                                     BrowserMediaHub.stopMedia(context, BrowserMediaSource.TTS)
+                                    abandonAudioFocus()
                                 }
                             }
                         }
 
-                        @Deprecated("Deprecated in Java")
-                        override fun onError(utteranceId: String?) {
+                        private fun handleUtteranceError() {
                             mainHandler.post {
                                 _state.update {
                                     it.copy(
@@ -115,7 +164,17 @@ class ReaderTtsController(private val context: Context) {
                                     )
                                 }
                                 BrowserMediaHub.stopMedia(context, BrowserMediaSource.TTS)
+                                abandonAudioFocus()
                             }
+                        }
+
+                        override fun onError(utteranceId: String?, errorCode: Int) {
+                            handleUtteranceError()
+                        }
+
+                        @Deprecated("Deprecated in Java")
+                        override fun onError(utteranceId: String?) {
+                            handleUtteranceError()
                         }
                     })
                     _state.update { it.copy(isReady = true, errorMessage = null) }
@@ -209,6 +268,7 @@ class ReaderTtsController(private val context: Context) {
     fun pause() {
         if (!_state.value.isSpeaking) return
         tts?.stop()
+        abandonAudioFocus()
         _state.update { it.copy(isSpeaking = false, isPaused = true) }
         syncLockScreenMedia(isPlaying = false)
     }
@@ -255,6 +315,7 @@ class ReaderTtsController(private val context: Context) {
     fun stopAndHide() {
         pendingAutoPlay = false
         tts?.stop()
+        abandonAudioFocus()
         currentSegmentPos = 0
         _state.update {
             it.copy(
@@ -273,12 +334,14 @@ class ReaderTtsController(private val context: Context) {
         tts?.stop()
         tts?.shutdown()
         tts = null
+        abandonAudioFocus()
         BrowserMediaHub.stopMedia(context, BrowserMediaSource.TTS)
     }
 
     private fun speakFromPosition(pos: Int) {
         val engine = tts ?: return
         val segment = speechSegments.getOrNull(pos) ?: return
+        requestAudioFocus()
         currentSegmentPos = pos
         engine.setSpeechRate(_state.value.speechRate)
         val params = Bundle()

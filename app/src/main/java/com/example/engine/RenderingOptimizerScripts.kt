@@ -151,8 +151,9 @@ object RenderingOptimizerScripts {
      *    original volume & playback speed the instant main content resumes.
      * 4) Neutralizes YouTube's anti-adblock enforcement dialogs automatically.
      */
-    fun buildYouTubeShieldScript(hideAds: Boolean, hideAnnoyances: Boolean): String {
+    fun buildYouTubeShieldScript(hideAds: Boolean, hideAnnoyances: Boolean, bridgeNonce: String = ""): String {
         if (!hideAds && !hideAnnoyances) return ""
+        val safeNonce = quoteJsString(bridgeNonce)
         val ytCss = buildString {
             if (hideAds) {
                 append(
@@ -260,7 +261,7 @@ object RenderingOptimizerScripts {
                 function reportBlocked(tag) {
                   try {
                     if (window === window.top && window.FevroNativeChannel) {
-                      window.FevroNativeChannel.postMessage(JSON.stringify({ type: 'ad_blocked', source: tag || 'youtube-ad' }));
+                      window.FevroNativeChannel.postMessage(JSON.stringify({ nonce: $safeNonce, type: 'ad_blocked', source: tag || 'youtube-ad' }));
                     }
                   } catch (e) {}
                 }
@@ -575,8 +576,10 @@ object RenderingOptimizerScripts {
     fun buildCosmeticBlockingScript(
         hideAds: Boolean,
         hideAnnoyances: Boolean,
-        blockPopups: Boolean = true
+        blockPopups: Boolean = true,
+        bridgeNonce: String = ""
     ): String {
+        val safeNonce = quoteJsString(bridgeNonce)
         val selectors = mutableListOf<String>()
         if (hideAds) {
             selectors.addAll(
@@ -717,7 +720,7 @@ object RenderingOptimizerScripts {
                           u.indexOf('doubleclick') !== -1 || u.indexOf('popunder') !== -1 ||
                           u.indexOf('clickadu') !== -1 || u.indexOf('exoclick') !== -1) {
                         if (window === window.top && window.FevroNativeChannel) {
-                          window.FevroNativeChannel.postMessage(JSON.stringify({ type: 'ad_blocked', source: 'popup-window' }));
+                          window.FevroNativeChannel.postMessage(JSON.stringify({ nonce: $safeNonce, type: 'ad_blocked', source: 'popup-window' }));
                         }
                         return null;
                       }
@@ -876,9 +879,11 @@ object RenderingOptimizerScripts {
      */
     fun buildPrivacyHardeningScript(
         blockWebRtcLeak: Boolean,
-        antiFingerprint: Boolean
+        antiFingerprint: Boolean,
+        sendDoNotTrack: Boolean = false,
+        sendGlobalPrivacyControl: Boolean = false
     ): String {
-        if (!blockWebRtcLeak && !antiFingerprint) return ""
+        if (!blockWebRtcLeak && !antiFingerprint && !sendDoNotTrack && !sendGlobalPrivacyControl) return ""
         return """
             (function() {
               try {
@@ -886,6 +891,14 @@ object RenderingOptimizerScripts {
                   window.__fevroWebRtcHardened = true;
                   var OrigPC = window.RTCPeerConnection || window.webkitRTCPeerConnection;
                   if (OrigPC) {
+                    if (OrigPC.prototype && typeof OrigPC.prototype.setConfiguration === 'function') {
+                      var origSetConfig = OrigPC.prototype.setConfiguration;
+                      OrigPC.prototype.setConfiguration = function(cfg) {
+                        var safeCfg = cfg ? Object.assign({}, cfg) : {};
+                        safeCfg.iceTransportPolicy = 'relay';
+                        return origSetConfig.call(this, safeCfg);
+                      };
+                    }
                     var WrappedPC = function(cfg, constraints) {
                       var safeCfg = cfg ? Object.assign({}, cfg) : {};
                       safeCfg.iceTransportPolicy = 'relay';
@@ -902,6 +915,12 @@ object RenderingOptimizerScripts {
                     Object.defineProperty(navigator, 'deviceMemory', { get: function() { return 4; }, configurable: true });
                     Object.defineProperty(navigator, 'hardwareConcurrency', { get: function() { return 4; }, configurable: true });
                   } catch (e) {}
+                }
+                if ($sendDoNotTrack) {
+                  try { Object.defineProperty(navigator, 'doNotTrack', { get: function() { return '1'; }, configurable: true }); } catch (e) {}
+                }
+                if ($sendGlobalPrivacyControl) {
+                  try { Object.defineProperty(navigator, 'globalPrivacyControl', { get: function() { return true; }, configurable: true }); } catch (e) {}
                 }
               } catch (e) {}
             })();
@@ -1142,10 +1161,16 @@ object RenderingOptimizerScripts {
      * 2) Captures username/email + password on form submit, submit-button click, or Enter key
      *    inside a password field and passes them to SwiftPasswordBridge for local encrypted saving.
      */
-    val PASSWORD_FORM_OBSERVER_JS: String = """
+    val PASSWORD_FORM_OBSERVER_JS: String
+        get() = buildPasswordFormObserverScript("")
+
+    fun buildPasswordFormObserverScript(bridgeNonce: String): String {
+        val safeNonce = quoteJsString(bridgeNonce)
+        return """
         (function() {
           try {
             if (window !== window.top || window.location.protocol !== 'https:' || !window.FevroNativeChannel) return;
+            var channelNonce = $safeNonce;
 
             function isVisible(el) {
               if (!el) return false;
@@ -1180,6 +1205,26 @@ object RenderingOptimizerScripts {
               return candidates[0];
             }
 
+            function isLikelySubmitControl(target) {
+              if (!target) return false;
+              var tag = (target.tagName || '').toLowerCase();
+              var type = (target.getAttribute('type') || '').toLowerCase();
+              if (type === 'reset') return false;
+              var meta = (
+                (target.getAttribute('aria-label') || '') + ' ' +
+                (target.getAttribute('title') || '') + ' ' +
+                (target.className || '') + ' ' +
+                (target.id || '') + ' ' +
+                (target.textContent || '')
+              ).toLowerCase();
+              if (/(show|hide|toggle|visibility|reveal|eye|clear|cancel|forgot|reset|close|dismiss|back)/.test(meta)) {
+                return false;
+              }
+              if (tag === 'input' && type === 'submit') return true;
+              if (tag === 'button' && (type === 'submit' || type === '')) return true;
+              return /(sign\s*in|log\s*in|submit|continue|next|register|create\s*account)/.test(meta);
+            }
+
             var lastSentSignature = '';
             function reportCredentials(pwdInput) {
               if (!pwdInput || window.location.protocol !== 'https:') return;
@@ -1192,6 +1237,7 @@ object RenderingOptimizerScripts {
               lastSentSignature = sig;
               try {
                 window.FevroNativeChannel.postMessage(JSON.stringify({
+                  nonce: channelNonce,
                   type: 'password_submit',
                   url: window.location.href,
                   username: username,
@@ -1202,7 +1248,6 @@ object RenderingOptimizerScripts {
 
             function scanAndNotify() {
               if (document.hidden || window.__swiftPwdDetectedUrl === window.location.href) return;
-              // Fast check: skip layout queries completely on non-login pages
               if (!document.querySelector('input[type="password"]')) return;
               var pwds = Array.from(document.querySelectorAll('input[type="password"]')).filter(function(el) {
                 return !el.disabled && isVisible(el);
@@ -1211,6 +1256,7 @@ object RenderingOptimizerScripts {
                 window.__swiftPwdDetectedUrl = window.location.href;
                 try {
                   window.FevroNativeChannel.postMessage(JSON.stringify({
+                    nonce: channelNonce,
                     type: 'password_form',
                     url: window.location.href
                   }));
@@ -1233,7 +1279,7 @@ object RenderingOptimizerScripts {
               document.addEventListener('click', function(ev) {
                 try {
                   var target = ev.target && ev.target.closest ? ev.target.closest('button, input[type="submit"], [role="button"]') : null;
-                  if (!target) return;
+                  if (!target || !isLikelySubmitControl(target)) return;
                   var form = target.form || target.closest('form') || document;
                   var pwd = form.querySelector('input[type="password"]');
                   if (pwd && pwd.value && pwd.value.length >= 2) {
@@ -1276,7 +1322,8 @@ object RenderingOptimizerScripts {
             scanAndNotify();
           } catch (e) {}
         })();
-    """.trimIndent()
+        """.trimIndent()
+    }
 
     /**
      * Safely auto-fills the active page's visible username/email and password fields using the
@@ -1309,13 +1356,23 @@ object RenderingOptimizerScripts {
         return sb.toString()
     }
 
-    fun buildPasswordAutofillScript(username: String, password: String): String {
+    fun buildPasswordAutofillScript(
+        username: String,
+        password: String,
+        expectedOrigin: String = ""
+    ): String {
         val safeUser = quoteJsString(username)
         val safePass = quoteJsString(password)
+        val safeExpectedOrigin = quoteJsString(expectedOrigin.trim().lowercase())
         return """
             (function() {
               try {
                 if (window !== window.top || window.location.protocol !== 'https:') return false;
+                var expectedOrigin = $safeExpectedOrigin;
+                if (expectedOrigin) {
+                  var currentOrigin = (window.location.origin || '').toLowerCase();
+                  if (currentOrigin !== expectedOrigin) return false;
+                }
                 var userVal = $safeUser;
                 var passVal = $safePass;
 

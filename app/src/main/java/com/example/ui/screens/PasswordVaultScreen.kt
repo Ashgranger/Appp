@@ -1,5 +1,20 @@
 package com.example.ui.screens
 
+import android.app.Activity
+import android.app.KeyguardManager
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
+import android.content.Context
+import android.hardware.biometrics.BiometricManager
+import android.hardware.biometrics.BiometricPrompt
+import android.os.Build
+import android.os.CancellationSignal
+import android.os.Handler
+import android.os.Looper
+import android.os.PersistableBundle
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -30,6 +45,7 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.OpenInNew
@@ -53,6 +69,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -64,6 +81,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -71,6 +89,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.example.data.EncryptedPasswordStore
 import com.example.data.SavedCredential
 import com.example.ui.theme.MonoCodeStyle
@@ -82,6 +101,10 @@ import kotlin.math.roundToInt
 fun PasswordVaultScreen(
     credentials: List<SavedCredential>,
     neverSaveHosts: Set<String>,
+    vaultError: String? = null,
+    isVaultCorrupted: Boolean = false,
+    onRetryUnlock: () -> Unit = {},
+    onResetVault: () -> Unit = {},
     onSaveCredential: (host: String, username: String, password: String, existingId: String?) -> Unit,
     onDeleteCredential: (String) -> Unit,
     onRemoveNeverSaveHost: (String) -> Unit,
@@ -90,11 +113,196 @@ fun PasswordVaultScreen(
     onCopiedMessage: (String) -> Unit,
     onClose: () -> Unit
 ) {
+    val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
+    val keyguardManager = remember(context) {
+        context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+    }
+    val deviceLockConfigured = remember(keyguardManager) {
+        runCatching { keyguardManager?.isDeviceSecure == true }.getOrDefault(false)
+    }
+    var isUserAuthenticated by remember(deviceLockConfigured) { mutableStateOf(!deviceLockConfigured) }
+    var authFailureMessage by remember { mutableStateOf<String?>(null) }
+
+    val legacyConfirmLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            isUserAuthenticated = true
+            authFailureMessage = null
+        } else {
+            authFailureMessage = "Authentication required to access saved passwords."
+        }
+    }
+
+    fun triggerVaultAuthPrompt() {
+        if (!deviceLockConfigured) {
+            isUserAuthenticated = true
+            return
+        }
+        authFailureMessage = null
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching {
+                val builder = BiometricPrompt.Builder(context)
+                    .setTitle("Unlock Password Vault")
+                    .setSubtitle("Verify your identity to view or copy saved passwords")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    builder.setAllowedAuthenticators(
+                        BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                            BiometricManager.Authenticators.DEVICE_CREDENTIAL
+                    )
+                } else {
+                    @Suppress("DEPRECATION")
+                    builder.setDeviceCredentialAllowed(true)
+                }
+                val prompt = builder.build()
+                prompt.authenticate(
+                    CancellationSignal(),
+                    ContextCompat.getMainExecutor(context),
+                    object : BiometricPrompt.AuthenticationCallback() {
+                        override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult?) {
+                            isUserAuthenticated = true
+                            authFailureMessage = null
+                        }
+
+                        override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
+                            authFailureMessage = errString?.toString()?.takeIf { it.isNotBlank() }
+                                ?: "Authentication cancelled."
+                        }
+                    }
+                )
+            }.onFailure {
+                // Fall back to device credential confirmation activity if BiometricPrompt fails
+                @Suppress("DEPRECATION")
+                val confirmIntent = keyguardManager?.createConfirmDeviceCredentialIntent(
+                    "Unlock Password Vault",
+                    "Verify your identity to access saved passwords"
+                )
+                if (confirmIntent != null) {
+                    legacyConfirmLauncher.launch(confirmIntent)
+                } else {
+                    authFailureMessage = "Unable to launch device authentication."
+                }
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            val confirmIntent = keyguardManager?.createConfirmDeviceCredentialIntent(
+                "Unlock Password Vault",
+                "Verify your identity to access saved passwords"
+            )
+            if (confirmIntent != null) {
+                legacyConfirmLauncher.launch(confirmIntent)
+            } else {
+                isUserAuthenticated = true
+            }
+        }
+    }
+
+    LaunchedEffect(deviceLockConfigured) {
+        if (deviceLockConfigured && !isUserAuthenticated) {
+            triggerVaultAuthPrompt()
+        }
+    }
+
+    if (!isUserAuthenticated) {
+        Scaffold(
+            containerColor = MaterialTheme.colorScheme.background,
+            topBar = {
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 2.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(
+                            onClick = onClose,
+                            modifier = Modifier.testTag("password_vault_locked_close")
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Close Password Vault")
+                        }
+                        Text(
+                            text = "Password Vault",
+                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold)
+                        )
+                    }
+                }
+            }
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    tonalElevation = 2.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(28.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(72.dp)
+                                .clip(CircleShape)
+                                .background(ShieldEmerald.copy(alpha = 0.14f))
+                                .border(1.dp, ShieldEmerald.copy(alpha = 0.35f), CircleShape)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Fingerprint,
+                                contentDescription = null,
+                                tint = ShieldEmerald,
+                                modifier = Modifier.size(36.dp)
+                            )
+                        }
+                        Text(
+                            text = "Vault Locked",
+                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+                        )
+                        Text(
+                            text = authFailureMessage
+                                ?: "Use biometrics or your device PIN/pattern to unlock your saved credentials.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
+                        Button(
+                            onClick = { triggerVaultAuthPrompt() },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("password_vault_unlock_button")
+                        ) {
+                            Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Unlock Vault")
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+
     var searchQuery by remember { mutableStateOf("") }
     var editingCredential by remember { mutableStateOf<SavedCredential?>(null) }
     var showAddDialog by remember { mutableStateOf(false) }
     var showClearConfirm by remember { mutableStateOf(false) }
+    var showResetVaultConfirm by remember { mutableStateOf(false) }
+    val isVaultLocked = !vaultError.isNullOrBlank()
 
     val filtered = remember(credentials, searchQuery) {
         val q = searchQuery.trim()
@@ -154,6 +362,7 @@ fun PasswordVaultScreen(
                         }
                         Button(
                             onClick = { showAddDialog = true },
+                            enabled = !isVaultLocked,
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             modifier = Modifier
                                 .padding(end = 6.dp)
@@ -191,6 +400,54 @@ fun PasswordVaultScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            if (isVaultLocked) {
+                item(key = "vault_error_banner") {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("password_vault_error_banner")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = "Encrypted Vault Unavailable",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                            Text(
+                                text = vaultError.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = onRetryUnlock,
+                                    modifier = Modifier.testTag("password_vault_retry_unlock")
+                                ) {
+                                    Text("Retry Unlock")
+                                }
+                                if (isVaultCorrupted) {
+                                    OutlinedButton(
+                                        onClick = { showResetVaultConfirm = true },
+                                        colors = ButtonDefaults.outlinedButtonColors(
+                                            contentColor = MaterialTheme.colorScheme.error
+                                        ),
+                                        modifier = Modifier.testTag("password_vault_reset_button")
+                                    ) {
+                                        Text("Reset Vault")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // Local-only AES-256 info strip
             item(key = "vault_security_badge") {
                 Surface(
@@ -291,8 +548,8 @@ fun PasswordVaultScreen(
                             onCopiedMessage("Copied username")
                         },
                         onCopyPassword = {
-                            clipboard.setText(AnnotatedString(cred.password))
-                            onCopiedMessage("Copied password")
+                            copySensitivePasswordToClipboard(context, cred.password)
+                            onCopiedMessage("Copied password (clears in 45s)")
                         },
                         onEdit = { editingCredential = cred },
                         onDelete = { onDeleteCredential(cred.id) },
@@ -351,6 +608,35 @@ fun PasswordVaultScreen(
 
             item { Spacer(Modifier.height(20.dp)) }
         }
+    }
+
+    if (showResetVaultConfirm) {
+        AlertDialog(
+            onDismissRequest = { showResetVaultConfirm = false },
+            title = { Text("Reset encrypted vault?") },
+            text = {
+                Text(
+                    "This will permanently erase the unreadable encrypted key store and create a fresh empty vault. Previously saved passwords cannot be recovered."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showResetVaultConfirm = false
+                        onResetVault()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.testTag("password_vault_confirm_reset")
+                ) {
+                    Text("Reset Vault")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetVaultConfirm = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 
     if (showAddDialog) {
@@ -669,4 +955,38 @@ private fun AddOrEditCredentialDialog(
             TextButton(onClick = onDismiss) { Text("Cancel") }
         }
     )
+}
+
+private val sensitiveClipboardHandler = Handler(Looper.getMainLooper())
+private var pendingClipboardClearRunnable: Runnable? = null
+
+private fun copySensitivePasswordToClipboard(context: Context, password: String) {
+    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+    val clip = ClipData.newPlainText("Password", password).apply {
+        val extras = PersistableBundle().apply {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+            } else {
+                putBoolean("android.content.extra.IS_SENSITIVE", true)
+            }
+        }
+        description.extras = extras
+    }
+    cm.setPrimaryClip(clip)
+
+    pendingClipboardClearRunnable?.let { sensitiveClipboardHandler.removeCallbacks(it) }
+    val clearTask = Runnable {
+        runCatching {
+            val currentText = cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
+            if (currentText == password) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    cm.clearPrimaryClip()
+                } else {
+                    cm.setPrimaryClip(ClipData.newPlainText("", ""))
+                }
+            }
+        }
+    }
+    pendingClipboardClearRunnable = clearTask
+    sensitiveClipboardHandler.postDelayed(clearTask, 45_000L)
 }

@@ -43,7 +43,8 @@ android {
   buildTypes {
     release {
       isCrunchPngs = false
-      isMinifyEnabled = false
+      isMinifyEnabled = true
+      isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
@@ -63,7 +64,23 @@ android {
     compose = true
     buildConfig = true
   }
-  testOptions { unitTests { isIncludeAndroidResources = true } }
+  testOptions {
+    unitTests {
+      isIncludeAndroidResources = true
+      all { testTask ->
+        val localM2 = listOf(
+          file("${System.getProperty("user.home")}/.m2/repository"),
+          file("/home/appuser/.m2/repository")
+        ).firstOrNull { dir ->
+          file("${dir.absolutePath}/org/robolectric/android-all-instrumented").exists()
+        }
+        if (localM2 != null) {
+          testTask.systemProperty("robolectric.dependency.repo.url", localM2.toURI().toString())
+          testTask.systemProperty("robolectric.dependency.repo.id", "local-m2")
+        }
+      }
+    }
+  }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true

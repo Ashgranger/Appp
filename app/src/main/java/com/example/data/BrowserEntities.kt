@@ -45,6 +45,7 @@ data class DownloadEntity(
     val totalBytes: Long = -1L,
     val localPath: String = "",
     val errorMessage: String = "",
+    val isIncognito: Boolean = false,
     val timestamp: Long = System.currentTimeMillis()
 ) {
     val downloadStatus: DownloadStatus

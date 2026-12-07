@@ -50,8 +50,10 @@ import com.example.engine.WebViewSessionListener
 import com.example.engine.WebViewSessionManager
 import com.example.ui.screens.isApkDownload
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -106,6 +108,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private var tabBlockedUiFlushJob: Job? = null
     private var reconnectedBannerJob: Job? = null
     private var autoReloadJob: Job? = null
+    private val exitCleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     init {
         val initialTab = TabSession(orderIndex = 0)
@@ -283,7 +286,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private suspend fun restorePersistedSession() {
-        val prefs = _uiState.value.preferences
+        val prefs = repository.preferencesFlow.first()
         when (prefs.startupBehavior) {
             StartupBehavior.START_PAGE -> {
                 isSessionRestored = true
@@ -485,6 +488,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 shieldEngine.updatePreferences(prefs)
                 sessionManager.updatePreferences(prefs)
                 downloadEngine.updatePreferences(prefs)
+                analyticsTracker.setAnalyticsCollectionEnabled(
+                    prefs.analyticsEnabled && prefs.privacyLevel != PrivacyLevel.PARANOID
+                )
                 _uiState.update { state ->
                     val nextState = state.copy(
                         preferences = prefs,
@@ -588,6 +594,16 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             passwordStore.neverSaveHostsFlow.collect { hosts ->
                 _uiState.update { it.copy(neverSavePasswordHosts = hosts) }
+            }
+        }
+        viewModelScope.launch {
+            passwordStore.vaultErrorFlow.collect { err ->
+                _uiState.update { it.copy(passwordVaultError = err) }
+            }
+        }
+        viewModelScope.launch {
+            passwordStore.isVaultCorruptedFlow.collect { corrupted ->
+                _uiState.update { it.copy(isPasswordVaultCorrupted = corrupted) }
             }
         }
         viewModelScope.launch {
@@ -1068,6 +1084,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             .mapIndexed { idx, tab -> tab.copy(orderIndex = idx) }
         if (current.isIncognito && remaining.none { it.isIncognito }) {
             sessionManager.purgeIncognitoSessionData()
+            downloadEngine.purgeIncognitoDownloads()
         }
         val remainingGroupIds = remaining.mapNotNull { it.groupId }.toSet()
         val cleanedGroups = state.tabGroups.filter { it.id in remainingGroupIds }
@@ -1379,6 +1396,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val hadIncognito = closing.any { it.isIncognito }
         if (hadIncognito && remaining.none { it.isIncognito }) {
             sessionManager.purgeIncognitoSessionData()
+            downloadEngine.purgeIncognitoDownloads()
         }
 
         // Always keep at least one normal tab alive
@@ -1621,7 +1639,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     mixedContentPolicy = MixedContentPolicy.NEVER_ALLOW,
                     secureDnsProvider = SecureDnsProvider.QUAD9,
                     clearCacheOnExit = true,
-                    allowGeolocationGlobally = false
+                    allowGeolocationGlobally = false,
+                    analyticsEnabled = false
                 )
             }
         }
@@ -2198,6 +2217,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         BrowserMediaHub.stopMedia(getApplication())
         sessionManager.clearAllBrowserCacheAndCookies(clearCookies = true)
         sessionManager.purgeIncognitoSessionData()
+        downloadEngine.purgeIncognitoDownloads()
 
         val freshTab = TabSession(
             orderIndex = 0,
@@ -2399,8 +2419,38 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun startManualDownload(url: String, mimeType: String? = null) {
-        val resolved = resolveInputToUrl(url)
-        val isIncognito = _uiState.value.activeTab?.isIncognito == true
+        val state = _uiState.value
+        val resolved = resolveInputToUrl(url).trim()
+        if (!resolved.startsWith("http://", ignoreCase = true) && !resolved.startsWith("https://", ignoreCase = true)) {
+            showMessage("Only HTTP/HTTPS links can be downloaded")
+            return
+        }
+        if (state.preferences.safeBrowsingWarningsEnabled) {
+            val threat = SafeBrowsingGuard.evaluateUrl(resolved)
+            if (threat != null) {
+                showMessage("Download blocked for your safety: ${threat.title}")
+                return
+            }
+        }
+        val isIncognito = state.activeTab?.isIncognito == true
+        val guessed = android.webkit.URLUtil.guessFileName(resolved, null, mimeType)
+        val requiresExplicitConfirm = state.preferences.askBeforeDownloading ||
+            BrowserEngineGuards.isDangerousExecutableDownload(guessed, mimeType)
+        if (requiresExplicitConfirm) {
+            _uiState.update {
+                it.copy(
+                    pendingDownloadConfirmation = PendingDownloadConfirmation(
+                        url = resolved,
+                        suggestedFileName = guessed,
+                        userAgent = null,
+                        contentDisposition = null,
+                        mimeType = mimeType,
+                        isIncognito = isIncognito
+                    )
+                )
+            }
+            return
+        }
         downloadEngine.startDownload(
             url = resolved,
             mimeType = mimeType,
@@ -2780,12 +2830,16 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val pending = _uiState.value.pendingCredentialPrompt ?: return
         val cleanPass = password.trim()
         if (cleanPass.isEmpty()) return
-        passwordStore.upsertCredential(
+        val saved = passwordStore.upsertCredential(
             hostOrUrl = pending.host,
             originUrl = pending.originUrl,
             username = username.trim(),
             password = cleanPass
         )
+        if (saved == null) {
+            showMessage(_uiState.value.passwordVaultError ?: "Encrypted password vault is unavailable")
+            return
+        }
         analyticsTracker.recordPasswordSaved()
         _uiState.update {
             it.copy(
@@ -2798,7 +2852,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun neverSaveForPendingHost() {
         val pending = _uiState.value.pendingCredentialPrompt ?: return
-        passwordStore.addNeverSaveHost(pending.host)
+        if (!passwordStore.addNeverSaveHost(pending.host)) {
+            showMessage(_uiState.value.passwordVaultError ?: "Encrypted password vault is unavailable")
+            return
+        }
         _uiState.update {
             it.copy(
                 pendingCredentialPrompt = null,
@@ -2825,14 +2882,20 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
         val activeOrigin = WebViewSessionManager.canonicalHttpsOrigin(runCatching { Uri.parse(tab.url) }.getOrNull())
         val savedOrigin = WebViewSessionManager.canonicalHttpsOrigin(runCatching { Uri.parse(credential.originUrl) }.getOrNull())
-        val activeHost = SwiftShieldEngine.normalizeHost(tab.url)
+        val activeHost = EncryptedPasswordStore.normalizeExactHost(tab.url)
+        val savedHost = EncryptedPasswordStore.normalizeExactHost(credential.host)
         val originMatches = (savedOrigin != null && activeOrigin == savedOrigin) ||
-            (savedOrigin == null && activeHost.equals(credential.host, ignoreCase = true))
-        if (!originMatches || !activeHost.equals(credential.host, ignoreCase = true)) {
+            (savedOrigin == null && activeHost.isNotBlank() && activeHost.equals(savedHost, ignoreCase = true))
+        if (!originMatches || !activeHost.equals(savedHost, ignoreCase = true)) {
             showMessage("Saved login does not match the current site origin")
             return
         }
-        sessionManager.autofillCredentials(tab.id, credential.username, credential.password) { filled ->
+        sessionManager.autofillCredentials(
+            tabId = tab.id,
+            expectedOriginUrl = tab.url,
+            username = credential.username,
+            password = credential.password
+        ) { filled ->
             if (filled) {
                 analyticsTracker.recordPasswordAutofilled()
                 showMessage("Auto-filled ${credential.username.ifBlank { credential.host }}")
@@ -2849,31 +2912,59 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun saveManualCredential(hostOrUrl: String, username: String, password: String, existingId: String? = null) {
-        val normHost = SwiftShieldEngine.normalizeHost(hostOrUrl).ifBlank { hostOrUrl.trim().lowercase() }
+        val normHost = EncryptedPasswordStore.normalizeExactHost(hostOrUrl).ifBlank { hostOrUrl.trim().lowercase() }
         if (normHost.isBlank() || password.isBlank()) return
-        passwordStore.upsertCredential(
+        val saved = passwordStore.upsertCredential(
             hostOrUrl = normHost,
             originUrl = if (hostOrUrl.startsWith("http", true)) hostOrUrl else "https://$normHost",
             username = username.trim(),
             password = password,
             existingId = existingId
         )
+        if (saved == null) {
+            showMessage(_uiState.value.passwordVaultError ?: "Encrypted password vault is unavailable")
+            return
+        }
         analyticsTracker.recordPasswordSaved()
         showMessage(if (existingId != null) "Updated login for $normHost" else "Saved encrypted login for $normHost")
     }
 
     fun deleteCredential(id: String) {
-        passwordStore.deleteCredential(id)
-        showMessage("Deleted saved password")
+        if (passwordStore.deleteCredential(id)) {
+            showMessage("Deleted saved password")
+        } else {
+            showMessage(_uiState.value.passwordVaultError ?: "Encrypted password vault is unavailable")
+        }
     }
 
     fun removeNeverSavePasswordHost(host: String) {
-        passwordStore.removeNeverSaveHost(host)
+        if (!passwordStore.removeNeverSaveHost(host)) {
+            showMessage(_uiState.value.passwordVaultError ?: "Encrypted password vault is unavailable")
+        }
     }
 
     fun clearAllSavedCredentials() {
-        passwordStore.clearAllCredentials()
-        showMessage("Cleared all saved passwords")
+        if (passwordStore.clearAllCredentials()) {
+            showMessage("Cleared all saved passwords")
+        } else {
+            showMessage(_uiState.value.passwordVaultError ?: "Encrypted password vault is unavailable")
+        }
+    }
+
+    fun retryUnlockPasswordVault() {
+        if (passwordStore.retryUnlock()) {
+            showMessage("Encrypted password vault unlocked")
+        } else {
+            showMessage(_uiState.value.passwordVaultError ?: "Secure storage is still unavailable")
+        }
+    }
+
+    fun resetCorruptedPasswordVault() {
+        if (passwordStore.resetCorruptedVault()) {
+            showMessage("Password vault reset and ready")
+        } else {
+            showMessage("Could not re-initialize encrypted storage on this device")
+        }
     }
 
     private fun computeAutofillMatches(state: BrowserUiState): List<SavedCredential> {
@@ -2930,9 +3021,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val prefs = _uiState.value.preferences
         if (_uiState.value.tabs.any { it.isIncognito }) {
             sessionManager.purgeIncognitoSessionData()
+            downloadEngine.purgeIncognitoDownloads()
         }
         if (prefs.clearHistoryOnExit) {
-            viewModelScope.launch(Dispatchers.IO) { repository.clearAllHistory() }
+            exitCleanupScope.launch {
+                runCatching { repository.clearAllHistory() }
+                runCatching { repository.clearSearchHistory() }
+            }
         }
         if (prefs.clearCacheOnExit || prefs.clearCookiesOnExit) {
             sessionManager.clearAllBrowserCacheAndCookies(clearCookies = prefs.clearCookiesOnExit)
@@ -3266,13 +3361,18 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     override fun onOpenNewTabUrl(url: String, isIncognito: Boolean) {
-        val currentTabId = _uiState.value.activeTabId.takeIf { it.isNotBlank() }
+        val state = _uiState.value
+        val currentTabId = state.activeTabId.takeIf { it.isNotBlank() }
+        val openInBackground = state.preferences.openLinksInBackground
         createNewTab(
             url = url,
             isIncognito = isIncognito,
-            switchToTab = true,
+            switchToTab = !openInBackground,
             parentTabId = currentTabId
         )
+        if (openInBackground) {
+            showMessage("Opened in background tab")
+        }
     }
 
     override fun onLoginFormDetected(tabId: String, pageUrl: String) {
@@ -3308,11 +3408,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val tab = state.tabs.firstOrNull { it.id == tabId } ?: return
         if (tab.isIncognito || !originUrl.startsWith("https://", ignoreCase = true)) return
         if (!state.preferences.passwordManagerEnabled || !state.preferences.autoPromptSavePasswords) return
+        if (!passwordStore.isVaultAvailable) return
         val capturedOrigin = WebViewSessionManager.canonicalHttpsOrigin(runCatching { Uri.parse(originUrl) }.getOrNull())
             ?: return
         val tabOrigin = WebViewSessionManager.canonicalHttpsOrigin(runCatching { Uri.parse(tab.url) }.getOrNull())
         if (tabOrigin != null && tabOrigin != capturedOrigin) return
-        val host = SwiftShieldEngine.normalizeHost(originUrl)
+        val host = EncryptedPasswordStore.normalizeExactHost(originUrl)
         if (host.isBlank()) return
         if (passwordStore.isHostNeverSave(host)) return
         if (passwordStore.hasExactCredential(host, username, password)) return

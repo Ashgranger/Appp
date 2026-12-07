@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import okhttp3.ConnectionSpec
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -51,7 +52,8 @@ private data class ActiveTransferSnapshot(
     val fileName: String,
     val downloadedBytes: Long = 0L,
     val totalBytes: Long = -1L,
-    val speedBytesPerSec: Long = 0L
+    val speedBytesPerSec: Long = 0L,
+    val isIncognito: Boolean = false
 )
 
 /**
@@ -81,7 +83,8 @@ class SwiftDownloadEngine(
 
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .dns(SecureDnsResolver)
+            .dns(SecureDnsResolver.RebindingSafeDownloadDns)
+            .connectionSpecs(listOf(ConnectionSpec.MODERN_TLS, ConnectionSpec.CLEARTEXT))
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .followRedirects(false)
@@ -98,11 +101,12 @@ class SwiftDownloadEngine(
 
     /**
      * Executes a download request with bounded manual redirect handling (max 5 hops):
-     * - Strips Cookie / Authorization headers whenever a redirect crosses to another host.
-     * - Blocks redirects to non-HTTP(S) schemes or private/loopback LAN targets from public origins.
+     * - Strips Cookie / Authorization headers whenever a redirect crosses to another host or downgrades scheme.
+     * - Blocks HTTPS -> HTTP downgrades on public hosts, non-HTTP(S) schemes, and private/loopback targets from public origins.
      */
     private fun executeWithSafeRedirects(initialRequest: Request): okhttp3.Response {
         val originalHost = initialRequest.url.host
+        val originalScheme = initialRequest.url.scheme
         var currentRequest = initialRequest
         var hops = 0
         while (true) {
@@ -118,14 +122,25 @@ class SwiftDownloadEngine(
             }
             val nextUrl = currentRequest.url.resolve(location)
             if (nextUrl == null ||
-                BrowserEngineGuards.isUnsafeRedirectTarget(originalHost, nextUrl.scheme, nextUrl.host)
+                BrowserEngineGuards.isUnsafeRedirectTarget(
+                    originalHost = originalHost,
+                    targetScheme = nextUrl.scheme,
+                    targetHost = nextUrl.host,
+                    originalScheme = originalScheme
+                )
             ) {
                 response.close()
                 throw IOException("Blocked unsafe download redirect")
             }
             response.close()
             val nextBuilder = currentRequest.newBuilder().url(nextUrl)
-            if (BrowserEngineGuards.shouldStripSensitiveHeadersOnRedirect(originalHost, nextUrl.host)) {
+            if (BrowserEngineGuards.shouldStripSensitiveHeadersOnRedirect(
+                    originalHost = originalHost,
+                    targetHost = nextUrl.host,
+                    originalScheme = originalScheme,
+                    targetScheme = nextUrl.scheme
+                )
+            ) {
                 nextBuilder.removeHeader("Cookie")
                 nextBuilder.removeHeader("Authorization")
             }
@@ -191,10 +206,12 @@ class SwiftDownloadEngine(
             ((sumDownloaded * 100L) / sumTotal).toInt().coerceIn(0, 100)
         }
         val totalSpeed = snapshots.sumOf { it.speedBytesPerSec }
+        val primary = snapshots.first()
+        val displayTitle = if (primary.isIncognito) "Private download" else primary.fileName
         DownloadForegroundHub.updateActiveDownloads(
             context = context,
             activeCount = snapshots.size,
-            primaryFileName = snapshots.first().fileName,
+            primaryFileName = displayTitle,
             progressPercent = progressPercent,
             isIndeterminate = isIndeterminate,
             totalSpeedBytesPerSec = totalSpeed
@@ -376,14 +393,15 @@ class SwiftDownloadEngine(
         onPausedForWifi: ((String) -> Unit)? = null
     ) {
         scope.launch {
-            val cleanUrl = url.trim()
-            if (!cleanUrl.startsWith("https://", ignoreCase = true) &&
-                !cleanUrl.startsWith("http://", ignoreCase = true)
+            val rawUrl = url.trim()
+            if (!rawUrl.startsWith("https://", ignoreCase = true) &&
+                !rawUrl.startsWith("http://", ignoreCase = true)
             ) {
                 return@launch
             }
+            val cleanUrl = BrowserEngineGuards.upgradeToHttpsIfEligible(rawUrl, currentPrefs.httpsOnlyMode)
             val policy = currentPrefs.downloadDuplicatePolicy
-            val existingCompleted = downloadDao.findCompletedByUrl(cleanUrl)
+            val existingCompleted = if (!isIncognito) downloadDao.findCompletedByUrl(cleanUrl) else null
             if (existingCompleted != null && File(existingCompleted.localPath).exists()) {
                 when (policy) {
                     com.example.data.DownloadDuplicatePolicy.SKIP_EXISTING -> {
@@ -419,6 +437,7 @@ class SwiftDownloadEngine(
                 totalBytes = -1L,
                 localPath = targetFile.absolutePath,
                 errorMessage = initialMessage,
+                isIncognito = isIncognito,
                 timestamp = System.currentTimeMillis()
             )
             val id = downloadDao.insert(entity)
@@ -515,9 +534,35 @@ class SwiftDownloadEngine(
                     url = current.url,
                     localPath = current.localPath,
                     userAgent = null,
-                    isIncognito = false
+                    isIncognito = current.isIncognito
                 )
             )
+        }
+    }
+
+    /**
+     * Cancels in-progress Incognito downloads and removes Incognito download records from
+     * the local database when the user exits Private browsing.
+     */
+    fun purgeIncognitoDownloads() {
+        scope.launch {
+            val incognitoRecords = downloadDao.getIncognitoDownloads()
+            incognitoRecords.forEach { rec ->
+                cancelledByUser.add(rec.id)
+                synchronized(queueLock) { pendingQueue.removeAll { it.id == rec.id } }
+                activeJobs.remove(rec.id)?.cancel()
+                activeSnapshots.remove(rec.id)
+                clearSpeed(rec.id)
+                if (rec.downloadStatus != DownloadStatus.COMPLETED && rec.localPath.isNotBlank()) {
+                    val file = File(rec.localPath)
+                    if (isInsideDownloadsDir(file)) {
+                        runCatching { file.delete() }
+                    }
+                }
+            }
+            downloadDao.deleteIncognitoDownloads()
+            syncForegroundService(force = true)
+            pumpQueue()
         }
     }
 
@@ -599,7 +644,10 @@ class SwiftDownloadEngine(
     private fun launchTransfer(transfer: QueuedTransfer, attempt: Int = 0) {
         val id = transfer.id
         activeJobs[id]?.cancel()
-        activeSnapshots[id] = ActiveTransferSnapshot(fileName = transfer.fileName)
+        activeSnapshots[id] = ActiveTransferSnapshot(
+            fileName = transfer.fileName,
+            isIncognito = transfer.isIncognito
+        )
         syncForegroundService(force = true)
         val job = scope.launch {
             val file = File(transfer.localPath)
@@ -688,7 +736,10 @@ class SwiftDownloadEngine(
                                     localPath = activeFile.absolutePath,
                                     mimeType = respMime?.takeIf { it.isNotBlank() } ?: "application/octet-stream"
                                 )
-                                activeSnapshots[id] = ActiveTransferSnapshot(fileName = activeFileName)
+                                activeSnapshots[id] = ActiveTransferSnapshot(
+                                    fileName = activeFileName,
+                                    isIncognito = transfer.isIncognito
+                                )
                             }
                         }
                     }
@@ -737,7 +788,8 @@ class SwiftDownloadEngine(
                                         fileName = activeFileName,
                                         downloadedBytes = downloaded,
                                         totalBytes = totalBytes,
-                                        speedBytesPerSec = speed
+                                        speedBytesPerSec = speed,
+                                        isIncognito = transfer.isIncognito
                                     )
                                     syncForegroundService(force = false)
                                     downloadDao.updateProgress(
@@ -773,7 +825,8 @@ class SwiftDownloadEngine(
                         status = DownloadStatus.COMPLETED.name
                     )
                     clearSpeed(id)
-                    SwiftDownloadForegroundService.notifyDownloadCompleted(context, activeFileName)
+                    val completedLabel = if (transfer.isIncognito) "Private download" else activeFileName
+                    SwiftDownloadForegroundService.notifyDownloadCompleted(context, completedLabel)
                 }
             } catch (ce: CancellationException) {
                 val nextStatus = when {
@@ -838,8 +891,15 @@ class SwiftDownloadEngine(
                 "${activityContext.packageName}.fileprovider",
                 file
             )
+            val resolvedMime = when {
+                file.name.endsWith(".apk", ignoreCase = true) &&
+                    (item.mimeType.isBlank() || item.mimeType.equals("application/octet-stream", ignoreCase = true)) ->
+                    "application/vnd.android.package-archive"
+                item.mimeType.isNotBlank() -> item.mimeType
+                else -> "*/*"
+            }
             val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, item.mimeType.ifBlank { "*/*" })
+                setDataAndType(uri, resolvedMime)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             activityContext.startActivity(Intent.createChooser(intent, "Open ${item.fileName}"))

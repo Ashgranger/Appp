@@ -80,8 +80,7 @@ enum class WebCacheMode(val label: String, val subtitle: String) {
 
 enum class MixedContentPolicy(val label: String, val subtitle: String) {
     NEVER_ALLOW("Strict Block (Recommended)", "Block all insecure HTTP subresources on HTTPS pages"),
-    COMPATIBILITY("Compatibility Mode", "Allow passive HTTP images while blocking insecure scripts"),
-    ALWAYS_ALLOW("Allow Mixed Content", "Permissive mode for legacy intranet or older sites")
+    COMPATIBILITY("Compatibility Mode", "Allow passive HTTP images while blocking insecure scripts")
 }
 
 enum class SecureDnsProvider(val label: String, val subtitle: String, val dohEndpoint: String?) {
@@ -183,7 +182,7 @@ data class BrowserPreferencesState(
     val swipeNavigateEnabled: Boolean = true,
     val pullToRefreshEnabled: Boolean = true,
     val tabLayoutMode: TabLayoutMode = TabLayoutMode.GRID,
-    val toolbarQuickAction1: ToolbarShortcutAction = ToolbarShortcutAction.NEW_TAB,
+    val toolbarQuickAction1: ToolbarShortcutAction = ToolbarShortcutAction.NONE,
     val toolbarQuickAction2: ToolbarShortcutAction = ToolbarShortcutAction.NONE,
     // Speed & Rendering Engine
     val turboModeEnabled: Boolean = true,
@@ -246,6 +245,7 @@ data class BrowserPreferencesState(
     val enableAntiFingerprinting: Boolean = true,
     val saveFormAutofill: Boolean = true,
     val hardwareAcceleration: Boolean = true,
+    val analyticsEnabled: Boolean = true,
     // Reader Defaults
     val readerFontSizeSp: Int = 18,
     val readerPaperTheme: ReaderPaperTheme = ReaderPaperTheme.LIGHT,
@@ -343,6 +343,7 @@ class BrowserPreferencesStore(private val context: Context) {
         val ANTI_FINGERPRINTING = booleanPreferencesKey("anti_fingerprinting")
         val SAVE_FORM_AUTOFILL = booleanPreferencesKey("save_form_autofill")
         val HARDWARE_ACCEL = booleanPreferencesKey("hardware_accel")
+        val ANALYTICS_ENABLED = booleanPreferencesKey("analytics_enabled")
 
         val READER_FONT_SIZE = intPreferencesKey("reader_font_size")
         val READER_PAPER = stringPreferencesKey("reader_paper")
@@ -376,7 +377,7 @@ class BrowserPreferencesStore(private val context: Context) {
         swipeNavigateEnabled = p[Keys.SWIPE_NAVIGATE] ?: true,
         pullToRefreshEnabled = p[Keys.PULL_TO_REFRESH] ?: true,
         tabLayoutMode = p[Keys.TAB_LAYOUT_MODE]?.let { runCatching { TabLayoutMode.valueOf(it) }.getOrNull() } ?: TabLayoutMode.GRID,
-        toolbarQuickAction1 = p[Keys.TOOLBAR_QUICK_ACTION_1]?.let { runCatching { ToolbarShortcutAction.valueOf(it) }.getOrNull() } ?: ToolbarShortcutAction.NEW_TAB,
+        toolbarQuickAction1 = p[Keys.TOOLBAR_QUICK_ACTION_1]?.let { runCatching { ToolbarShortcutAction.valueOf(it) }.getOrNull() } ?: ToolbarShortcutAction.NONE,
         toolbarQuickAction2 = p[Keys.TOOLBAR_QUICK_ACTION_2]?.let { runCatching { ToolbarShortcutAction.valueOf(it) }.getOrNull() } ?: ToolbarShortcutAction.NONE,
         turboModeEnabled = p[Keys.TURBO_MODE] ?: true,
         imageLoadingPolicy = p[Keys.IMAGE_POLICY]?.let { runCatching { ImageLoadingPolicy.valueOf(it) }.getOrNull() } ?: ImageLoadingPolicy.LAZY_OPTIMIZED,
@@ -433,6 +434,7 @@ class BrowserPreferencesStore(private val context: Context) {
         enableAntiFingerprinting = p[Keys.ANTI_FINGERPRINTING] ?: true,
         saveFormAutofill = p[Keys.SAVE_FORM_AUTOFILL] ?: true,
         hardwareAcceleration = p[Keys.HARDWARE_ACCEL] ?: true,
+        analyticsEnabled = p[Keys.ANALYTICS_ENABLED] ?: true,
         readerFontSizeSp = (p[Keys.READER_FONT_SIZE] ?: 18).coerceIn(14, 24),
         readerPaperTheme = p[Keys.READER_PAPER]?.let { runCatching { ReaderPaperTheme.valueOf(it) }.getOrNull() } ?: ReaderPaperTheme.LIGHT,
         readerFontChoice = p[Keys.READER_FONT_CHOICE]?.let { runCatching { ReaderFontChoice.valueOf(it) }.getOrNull() } ?: ReaderFontChoice.SERIF,
@@ -531,6 +533,7 @@ class BrowserPreferencesStore(private val context: Context) {
             p[Keys.ANTI_FINGERPRINTING] = updated.enableAntiFingerprinting
             p[Keys.SAVE_FORM_AUTOFILL] = updated.saveFormAutofill
             p[Keys.HARDWARE_ACCEL] = updated.hardwareAcceleration
+            p[Keys.ANALYTICS_ENABLED] = updated.analyticsEnabled
             p[Keys.READER_FONT_SIZE] = updated.readerFontSizeSp.coerceIn(14, 24)
             p[Keys.READER_PAPER] = updated.readerPaperTheme.name
             p[Keys.READER_FONT_CHOICE] = updated.readerFontChoice.name
