@@ -68,6 +68,7 @@ data class TabSession(
     val canGoBack: Boolean = false,
     val canGoForward: Boolean = false,
     val blockedCount: Int = 0,
+    val blockedHosts: Map<String, Int> = emptyMap(),
     val strippedParamsCount: Int = 0,
     val popupsBlockedCount: Int = 0,
     val hasError: Boolean = false,

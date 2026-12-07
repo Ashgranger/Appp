@@ -804,6 +804,7 @@ fun SwiftShieldPanelSheet(
     activeRuleCount: Int,
     onDismiss: () -> Unit,
     onToggleSiteProtection: () -> Unit,
+    onToggleBlockTrackers: (Boolean) -> Unit = {},
     onToggleCosmetic: (Boolean) -> Unit,
     onToggleStripParams: (Boolean) -> Unit,
     onTogglePopups: (Boolean) -> Unit,
@@ -1050,6 +1051,80 @@ fun SwiftShieldPanelSheet(
                         )
                     }
                 }
+                if (tab.blockedHosts.isNotEmpty()) {
+                    var showAllBlocked by remember(tab.id, tab.url) { mutableStateOf(false) }
+                    val sortedBlocked = remember(tab.blockedHosts) {
+                        tab.blockedHosts.entries.sortedByDescending { it.value }
+                    }
+                    val visibleBlocked = if (showAllBlocked) sortedBlocked else sortedBlocked.take(5)
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, ShieldEmerald.copy(alpha = 0.28f)),
+                        color = MaterialTheme.colorScheme.surface,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("shield_blocked_trackers_list")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Blocked on ${tab.displayHost}",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = "${sortedBlocked.size} sources",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = ShieldEmerald
+                                )
+                            }
+                            visibleBlocked.forEach { (host, count) ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = host,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(50),
+                                        color = ShieldEmerald.copy(alpha = 0.14f)
+                                    ) {
+                                        Text(
+                                            text = "×$count",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = ShieldEmerald,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            if (sortedBlocked.size > 5) {
+                                TextButton(
+                                    onClick = { showAllBlocked = !showAllBlocked },
+                                    modifier = Modifier.align(Alignment.End)
+                                ) {
+                                    Text(if (showAllBlocked) "Show fewer" else "Show all ${sortedBlocked.size}")
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             // Multi-Layer Protection Controls
@@ -1060,6 +1135,14 @@ fun SwiftShieldPanelSheet(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) {
+                    ShieldToggleItem(
+                        title = "Block Trackers",
+                        subtitle = "Stop analytics, tracking pixels, beacons & cross-site scripts",
+                        checked = preferences.blockTrackers,
+                        onCheckedChange = onToggleBlockTrackers,
+                        tag = "shield_panel_trackers"
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     ShieldToggleItem(
                         title = "YouTube, Video & Cosmetic Ad Shield",
                         subtitle = "Block YouTube video ads, ad containers & anti-adblock popups",

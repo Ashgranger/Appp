@@ -279,6 +279,17 @@ class SwiftShieldEngine {
             if (THIRD_PARTY_TRACKER_PATH_PATTERNS.any { path.contains(it) }) {
                 return true
             }
+            if ((path == "/tr" || path.startsWith("/tr/")) &&
+                (reqHost == "facebook.com" || query.contains("id=") || query.contains("ev="))
+            ) {
+                return true
+            }
+            if ((path.endsWith("/collect") || path.contains("/g/collect") || path.contains("/j/collect") ||
+                    path.contains("/r/collect") || path.contains("/mp/collect")) &&
+                (query.contains("v=") || query.contains("tid=") || query.contains("cid=") || query.contains("en="))
+            ) {
+                return true
+            }
             if ((query.contains("utm_source=") && path.contains("/collect")) ||
                 (query.contains("fbclid=") && path.contains("pixel"))
             ) {
@@ -474,7 +485,8 @@ class SwiftShieldEngine {
         )
 
         private val TRACKER_SUBDOMAIN_LABELS = setOf(
-            "metrics", "telemetry", "beacon", "pixel", "track", "tracker", "tracking", "analytics"
+            "metrics", "smetrics", "omtr", "telemetry", "beacon", "pixel", "track",
+            "tracker", "tracking", "analytics", "matomo", "piwik", "clickstream", "collector", "rum"
         )
 
         private val YOUTUBE_AD_PATH_PATTERNS = listOf(
@@ -495,7 +507,10 @@ class SwiftShieldEngine {
         )
 
         private val FIRST_PARTY_TRACKER_PATH_PATTERNS = listOf(
-            "/analytics/collect", "/telemetry/v", "/pixel.gif", "/beacon.js", "/track/event"
+            "/analytics/collect", "/telemetry/v", "/pixel.gif", "/pixel.png", "/beacon.js",
+            "/beacon.min.js", "/track/event", "/g/collect", "/j/collect", "/r/collect",
+            "/mp/collect", "/matomo.php", "/piwik.php", "/_vercel/insights", "/cdn-cgi/rum",
+            "/cdn-cgi/zaraz/"
         )
 
         private val THIRD_PARTY_AD_PATH_PATTERNS = listOf(
@@ -505,8 +520,10 @@ class SwiftShieldEngine {
         )
 
         private val THIRD_PARTY_TRACKER_PATH_PATTERNS = listOf(
-            "/gtag/js", "/gtm.js", "/fbevents.js", "/analytics.js", "/pixel.gif",
-            "/tr/?id=", "/collect?v=", "/beacon.min.js", "/matomo.js", "/piwik.js"
+            "/gtag/js", "/gtm.js", "/fbevents.js", "/analytics.js", "/ga.js", "/pixel.gif",
+            "/pixel.png", "/beacon.js", "/beacon.min.js", "/matomo.js", "/piwik.js",
+            "/matomo.php", "/piwik.php", "/g/collect", "/j/collect", "/r/collect",
+            "/mp/collect", "/_vercel/insights", "/cdn-cgi/rum", "/cdn-cgi/zaraz/", "/i/adsct"
         )
 
         fun isYouTubeHost(hostOrUrl: String?): Boolean {
@@ -639,24 +656,36 @@ class SwiftShieldEngine {
 
         val BASELINE_TRACKER_DOMAINS = setOf(
             "google-analytics.com", "googletagmanager.com", "analytics.google.com", "stats.g.doubleclick.net",
+            "app-measurement.com", "firebaselogging-pa.googleapis.com",
+            "connect.facebook.net", "pixel.facebook.com", "an.facebook.com",
             "hotjar.com", "hotjar.io", "mixpanel.com", "segment.io", "segment.com", "amplitude.com",
             "fullstory.com", "heap.io", "heapanalytics.com", "crazyegg.com", "mouseflow.com", "luckyorange.com",
-            "clarity.ms", "mc.yandex.ru", "scorecardresearch.com", "quantserve.com", "chartbeat.com",
-            "chartbeat.net", "newrelic.com", "nr-data.net", "bam.nr-data.net", "omtrdc.net", "demdex.net",
-            "2o7.net", "bluekai.com", "krxd.net", "rlcdn.com", "exelator.com", "agkn.com", "tapad.com",
-            "branch.io", "app.link", "adjust.com", "appsflyer.com", "kochava.com", "singular.net",
-            "bugsnag.com", "sentry.io", "browser-intake-datadoghq.com", "logrocket.com", "kissmetrics.com",
-            "hubspot.com", "hs-analytics.net", "hs-scripts.com", "marketo.net", "mktoresp.com", "pardot.com",
+            "clarity.ms", "mc.yandex.ru", "mc.yandex.com", "top-fwz1.mail.ru", "counter.yadro.ru",
+            "scorecardresearch.com", "quantserve.com", "quantcount.com", "chartbeat.com", "chartbeat.net",
+            "newrelic.com", "nr-data.net", "bam.nr-data.net", "omtrdc.net", "demdex.net", "adobedtm.com",
+            "everesttech.net", "imrworldwide.com", "2o7.net", "bluekai.com", "krxd.net", "rlcdn.com",
+            "exelator.com", "agkn.com", "tapad.com", "branch.io", "app.link", "adjust.com", "appsflyer.com",
+            "kochava.com", "singular.net", "bugsnag.com", "sentry.io", "sentry-cdn.com",
+            "browser-intake-datadoghq.com", "datadoghq-browser-agent.com", "logrocket.com", "lr-in.com",
+            "lr-ingest.io", "kissmetrics.com", "hubspot.com", "hs-analytics.net", "hs-scripts.com",
+            "hs-banner.com", "hscollectedforms.net", "marketo.net", "mktoresp.com", "pardot.com",
             "optimizely.com", "vwo.com", "visualwebsiteoptimizer.com", "ab-tasty.com", "braze.com",
             "onesignal.com", "clevertap.com", "leanplum.com", "mparticle.com", "tealiumiq.com", "tiqcdn.com",
             "ensighten.com", "parsely.com", "pixel.wp.com", "stats.wp.com", "events.redditmedia.com",
-            "analytics.tiktok.com", "tr.snapchat.com", "sc-static.net", "px.ads.linkedin.com",
-            "crwdcntrl.net", "lotame.com", "liveramp.com", "pippio.com", "mathtag.com", "turn.com",
-            "eyeota.net", "narrative.io", "permutive.com", "piano.io", "tinypass.com", "snowplowanalytics.com",
-            "posthog.com", "pendo.io", "intercom-clicks.com", "driftt.com", "qualtrics.com",
-            "medallia.com", "contentsquare.net", "quantummetric.com", "glassboxdigital.io", "dynatrace.com",
-            "c.bing.com", "bat.r.msn.com", "analytics.twitter.com", "b.scorecardresearch.com",
-            "cdn.segment.com", "api.amplitude.com", "rs.fullstory.com", "cdn.mxpnl.com"
+            "alb.reddit.com", "pixel.redditmedia.com", "analytics.tiktok.com", "business-api.tiktok.com",
+            "mon.tiktokv.com", "tr.snapchat.com", "sc-static.net", "px.ads.linkedin.com", "snap.licdn.com",
+            "ct.pinterest.com", "crwdcntrl.net", "lotame.com", "liveramp.com", "pippio.com", "mathtag.com",
+            "turn.com", "eyeota.net", "narrative.io", "permutive.com", "piano.io", "tinypass.com",
+            "snowplowanalytics.com", "posthog.com", "pendo.io", "intercom-clicks.com", "driftt.com",
+            "qualtrics.com", "medallia.com", "contentsquare.net", "quantummetric.com", "glassboxdigital.io",
+            "dynatrace.com", "c.bing.com", "bat.bing.com", "bat.r.msn.com", "analytics.twitter.com",
+            "analytics.x.com", "b.scorecardresearch.com", "cdn.segment.com", "api.amplitude.com",
+            "rs.fullstory.com", "cdn.mxpnl.com", "cloudflareinsights.com", "static.cloudflareinsights.com",
+            "plausible.io", "usefathom.com", "umami.is", "rudderstack.com", "rudderlabs.com",
+            "speedcurve.com", "rum-static.pingdom.net", "rum-collector-2.pingdom.net",
+            "events.data.microsoft.com", "vortex.data.microsoft.com", "browser.events.data.msn.com",
+            "dc.services.visualstudio.com", "js.monitor.azure.com", "fls-na.amazon.com", "unagi.amazon.com",
+            "collector.github.com", "analytics.yahoo.com"
         )
 
         val BASELINE_CRYPTOMINER_DOMAINS = setOf(

@@ -881,9 +881,10 @@ object RenderingOptimizerScripts {
         blockWebRtcLeak: Boolean,
         antiFingerprint: Boolean,
         sendDoNotTrack: Boolean = false,
-        sendGlobalPrivacyControl: Boolean = false
+        sendGlobalPrivacyControl: Boolean = false,
+        blockTrackers: Boolean = false
     ): String {
-        if (!blockWebRtcLeak && !antiFingerprint && !sendDoNotTrack && !sendGlobalPrivacyControl) return ""
+        if (!blockWebRtcLeak && !antiFingerprint && !sendDoNotTrack && !sendGlobalPrivacyControl && !blockTrackers) return ""
         return """
             (function() {
               try {
@@ -921,6 +922,28 @@ object RenderingOptimizerScripts {
                 }
                 if ($sendGlobalPrivacyControl) {
                   try { Object.defineProperty(navigator, 'globalPrivacyControl', { get: function() { return true; }, configurable: true }); } catch (e) {}
+                }
+                if ($blockTrackers && !window.__fevroTrackerGuardInstalled) {
+                  window.__fevroTrackerGuardInstalled = true;
+                  var trackerRe = /(google-analytics\.com|googletagmanager\.com|analytics\.google\.com|doubleclick\.net|facebook\.com\/tr|connect\.facebook\.net|pixel\.facebook\.com|clarity\.ms|hotjar\.(com|io)|mixpanel\.com|segment\.(io|com)|amplitude\.com|fullstory\.com|heapanalytics\.com|sentry\.io|nr-data\.net|omtrdc\.net|demdex\.net|cloudflareinsights\.com|plausible\.io|posthog\.com|pendo\.io|scorecardresearch\.com|quantserve\.com|chartbeat\.(com|net)|events\.data\.microsoft\.com|\/g\/collect|\/j\/collect|\/r\/collect|\/mp\/collect|\/_vercel\/insights|\/cdn-cgi\/rum|\/matomo\.php|\/piwik\.php|\/pixel\.gif|\/telemetry\/|\/beacon(\.min)?\.js)/i;
+                  if (typeof navigator.sendBeacon === 'function') {
+                    var origBeacon = navigator.sendBeacon.bind(navigator);
+                    navigator.sendBeacon = function(url, data) {
+                      try {
+                        var target = typeof url === 'string' ? url : (url && url.href ? url.href : String(url || ''));
+                        if (trackerRe.test(target)) {
+                          return true;
+                        }
+                      } catch (e) {}
+                      return origBeacon(url, data);
+                    };
+                  }
+                  document.addEventListener('click', function(ev) {
+                    try {
+                      var a = ev.target && ev.target.closest ? ev.target.closest('a[ping]') : null;
+                      if (a) a.removeAttribute('ping');
+                    } catch (e) {}
+                  }, true);
                 }
               } catch (e) {}
             })();

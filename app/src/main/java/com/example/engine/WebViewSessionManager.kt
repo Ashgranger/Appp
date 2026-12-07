@@ -271,17 +271,20 @@ class WebViewSessionManager(
         } else {
             ""
         }
+        val jsTrackerGuard = prefs.shieldEnabledGlobally && prefs.blockTrackers
         cachedPrivacyHardeningJs = if (
             prefs.enableWebRtcProtection ||
             prefs.enableAntiFingerprinting ||
             prefs.sendDoNotTrack ||
-            prefs.sendGlobalPrivacyControl
+            prefs.sendGlobalPrivacyControl ||
+            jsTrackerGuard
         ) {
             RenderingOptimizerScripts.buildPrivacyHardeningScript(
                 blockWebRtcLeak = prefs.enableWebRtcProtection,
                 antiFingerprint = prefs.enableAntiFingerprinting,
                 sendDoNotTrack = prefs.sendDoNotTrack,
-                sendGlobalPrivacyControl = prefs.sendGlobalPrivacyControl
+                sendGlobalPrivacyControl = prefs.sendGlobalPrivacyControl,
+                blockTrackers = jsTrackerGuard
             )
         } else {
             ""

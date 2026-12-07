@@ -105,6 +105,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private var pendingBlockedIncrements = 0L
     private var blockedFlushJob: Job? = null
     private val pendingTabBlockedIncrements = mutableMapOf<String, Int>()
+    private val pendingTabBlockedHosts = mutableMapOf<String, MutableMap<String, Int>>()
     private var tabBlockedUiFlushJob: Job? = null
     private var reconnectedBannerJob: Job? = null
     private var autoReloadJob: Job? = null
@@ -896,6 +897,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                             isLoading = true,
                             progress = 10,
                             blockedCount = 0,
+                            blockedHosts = emptyMap(),
                             strippedParamsCount = sanitized.strippedCount,
                             popupsBlockedCount = 0,
                             hasError = false,
@@ -1147,6 +1149,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 isLoading = true,
                 progress = 12,
                 blockedCount = 0,
+                blockedHosts = emptyMap(),
                 strippedParamsCount = 0,
                 popupsBlockedCount = 0
             )
@@ -3051,11 +3054,19 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     override fun onPageStarted(tabId: String, url: String) {
         clearMediaStateForTab(tabId)
+        synchronized(pendingTabBlockedIncrements) {
+            pendingTabBlockedIncrements.remove(tabId)
+            pendingTabBlockedHosts.remove(tabId)
+        }
         updateTab(tabId) {
+            val isSameUrl = it.url == url
             it.copy(
                 url = url,
                 isLoading = true,
                 progress = 15,
+                blockedCount = if (isSameUrl) it.blockedCount else 0,
+                blockedHosts = if (isSameUrl) it.blockedHosts else emptyMap(),
+                popupsBlockedCount = if (isSameUrl) it.popupsBlockedCount else 0,
                 hasError = false,
                 errorDescription = "",
                 errorCode = 0,
@@ -3121,24 +3132,47 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     override fun onTrackerBlocked(tabId: String, url: String) {
+        val blockedHostLabel = if (url.startsWith("shield://", ignoreCase = true)) {
+            url.removePrefix("shield://").ifBlank { "cosmetic-filter" }
+        } else {
+            SwiftShieldEngine.normalizeHost(url).ifBlank { "tracker" }
+        }
         // Coalesce high-frequency blocked-tracker bursts so Compose chrome doesn't recompose 50x/sec while loading
         synchronized(pendingTabBlockedIncrements) {
             pendingTabBlockedIncrements[tabId] = (pendingTabBlockedIncrements[tabId] ?: 0) + 1
+            val hostsMap = pendingTabBlockedHosts.getOrPut(tabId) { linkedMapOf() }
+            if (hostsMap.size < 40 || blockedHostLabel in hostsMap) {
+                hostsMap[blockedHostLabel] = (hostsMap[blockedHostLabel] ?: 0) + 1
+            }
         }
         if (tabBlockedUiFlushJob?.isActive != true) {
             tabBlockedUiFlushJob = viewModelScope.launch {
                 delay(220)
-                val snapshot = synchronized(pendingTabBlockedIncrements) {
-                    val copy = pendingTabBlockedIncrements.toMap()
+                val (snapshot, hostSnapshot) = synchronized(pendingTabBlockedIncrements) {
+                    val countCopy = pendingTabBlockedIncrements.toMap()
+                    val hostsCopy = pendingTabBlockedHosts.mapValues { it.value.toMap() }
                     pendingTabBlockedIncrements.clear()
-                    copy
+                    pendingTabBlockedHosts.clear()
+                    countCopy to hostsCopy
                 }
                 if (snapshot.isNotEmpty()) {
                     _uiState.update { state ->
                         state.copy(
                             tabs = state.tabs.map { tab ->
                                 val delta = snapshot[tab.id] ?: 0
-                                if (delta > 0) tab.copy(blockedCount = tab.blockedCount + delta) else tab
+                                val hostDeltas = hostSnapshot[tab.id].orEmpty()
+                                if (delta > 0) {
+                                    val mergedHosts = tab.blockedHosts.toMutableMap()
+                                    for ((host, count) in hostDeltas) {
+                                        if (mergedHosts.size < 40 || host in mergedHosts) {
+                                            mergedHosts[host] = (mergedHosts[host] ?: 0) + count
+                                        }
+                                    }
+                                    tab.copy(
+                                        blockedCount = tab.blockedCount + delta,
+                                        blockedHosts = mergedHosts
+                                    )
+                                } else tab
                             }
                         )
                     }

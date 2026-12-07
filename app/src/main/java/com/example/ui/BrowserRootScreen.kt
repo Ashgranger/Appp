@@ -1058,6 +1058,9 @@ fun BrowserRootScreen(
                     activeRuleCount = state.activeRuleCount,
                     onDismiss = { viewModel.setBottomSheet(ActiveBottomSheet.NONE) },
                     onToggleSiteProtection = { viewModel.toggleProtectionForCurrentSite() },
+                    onToggleBlockTrackers = { enabled ->
+                        viewModel.updatePreferences { it.copy(blockTrackers = enabled) }
+                    },
                     onToggleCosmetic = { enabled ->
                         viewModel.updatePreferences { it.copy(cosmeticBlockingEnabled = enabled) }
                     },

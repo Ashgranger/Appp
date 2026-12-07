@@ -102,6 +102,25 @@ class ExampleRobolectricTest {
     }
 
     @Test
+    fun `swift shield blocks modern on-site trackers and js tracker guard covers sendBeacon and ping`() {
+        val shield = SwiftShieldEngine()
+        assertTrue(shield.shouldBlock("https://www.facebook.com/tr?id=12345&ev=PageView", "shop.example.com"))
+        assertTrue(shield.shouldBlock("https://connect.facebook.net/en_US/fbevents.js", "shop.example.com"))
+        assertTrue(shield.shouldBlock("https://static.cloudflareinsights.com/beacon.min.js", "blog.example.com"))
+        assertTrue(shield.shouldBlock("https://analytics.proxy.example.org/g/collect?v=2&tid=G-123", "blog.example.com"))
+        assertTrue(shield.shouldBlock("https://blog.example.com/_vercel/insights/script.js", "blog.example.com"))
+        assertFalse(shield.shouldBlock("https://blog.example.com/articles/latest", "blog.example.com"))
+
+        val js = RenderingOptimizerScripts.buildPrivacyHardeningScript(
+            blockWebRtcLeak = false,
+            antiFingerprint = false,
+            blockTrackers = true
+        )
+        assertTrue(js.contains("navigator.sendBeacon"))
+        assertTrue(js.contains("a[ping]"))
+    }
+
+    @Test
     fun `safe browsing guard handles trailing dots regional brands and idn correctly`() {
         // Legitimate regional brands & clean single-script IDNs must NOT be false-positived
         assertNull(SafeBrowsingGuard.evaluateUrl("https://www.amazon.de/dp/B0001"))
