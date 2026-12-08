@@ -1,12 +1,17 @@
 package com.fevro.browser.engine
 
+import com.fevro.browser.data.NewsFeedSourceEntity
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.ConnectionSpec
 import okhttp3.CookieJar
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.ResponseBody
+import org.w3c.dom.Document
 import org.w3c.dom.Element
 import org.xml.sax.InputSource
 import java.io.ByteArrayOutputStream
@@ -60,7 +65,19 @@ enum class NewsCategory(
         primaryFeedUrl = "https://feeds.bbci.co.uk/sport/rss.xml",
         fallbackFeedUrl = "https://news.google.com/rss/headlines/section/topic/SPORTS?hl=en-US&gl=US&ceid=US:en",
         defaultSourceName = "BBC Sport"
-    )
+    ),
+    CUSTOM(
+        label = "My Feeds",
+        primaryFeedUrl = "",
+        fallbackFeedUrl = "",
+        defaultSourceName = "Custom Feed"
+    );
+
+    companion object {
+        fun fromNameOrDefault(raw: String?): NewsCategory {
+            return raw?.let { runCatching { valueOf(it) }.getOrNull() } ?: TOP_STORIES
+        }
+    }
 }
 
 data class NewsArticle(
@@ -74,9 +91,22 @@ data class NewsArticle(
     val category: NewsCategory
 )
 
+data class ProbedFeedInfo(
+    val normalizedUrl: String,
+    val detectedTitle: String,
+    val articleCount: Int,
+    val sampleHeadline: String
+)
+
+data class NewsFetchBatchResult(
+    val articles: List<NewsArticle>,
+    val sourceArticleCounts: Map<String, Int> = emptyMap()
+)
+
 /**
- * Fetches real, live news headlines via public zero-key RSS feeds (BBC News + Google News fallback)
- * with secure XML parsing and a 5-minute in-memory cache per category.
+ * Fetches real, live news headlines via public zero-key RSS 2.0 & Atom 1.0 feeds
+ * with SSRF-protected HTTPS networking, XXE-hardened XML parsing, per-source caching,
+ * and muted source/keyword filtering.
  */
 class NewsFeedService(
     private val client: OkHttpClient = OkHttpClient.Builder()
@@ -85,7 +115,7 @@ class NewsFeedService(
         .cookieJar(CookieJar.NO_COOKIES)
         .connectTimeout(5000, TimeUnit.MILLISECONDS)
         .readTimeout(6000, TimeUnit.MILLISECONDS)
-        .callTimeout(8000, TimeUnit.MILLISECONDS)
+        .callTimeout(9000, TimeUnit.MILLISECONDS)
         .followRedirects(true)
         .followSslRedirects(false)
         .build()
@@ -95,40 +125,199 @@ class NewsFeedService(
         val articles: List<NewsArticle>
     )
 
-    private val cache = ConcurrentHashMap<NewsCategory, CachedFeed>()
+    private val urlCache = ConcurrentHashMap<String, CachedFeed>()
 
+    fun clearCache() {
+        urlCache.clear()
+    }
+
+    /**
+     * Legacy convenience overload used by existing callers/tests.
+     */
     suspend fun fetchArticles(
         category: NewsCategory,
         forceRefresh: Boolean = false,
         maxItems: Int = 18
-    ): Result<List<NewsArticle>> = withContext(Dispatchers.IO) {
+    ): Result<List<NewsArticle>> {
+        return fetchArticlesForSources(
+            category = category,
+            enabledSources = emptyList(),
+            mutedSources = emptySet(),
+            mutedKeywords = emptySet(),
+            forceRefresh = forceRefresh,
+            maxItems = maxItems
+        ).map { it.articles }
+    }
+
+    suspend fun fetchArticlesForSources(
+        category: NewsCategory,
+        enabledSources: List<NewsFeedSourceEntity>,
+        mutedSources: Set<String> = emptySet(),
+        mutedKeywords: Set<String> = emptySet(),
+        forceRefresh: Boolean = false,
+        maxItems: Int = 24
+    ): Result<NewsFetchBatchResult> = withContext(Dispatchers.IO) {
+        val matchingSources = enabledSources.filter { it.isEnabled && it.categoryName == category.name }
+        if (category == NewsCategory.CUSTOM && matchingSources.isEmpty()) {
+            return@withContext Result.success(NewsFetchBatchResult(emptyList()))
+        }
+
         val now = System.currentTimeMillis()
-        if (!forceRefresh) {
-            val cached = cache[category]
-            if (cached != null && (now - cached.fetchedAtMillis) < CACHE_TTL_MS && cached.articles.isNotEmpty()) {
-                return@withContext Result.success(cached.articles)
+        val countsBySourceId = ConcurrentHashMap<String, Int>()
+        val collected = mutableListOf<NewsArticle>()
+
+        if (matchingSources.isNotEmpty()) {
+            val perFeedLimit = (maxItems / matchingSources.size.coerceAtLeast(1)).coerceIn(8, 16)
+            val fetchedLists = coroutineScope {
+                matchingSources.take(8).map { source ->
+                    async {
+                        val items = fetchCachedFromUrl(
+                            feedUrl = source.feedUrl,
+                            category = category,
+                            defaultSource = source.name,
+                            maxItems = perFeedLimit,
+                            forceRefresh = forceRefresh,
+                            now = now
+                        )
+                        countsBySourceId[source.id] = items.size
+                        items
+                    }
+                }.awaitAll()
+            }
+            fetchedLists.forEach { collected.addAll(it) }
+        }
+
+        // Fallback to category's built-in feeds when no configured sources succeeded (for non-CUSTOM categories)
+        if (collected.isEmpty() && category != NewsCategory.CUSTOM) {
+            if (category.primaryFeedUrl.isNotBlank()) {
+                collected.addAll(
+                    fetchCachedFromUrl(
+                        feedUrl = category.primaryFeedUrl,
+                        category = category,
+                        defaultSource = category.defaultSourceName,
+                        maxItems = maxItems,
+                        forceRefresh = forceRefresh,
+                        now = now
+                    )
+                )
+            }
+            if (collected.isEmpty() && category.fallbackFeedUrl.isNotBlank()) {
+                collected.addAll(
+                    fetchCachedFromUrl(
+                        feedUrl = category.fallbackFeedUrl,
+                        category = category,
+                        defaultSource = "Google News",
+                        maxItems = maxItems,
+                        forceRefresh = forceRefresh,
+                        now = now
+                    )
+                )
             }
         }
 
-        val primaryResult = fetchFromUrl(category.primaryFeedUrl, category, category.defaultSourceName, maxItems)
-        if (primaryResult.isNotEmpty()) {
-            cache[category] = CachedFeed(now, primaryResult)
-            return@withContext Result.success(primaryResult)
+        if (collected.isEmpty()) {
+            return@withContext Result.failure(
+                IllegalStateException(
+                    if (matchingSources.isEmpty() && category != NewsCategory.CUSTOM) {
+                        "No active news sources enabled for ${category.label}."
+                    } else {
+                        "Unable to load news headlines right now."
+                    }
+                )
+            )
         }
 
-        val fallbackResult = fetchFromUrl(category.fallbackFeedUrl, category, "Google News", maxItems)
-        if (fallbackResult.isNotEmpty()) {
-            cache[category] = CachedFeed(now, fallbackResult)
-            return@withContext Result.success(fallbackResult)
+        val filtered = filterAndMergeArticles(
+            rawArticles = collected,
+            mutedSources = mutedSources,
+            mutedKeywords = mutedKeywords,
+            maxItems = maxItems
+        )
+        Result.success(
+            NewsFetchBatchResult(
+                articles = filtered,
+                sourceArticleCounts = countsBySourceId.toMap()
+            )
+        )
+    }
+
+    /**
+     * Probes a candidate public RSS/Atom URL to verify it is reachable and contains valid feed items.
+     */
+    suspend fun probeFeed(rawUrl: String): Result<ProbedFeedInfo> = withContext(Dispatchers.IO) {
+        val trimmed = rawUrl.trim()
+        val normalized = when {
+            trimmed.startsWith("https://", ignoreCase = true) -> trimmed
+            trimmed.startsWith("http://", ignoreCase = true) -> "https://" + trimmed.substring(7)
+            trimmed.contains("://") -> return@withContext Result.failure(
+                IllegalArgumentException("Only public HTTPS RSS or Atom feed URLs are supported.")
+            )
+            trimmed.isBlank() -> return@withContext Result.failure(
+                IllegalArgumentException("Enter an RSS or Atom feed URL.")
+            )
+            else -> "https://$trimmed"
+        }
+        if (!SecureDnsResolver.isPublicRemoteHttpsUrl(normalized)) {
+            return@withContext Result.failure(
+                IllegalArgumentException("Feed URL must be a valid public HTTPS address.")
+            )
         }
 
-        // Return stale cache if offline and previously loaded
-        val stale = cache[category]?.articles
+        val xml = downloadFeedXml(normalized)
+            ?: return@withContext Result.failure(
+                IllegalStateException("Could not fetch feed from $normalized. Check the URL and internet connection.")
+            )
+        val detectedTitle = extractFeedTitle(xml)
+        val articles = parseRssXml(
+            rawXml = xml,
+            category = NewsCategory.CUSTOM,
+            defaultSource = detectedTitle.ifBlank { SwiftShieldEngine.normalizeHost(normalized).ifBlank { "Custom Feed" } },
+            maxItems = 12
+        )
+        if (articles.isEmpty()) {
+            return@withContext Result.failure(
+                IllegalArgumentException("No RSS or Atom articles found at that URL.")
+            )
+        }
+        urlCache[normalized] = CachedFeed(System.currentTimeMillis(), articles)
+        Result.success(
+            ProbedFeedInfo(
+                normalizedUrl = normalized,
+                detectedTitle = detectedTitle.ifBlank { SwiftShieldEngine.normalizeHost(normalized) },
+                articleCount = articles.size,
+                sampleHeadline = articles.first().title
+            )
+        )
+    }
+
+    private fun fetchCachedFromUrl(
+        feedUrl: String,
+        category: NewsCategory,
+        defaultSource: String,
+        maxItems: Int,
+        forceRefresh: Boolean,
+        now: Long
+    ): List<NewsArticle> {
+        if (!forceRefresh) {
+            val cached = urlCache[feedUrl]
+            if (cached != null && (now - cached.fetchedAtMillis) < CACHE_TTL_MS && cached.articles.isNotEmpty()) {
+                return cached.articles.map {
+                    if (it.category == category) it else it.copy(id = "${category.name}_${it.url}", category = category)
+                }.take(maxItems)
+            }
+        }
+        val fresh = fetchFromUrl(feedUrl, category, defaultSource, maxItems)
+        if (fresh.isNotEmpty()) {
+            urlCache[feedUrl] = CachedFeed(now, fresh)
+            return fresh
+        }
+        val stale = urlCache[feedUrl]?.articles
         if (!stale.isNullOrEmpty()) {
-            return@withContext Result.success(stale)
+            return stale.map {
+                if (it.category == category) it else it.copy(id = "${category.name}_${it.url}", category = category)
+            }.take(maxItems)
         }
-
-        Result.failure(IllegalStateException("Unable to load news headlines right now."))
+        return emptyList()
     }
 
     private fun fetchFromUrl(
@@ -137,31 +326,70 @@ class NewsFeedService(
         defaultSource: String,
         maxItems: Int
     ): List<NewsArticle> {
-        if (!feedUrl.startsWith("https://", ignoreCase = true)) return emptyList()
+        val xml = downloadFeedXml(feedUrl) ?: return emptyList()
+        return parseRssXml(xml, category, defaultSource, maxItems)
+    }
+
+    private fun downloadFeedXml(feedUrl: String): String? {
+        if (!SecureDnsResolver.isPublicRemoteHttpsUrl(feedUrl)) return null
         val request = Request.Builder()
             .url(feedUrl)
-            .header("Accept", "application/rss+xml, application/xml, text/xml, */*")
+            .header("Accept", "application/rss+xml, application/atom+xml, application/xml, text/xml, */*")
             .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36")
             .get()
             .build()
 
         return runCatching {
             client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@use emptyList()
-                val xml = readUtf8Bounded(response.body, MAX_FEED_BYTES)
-                parseRssXml(xml, category, defaultSource, maxItems)
+                if (!response.isSuccessful) return@use null
+                readUtf8Bounded(response.body, MAX_FEED_BYTES).takeIf { it.isNotBlank() }
             }
-        }.getOrDefault(emptyList())
+        }.getOrNull()
     }
 
     companion object {
         private const val CACHE_TTL_MS = 5L * 60L * 1000L
-        private const val MAX_FEED_BYTES = 1024 * 1024 // 1 MB hard cap on RSS XML responses
+        private const val MAX_FEED_BYTES = 1024 * 1024 // 1 MB hard cap on RSS/Atom XML responses
 
         private val HTML_TAG_REGEX = Regex("<[^>]+>")
         private val IMG_SRC_REGEX = Regex("""<img[^>]+src=["'](https?://[^"']+)["']""", RegexOption.IGNORE_CASE)
         private val WHITESPACE_REGEX = Regex("\\s+")
         private val NUMERIC_ENTITY_REGEX = Regex("&#(x?[0-9a-fA-F]+);")
+
+        fun filterAndMergeArticles(
+            rawArticles: List<NewsArticle>,
+            mutedSources: Set<String>,
+            mutedKeywords: Set<String>,
+            maxItems: Int = 24
+        ): List<NewsArticle> {
+            val normalizedMutedSources = mutedSources.map { it.trim().lowercase() }.filter { it.isNotBlank() }.toSet()
+            val normalizedMutedKeywords = mutedKeywords.map { it.trim().lowercase() }.filter { it.isNotBlank() }
+            val seenUrls = HashSet<String>()
+            val seenTitles = HashSet<String>()
+
+            return rawArticles
+                .asSequence()
+                .filter { article ->
+                    val srcLower = article.source.trim().lowercase()
+                    val mutedBySource = normalizedMutedSources.any { muted ->
+                        srcLower == muted || srcLower.contains(muted)
+                    }
+                    if (mutedBySource) return@filter false
+
+                    if (normalizedMutedKeywords.isNotEmpty()) {
+                        val haystack = "${article.title} ${article.summary}".lowercase()
+                        if (normalizedMutedKeywords.any { kw -> haystack.contains(kw) }) {
+                            return@filter false
+                        }
+                    }
+
+                    val titleKey = article.title.trim().lowercase()
+                    seenUrls.add(article.url) && seenTitles.add(titleKey)
+                }
+                .sortedByDescending { it.publishedAtMillis }
+                .take(maxItems)
+                .toList()
+        }
 
         private fun readUtf8Bounded(body: ResponseBody?, maxBytes: Int): String {
             val stream = body?.byteStream() ?: return ""
@@ -181,15 +409,9 @@ class NewsFeedService(
             return out.toString(Charsets.UTF_8.name())
         }
 
-        fun parseRssXml(
-            rawXml: String,
-            category: NewsCategory,
-            defaultSource: String = category.defaultSourceName,
-            maxItems: Int = 18
-        ): List<NewsArticle> {
-            val trimmed = rawXml.trim()
-            if (trimmed.isEmpty() || !trimmed.startsWith("<")) return emptyList()
-
+        private fun parseSecureXmlDocument(rawXml: String): Document? {
+            val trimmed = rawXml.trim().removePrefix("\uFEFF")
+            if (trimmed.isEmpty() || !trimmed.startsWith("<")) return null
             return runCatching {
                 val factory = DocumentBuilderFactory.newInstance().apply {
                     isNamespaceAware = true
@@ -199,48 +421,156 @@ class NewsFeedService(
                     runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
                     isExpandEntityReferences = false
                 }
-                val doc = factory.newDocumentBuilder().parse(InputSource(StringReader(trimmed)))
-                val items = doc.getElementsByTagName("item")
-                val results = mutableListOf<NewsArticle>()
-                val seenUrls = HashSet<String>()
+                factory.newDocumentBuilder().parse(InputSource(StringReader(trimmed)))
+            }.getOrNull()
+        }
 
-                for (i in 0 until items.length) {
-                    if (results.size >= maxItems) break
-                    val node = items.item(i) as? Element ?: continue
+        fun extractFeedTitle(rawXml: String): String {
+            val doc = parseSecureXmlDocument(rawXml) ?: return ""
+            val channels = doc.getElementsByTagName("channel")
+            if (channels.length > 0) {
+                val channelEl = channels.item(0) as? Element
+                val title = channelEl?.directChildText("title")?.trim().orEmpty()
+                if (title.isNotBlank()) return unescapeBasicHtml(title).take(60)
+            }
+            val root = doc.documentElement
+            val atomTitle = root?.directChildText("title")?.trim().orEmpty()
+            return unescapeBasicHtml(atomTitle).take(60)
+        }
 
-                    val rawTitle = node.firstChildText("title").orEmpty().trim()
-                    val link = node.firstChildText("link").orEmpty().trim()
-                    if (rawTitle.isBlank() || (!link.startsWith("http://") && !link.startsWith("https://"))) {
-                        continue
-                    }
-                    if (!seenUrls.add(link)) continue
+        fun parseRssXml(
+            rawXml: String,
+            category: NewsCategory,
+            defaultSource: String = category.defaultSourceName,
+            maxItems: Int = 18
+        ): List<NewsArticle> {
+            val doc = parseSecureXmlDocument(rawXml) ?: return emptyList()
+            val rssItems = doc.getElementsByTagName("item")
+            if (rssItems.length > 0) {
+                return parseRssItems(rssItems, category, defaultSource, maxItems)
+            }
+            val atomEntries = doc.getElementsByTagName("entry")
+            if (atomEntries.length > 0) {
+                return parseAtomEntries(atomEntries, category, defaultSource, maxItems)
+            }
+            return emptyList()
+        }
 
-                    val rawDesc = node.firstChildText("description").orEmpty()
-                    val cleanSummary = stripHtml(rawDesc)
-                    val explicitSource = node.firstChildText("source")?.trim().orEmpty()
+        private fun parseRssItems(
+            items: org.w3c.dom.NodeList,
+            category: NewsCategory,
+            defaultSource: String,
+            maxItems: Int
+        ): List<NewsArticle> {
+            val results = mutableListOf<NewsArticle>()
+            val seenUrls = HashSet<String>()
 
-                    // Google News titles often end with " - Publisher Name"
-                    val (cleanTitle, parsedSource) = extractTitleAndSource(rawTitle, explicitSource, defaultSource)
+            for (i in 0 until items.length) {
+                if (results.size >= maxItems) break
+                val node = items.item(i) as? Element ?: continue
 
-                    val imageUrl = extractImageUrl(node, rawDesc)
-                    val pubDateStr = node.firstChildText("pubDate").orEmpty().trim()
-                    val pubMillis = parseRssDate(pubDateStr)
-
-                    results.add(
-                        NewsArticle(
-                            id = "${category.name}_$link",
-                            title = cleanTitle,
-                            summary = if (cleanSummary.equals(cleanTitle, ignoreCase = true)) "" else cleanSummary,
-                            url = link,
-                            source = parsedSource,
-                            imageUrl = imageUrl,
-                            publishedAtMillis = pubMillis,
-                            category = category
-                        )
-                    )
+                val rawTitle = node.firstChildText("title").orEmpty().trim()
+                val link = node.firstChildText("link").orEmpty().trim()
+                if (rawTitle.isBlank() || (!link.startsWith("http://") && !link.startsWith("https://"))) {
+                    continue
                 }
-                results
-            }.getOrDefault(emptyList())
+                if (!seenUrls.add(link)) continue
+
+                val rawDesc = node.firstChildText("description")
+                    ?: node.firstChildText("content:encoded")
+                    ?: ""
+                val cleanSummary = stripHtml(rawDesc)
+                val explicitSource = node.firstChildText("source")?.trim().orEmpty()
+
+                val (cleanTitle, parsedSource) = extractTitleAndSource(rawTitle, explicitSource, defaultSource)
+                val imageUrl = extractImageUrl(node, rawDesc)
+                val pubDateStr = (node.firstChildText("pubDate") ?: node.firstChildText("dc:date")).orEmpty().trim()
+                val pubMillis = parseRssDate(pubDateStr)
+
+                results.add(
+                    NewsArticle(
+                        id = "${category.name}_$link",
+                        title = cleanTitle,
+                        summary = if (cleanSummary.equals(cleanTitle, ignoreCase = true)) "" else cleanSummary,
+                        url = link,
+                        source = parsedSource,
+                        imageUrl = imageUrl,
+                        publishedAtMillis = pubMillis,
+                        category = category
+                    )
+                )
+            }
+            return results
+        }
+
+        private fun parseAtomEntries(
+            entries: org.w3c.dom.NodeList,
+            category: NewsCategory,
+            defaultSource: String,
+            maxItems: Int
+        ): List<NewsArticle> {
+            val results = mutableListOf<NewsArticle>()
+            val seenUrls = HashSet<String>()
+
+            for (i in 0 until entries.length) {
+                if (results.size >= maxItems) break
+                val node = entries.item(i) as? Element ?: continue
+
+                val rawTitle = node.firstChildText("title").orEmpty().trim()
+                val link = extractAtomLink(node)
+                if (rawTitle.isBlank() || (!link.startsWith("http://") && !link.startsWith("https://"))) {
+                    continue
+                }
+                if (!seenUrls.add(link)) continue
+
+                val rawBody = node.firstChildText("summary")
+                    ?: node.firstChildText("content")
+                    ?: ""
+                val cleanSummary = stripHtml(rawBody)
+                val (cleanTitle, parsedSource) = extractTitleAndSource(rawTitle, "", defaultSource)
+                val imageUrl = extractImageUrl(node, rawBody)
+                val dateStr = (node.firstChildText("published") ?: node.firstChildText("updated")).orEmpty().trim()
+                val pubMillis = parseRssDate(dateStr)
+
+                results.add(
+                    NewsArticle(
+                        id = "${category.name}_$link",
+                        title = cleanTitle,
+                        summary = if (cleanSummary.equals(cleanTitle, ignoreCase = true)) "" else cleanSummary,
+                        url = link,
+                        source = parsedSource,
+                        imageUrl = imageUrl,
+                        publishedAtMillis = pubMillis,
+                        category = category
+                    )
+                )
+            }
+            return results
+        }
+
+        private fun extractAtomLink(entry: Element): String {
+            val links = entry.getElementsByTagName("link")
+            var fallback = ""
+            for (i in 0 until links.length) {
+                val el = links.item(i) as? Element ?: continue
+                val href = el.getAttribute("href").trim().ifBlank { el.textContent.orEmpty().trim() }
+                if (!href.startsWith("http://") && !href.startsWith("https://")) continue
+                val rel = el.getAttribute("rel").lowercase()
+                if (rel.isBlank() || rel == "alternate") return href
+                if (fallback.isBlank()) fallback = href
+            }
+            return fallback
+        }
+
+        private fun Element.directChildText(tagName: String): String? {
+            val children = childNodes
+            for (i in 0 until children.length) {
+                val el = children.item(i) as? Element ?: continue
+                if (el.localName.equals(tagName, ignoreCase = true) || el.tagName.equals(tagName, ignoreCase = true)) {
+                    return el.textContent
+                }
+            }
+            return null
         }
 
         private fun Element.firstChildText(tagName: String): String? {
@@ -258,7 +588,6 @@ class NewsFeedService(
                     val el = nodes.item(i) as? Element ?: continue
                     val candidate = el.getAttribute("url").trim()
                     if (candidate.startsWith("https://") || candidate.startsWith("http://")) {
-                        // Upgrade BBC small thumbnail path to crisp 800w when present
                         return candidate
                             .replace("/240/", "/800/")
                             .replace("/320/", "/800/")
@@ -277,7 +606,7 @@ class NewsFeedService(
                     return url
                 }
             }
-            // 3. Inline <img src="..."> inside description
+            // 3. Inline <img src="..."> inside description or content
             val imgMatch = IMG_SRC_REGEX.find(rawDescription)
             return imgMatch?.groupValues?.getOrNull(1)
         }
@@ -335,17 +664,23 @@ class NewsFeedService(
 
         fun parseRssDate(dateStr: String): Long {
             if (dateStr.isBlank()) return 0L
+            val normalized = dateStr.trim()
+            // Normalize ISO-8601 timezone offset like +00:00 or -04:00 to +0000 for SimpleDateFormat compatibility
+            val isoNormalized = Regex("([+-]\\d{2}):(\\d{2})$").replace(normalized, "$1$2")
             val patterns = listOf(
                 "EEE, dd MMM yyyy HH:mm:ss Z",
                 "EEE, dd MMM yyyy HH:mm:ss zzz",
                 "dd MMM yyyy HH:mm:ss Z",
-                "yyyy-MM-dd'T'HH:mm:ss'Z'"
+                "yyyy-MM-dd'T'HH:mm:ss'Z'",
+                "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
+                "yyyy-MM-dd'T'HH:mm:ssZ",
+                "yyyy-MM-dd'T'HH:mm:ss.SSSZ"
             )
             for (pattern in patterns) {
                 val parsed = runCatching {
                     val sdf = SimpleDateFormat(pattern, Locale.US)
                     sdf.timeZone = TimeZone.getTimeZone("GMT")
-                    sdf.parse(dateStr)?.time
+                    sdf.parse(isoNormalized)?.time
                 }.getOrNull()
                 if (parsed != null && parsed > 0L) return parsed
             }

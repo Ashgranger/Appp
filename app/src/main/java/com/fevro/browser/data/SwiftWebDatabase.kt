@@ -22,9 +22,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         PersistedTabEntity::class,
         SearchQueryHistoryEntity::class,
         SiteTrackerStatsEntity::class,
-        SiteTrackerExceptionEntity::class
+        SiteTrackerExceptionEntity::class,
+        NewsFeedSourceEntity::class
     ],
-    version = 7,
+    version = 8,
     exportSchema = false
 )
 abstract class SwiftWebDatabase : RoomDatabase() {
@@ -39,6 +40,7 @@ abstract class SwiftWebDatabase : RoomDatabase() {
     abstract fun tabSessionDao(): TabSessionDao
     abstract fun searchHistoryDao(): SearchHistoryDao
     abstract fun siteTrackerDao(): SiteTrackerDao
+    abstract fun newsFeedSourceDao(): NewsFeedSourceDao
 
     companion object {
         @Volatile
@@ -229,6 +231,30 @@ abstract class SwiftWebDatabase : RoomDatabase() {
             }
         }
 
+        internal val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `news_feed_sources` (
+                        `id` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `feedUrl` TEXT NOT NULL,
+                        `categoryName` TEXT NOT NULL,
+                        `isEnabled` INTEGER NOT NULL,
+                        `isBuiltIn` INTEGER NOT NULL,
+                        `lastFetchedAt` INTEGER NOT NULL,
+                        `lastArticleCount` INTEGER NOT NULL,
+                        `addedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_news_feed_sources_feedUrl` ON `news_feed_sources` (`feedUrl`)"
+                )
+            }
+        }
+
         fun getInstance(context: Context): SwiftWebDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -242,7 +268,8 @@ abstract class SwiftWebDatabase : RoomDatabase() {
                         MIGRATION_3_4,
                         MIGRATION_4_5,
                         MIGRATION_5_6,
-                        MIGRATION_6_7
+                        MIGRATION_6_7,
+                        MIGRATION_7_8
                     )
                     .build()
                     .also {

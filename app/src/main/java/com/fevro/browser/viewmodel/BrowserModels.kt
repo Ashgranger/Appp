@@ -10,6 +10,7 @@ import com.fevro.browser.data.FeedbackEntry
 import com.fevro.browser.data.FilterRuleEntity
 import com.fevro.browser.data.FilterSubscriptionEntity
 import com.fevro.browser.data.HistoryEntity
+import com.fevro.browser.data.NewsFeedSourceEntity
 import com.fevro.browser.data.ReadingListEntity
 import com.fevro.browser.data.SavedCredential
 import com.fevro.browser.data.SearchQueryHistoryEntity
@@ -265,7 +266,8 @@ enum class ActiveOverlay {
     CUSTOMIZATION,
     SETTINGS,
     SITE_TRACKER_INSPECTOR,
-    CRASH_REPORTS
+    CRASH_REPORTS,
+    NEWS_FEED_MANAGER
 }
 
 enum class ActiveBottomSheet {
@@ -380,11 +382,14 @@ data class BrowserUiState(
     // Filter list update status
     val isUpdatingFilterLists: Boolean = false,
     val activeRuleCount: Int = 0,
-    // Live Start Page News Feed
+    // Live Start Page News Feed & Manager
     val selectedNewsCategory: NewsCategory = NewsCategory.TOP_STORIES,
     val newsArticles: List<NewsArticle> = emptyList(),
+    val newsFeedSources: List<NewsFeedSourceEntity> = emptyList(),
     val isLoadingNews: Boolean = false,
     val newsError: String? = null,
+    val isProbingNewsFeed: Boolean = false,
+    val newsFeedProbeError: String? = null,
     // Smooth tab transition direction (-1 = back/left, +1 = forward/right, 0 = zoom/fade)
     val tabTransitionDirection: Int = 0,
     // System Default Browser status
@@ -402,6 +407,21 @@ data class BrowserUiState(
 ) {
     val unreadReadingListCount: Int
         get() = readingList.count { !it.isRead }
+    val enabledNewsCategories: List<NewsCategory>
+        get() {
+            val disabled = preferences.newsDisabledCategories
+            val hasCustomSources = newsFeedSources.any {
+                it.isEnabled && it.categoryName == NewsCategory.CUSTOM.name
+            }
+            val list = NewsCategory.entries.filter { cat ->
+                if (cat == NewsCategory.CUSTOM) {
+                    hasCustomSources && cat.name !in disabled
+                } else {
+                    cat.name !in disabled
+                }
+            }
+            return list.ifEmpty { listOf(NewsCategory.TOP_STORIES) }
+        }
     val activeTab: TabSession?
         get() = tabs.firstOrNull { it.id == activeTabId } ?: tabs.firstOrNull()
 

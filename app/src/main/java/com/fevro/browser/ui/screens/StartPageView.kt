@@ -26,10 +26,12 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Explore
@@ -43,6 +45,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.TrendingUp
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -82,6 +85,7 @@ import coil.compose.AsyncImage
 import com.fevro.browser.R
 import com.fevro.browser.data.BookmarkEntity
 import com.fevro.browser.data.BrowserPreferencesState
+import com.fevro.browser.data.NewsCardStyle
 import com.fevro.browser.data.StartPageWallpaper
 import com.fevro.browser.engine.NewsArticle
 import com.fevro.browser.engine.NewsCategory
@@ -106,6 +110,7 @@ fun StartPageView(
     mostVisitedSites: List<MostVisitedSite>,
     speedDials: List<BookmarkEntity>,
     selectedNewsCategory: NewsCategory,
+    enabledNewsCategories: List<NewsCategory> = NewsCategory.entries.filter { it != NewsCategory.CUSTOM },
     newsArticles: List<NewsArticle>,
     isLoadingNews: Boolean,
     newsError: String?,
@@ -123,6 +128,8 @@ fun StartPageView(
     onSelectNewsCategory: (NewsCategory) -> Unit,
     onRefreshNews: () -> Unit,
     onToggleShowNews: (Boolean) -> Unit = {},
+    onOpenNewsFeedManager: () -> Unit = {},
+    onMuteNewsSource: (String) -> Unit = {},
     isDefaultBrowser: Boolean,
     onRequestSetDefaultBrowser: () -> Unit,
     onDismissDefaultBrowserPrompt: () -> Unit,
@@ -519,16 +526,17 @@ fun StartPageView(
                                 NewsCategoryStrip(
                                     selectedCategory = selectedNewsCategory,
                                     onSelectCategory = onSelectNewsCategory,
+                                    categories = enabledNewsCategories,
                                     modifier = Modifier.weight(1f)
                                 )
                                 Surface(
-                                    onClick = { onToggleShowNews(false) },
+                                    onClick = onOpenNewsFeedManager,
                                     shape = RoundedCornerShape(50),
                                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (isDarkTheme) 0.48f else 0.62f),
                                     border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
                                     modifier = Modifier
                                         .minimumInteractiveComponentSize()
-                                        .testTag("start_hide_news_button")
+                                        .testTag("start_manage_news_button")
                                 ) {
                                     Row(
                                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -536,13 +544,13 @@ fun StartPageView(
                                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Rounded.VisibilityOff,
-                                            contentDescription = "Turn off news feed",
+                                            imageVector = Icons.Rounded.Tune,
+                                            contentDescription = "Manage news feeds",
                                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(13.dp)
+                                            modifier = Modifier.size(14.dp)
                                         )
                                         Text(
-                                            text = "Off",
+                                            text = "Manage",
                                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -569,12 +577,22 @@ fun StartPageView(
                             }
                         }
                         newsArticles.isNotEmpty() -> {
-                            items(newsArticles, key = { it.id }) { article ->
-                                CompactNewsCard(
-                                    article = article,
-                                    onClick = { onNavigateUrl(article.url) },
-                                    onLongClick = { selectedArticleForMenu = article }
-                                )
+                            itemsIndexed(newsArticles, key = { _, article -> article.id }) { idx, article ->
+                                if (idx == 0 && preferences.newsCardStyle == NewsCardStyle.MAGAZINE) {
+                                    FeaturedNewsCard(
+                                        article = article,
+                                        showThumbnail = preferences.newsShowThumbnails,
+                                        onClick = { onNavigateUrl(article.url) },
+                                        onLongClick = { selectedArticleForMenu = article }
+                                    )
+                                } else {
+                                    CompactNewsCard(
+                                        article = article,
+                                        showThumbnail = preferences.newsShowThumbnails,
+                                        onClick = { onNavigateUrl(article.url) },
+                                        onLongClick = { selectedArticleForMenu = article }
+                                    )
+                                }
                             }
                         }
                     }
@@ -824,6 +842,19 @@ fun StartPageView(
                         Icon(Icons.Rounded.VisibilityOff, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
                         Text("Open in Private")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            onMuteNewsSource(article.source)
+                            selectedArticleForMenu = null
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("news_article_mute_source")
+                    ) {
+                        Icon(Icons.Rounded.Block, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Mute ${article.source}", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             },

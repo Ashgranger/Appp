@@ -230,4 +230,18 @@ data class SiteTrackerExceptionEntity(
     val updatedAt: Long = System.currentTimeMillis()
 )
 
-
+@Entity(
+    tableName = "news_feed_sources",
+    indices = [Index(value = ["feedUrl"], unique = true)]
+)
+data class NewsFeedSourceEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val feedUrl: String,
+    val categoryName: String,
+    val isEnabled: Boolean = true,
+    val isBuiltIn: Boolean = false,
+    val lastFetchedAt: Long = 0L,
+    val lastArticleCount: Int = 0,
+    val addedAt: Long = System.currentTimeMillis()
+)

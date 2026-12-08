@@ -114,6 +114,7 @@ fun CustomizationScreen(
     onSectionChange: (CustomizationSection) -> Unit,
     onUpdatePreferences: ((BrowserPreferencesState) -> BrowserPreferencesState) -> Unit,
     onRestoreDismissedMostVisited: () -> Unit,
+    onOpenNewsFeedManager: () -> Unit = {},
     onOpenSettings: () -> Unit,
     onClose: () -> Unit
 ) {
@@ -694,6 +695,17 @@ fun CustomizationScreen(
                                 onCheckedChange = { v -> onUpdatePreferences { it.copy(startPageShowNews = v) } },
                                 tag = "setting_show_start_news"
                             )
+                        }
+                        item {
+                            OutlinedButton(
+                                onClick = onOpenNewsFeedManager,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("customization_open_news_manager_button")
+                            ) {
+                                Text("Manage News Feeds, RSS Sources & Filters")
+                            }
                         }
                         if (preferences.dismissedMostVisitedHosts.isNotEmpty()) {
                             item {

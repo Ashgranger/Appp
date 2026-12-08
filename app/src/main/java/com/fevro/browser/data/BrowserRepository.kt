@@ -40,6 +40,7 @@ class BrowserRepository(
     private val tabSessionDao = database.tabSessionDao()
     private val searchHistoryDao = database.searchHistoryDao()
     private val siteTrackerDao = database.siteTrackerDao()
+    private val newsFeedSourceDao = database.newsFeedSourceDao()
 
     private val historyPruneCounter = java.util.concurrent.atomic.AtomicInteger(0)
 
@@ -92,6 +93,7 @@ class BrowserRepository(
     val mostSearchedFlow: Flow<List<SearchQueryHistoryEntity>> = searchHistoryDao.observeMostSearched()
     val siteTrackerStatsFlow: Flow<List<SiteTrackerStatsEntity>> = siteTrackerDao.observeAllSiteStats()
     val siteTrackerExceptionsFlow: Flow<List<SiteTrackerExceptionEntity>> = siteTrackerDao.observeAllExceptions()
+    val newsFeedSourcesFlow: Flow<List<NewsFeedSourceEntity>> = newsFeedSourceDao.observeAll()
 
     val allSearchEnginesFlow: Flow<List<SearchEngine>> = customEngineDao.observeAll().map { custom ->
         BUILT_IN_SEARCH_ENGINES + custom.map {
@@ -170,6 +172,9 @@ class BrowserRepository(
                     )
                 )
             )
+        }
+        if (newsFeedSourceDao.count() == 0) {
+            newsFeedSourceDao.insertAll(defaultCuratedNewsSources())
         }
     }
 
@@ -549,7 +554,205 @@ class BrowserRepository(
         siteTrackerDao.clearAllExceptions()
     }
 
+    // --- News Feed Manager Sources ---
+    suspend fun getNewsFeedSourcesOnce(): List<NewsFeedSourceEntity> = withContext(Dispatchers.IO) {
+        val current = newsFeedSourceDao.getAllOnce()
+        if (current.isEmpty()) {
+            val defaults = defaultCuratedNewsSources()
+            newsFeedSourceDao.insertAll(defaults)
+            defaults
+        } else {
+            current
+        }
+    }
+
+    suspend fun toggleNewsFeedSource(id: String, enabled: Boolean) = withContext(Dispatchers.IO) {
+        newsFeedSourceDao.setEnabled(id, enabled)
+    }
+
+    suspend fun addCustomNewsFeedSource(
+        name: String,
+        feedUrl: String,
+        categoryName: String,
+        articleCount: Int = 0
+    ): NewsFeedSourceEntity? = withContext(Dispatchers.IO) {
+        val normalized = normalizeHttpsFeedUrl(feedUrl) ?: return@withContext null
+        val existing = newsFeedSourceDao.findByUrl(normalized)
+        if (existing != null) {
+            val updated = existing.copy(
+                name = name.trim().ifBlank { existing.name },
+                categoryName = categoryName,
+                isEnabled = true,
+                lastArticleCount = if (articleCount > 0) articleCount else existing.lastArticleCount,
+                lastFetchedAt = if (articleCount > 0) System.currentTimeMillis() else existing.lastFetchedAt
+            )
+            newsFeedSourceDao.upsert(updated)
+            return@withContext updated
+        }
+        val entity = NewsFeedSourceEntity(
+            id = "feed_custom_${UUID.randomUUID().toString().take(8)}",
+            name = name.trim().ifBlank { SwiftShieldEngine.normalizeHost(normalized).ifBlank { "Custom Feed" } },
+            feedUrl = normalized,
+            categoryName = categoryName,
+            isEnabled = true,
+            isBuiltIn = false,
+            lastFetchedAt = if (articleCount > 0) System.currentTimeMillis() else 0L,
+            lastArticleCount = articleCount,
+            addedAt = System.currentTimeMillis()
+        )
+        newsFeedSourceDao.upsert(entity)
+        entity
+    }
+
+    suspend fun updateNewsFeedSourceStats(id: String, fetchedAt: Long, articleCount: Int) = withContext(Dispatchers.IO) {
+        newsFeedSourceDao.updateFetchStats(id, fetchedAt, articleCount)
+    }
+
+    suspend fun deleteCustomNewsFeedSource(id: String) = withContext(Dispatchers.IO) {
+        newsFeedSourceDao.deleteCustomById(id)
+    }
+
+    suspend fun resetNewsFeedSourcesToDefaults() = withContext(Dispatchers.IO) {
+        newsFeedSourceDao.clearAll()
+        newsFeedSourceDao.insertAll(defaultCuratedNewsSources())
+    }
+
     companion object {
+        fun normalizeHttpsFeedUrl(rawUrl: String): String? {
+            val trimmed = rawUrl.trim()
+            if (trimmed.isBlank()) return null
+            val candidate = when {
+                trimmed.startsWith("https://", ignoreCase = true) -> trimmed
+                trimmed.startsWith("http://", ignoreCase = true) -> "https://" + trimmed.substring(7)
+                trimmed.contains("://") -> return null
+                else -> "https://$trimmed"
+            }
+            return candidate.takeIf { SecureDnsResolver.isPublicRemoteHttpsUrl(it) }
+        }
+
+        fun defaultCuratedNewsSources(): List<NewsFeedSourceEntity> = listOf(
+            NewsFeedSourceEntity(
+                id = "feed_bbc_top",
+                name = "BBC News",
+                feedUrl = "https://feeds.bbci.co.uk/news/rss.xml",
+                categoryName = "TOP_STORIES",
+                isEnabled = true,
+                isBuiltIn = true
+            ),
+            NewsFeedSourceEntity(
+                id = "feed_npr_top",
+                name = "NPR News",
+                feedUrl = "https://feeds.npr.org/1001/rss.xml",
+                categoryName = "TOP_STORIES",
+                isEnabled = true,
+                isBuiltIn = true
+            ),
+            NewsFeedSourceEntity(
+                id = "feed_google_top",
+                name = "Google News Top",
+                feedUrl = "https://news.google.com/rss?hl=en-US&gl=US&ceid=US:en",
+                categoryName = "TOP_STORIES",
+                isEnabled = false,
+                isBuiltIn = true
+            ),
+            NewsFeedSourceEntity(
+                id = "feed_bbc_tech",
+                name = "BBC Technology",
+                feedUrl = "https://feeds.bbci.co.uk/news/technology/rss.xml",
+                categoryName = "TECH",
+                isEnabled = true,
+                isBuiltIn = true
+            ),
+            NewsFeedSourceEntity(
+                id = "feed_arstechnica",
+                name = "Ars Technica",
+                feedUrl = "https://feeds.arstechnica.com/arstechnica/index",
+                categoryName = "TECH",
+                isEnabled = true,
+                isBuiltIn = true
+            ),
+            NewsFeedSourceEntity(
+                id = "feed_theverge",
+                name = "The Verge",
+                feedUrl = "https://www.theverge.com/rss/index.xml",
+                categoryName = "TECH",
+                isEnabled = false,
+                isBuiltIn = true
+            ),
+            NewsFeedSourceEntity(
+                id = "feed_hackernews",
+                name = "Hacker News",
+                feedUrl = "https://hnrss.org/frontpage",
+                categoryName = "TECH",
+                isEnabled = false,
+                isBuiltIn = true
+            ),
+            NewsFeedSourceEntity(
+                id = "feed_bbc_world",
+                name = "BBC World",
+                feedUrl = "https://feeds.bbci.co.uk/news/world/rss.xml",
+                categoryName = "WORLD",
+                isEnabled = true,
+                isBuiltIn = true
+            ),
+            NewsFeedSourceEntity(
+                id = "feed_aljazeera",
+                name = "Al Jazeera",
+                feedUrl = "https://www.aljazeera.com/xml/rss/all.xml",
+                categoryName = "WORLD",
+                isEnabled = false,
+                isBuiltIn = true
+            ),
+            NewsFeedSourceEntity(
+                id = "feed_bbc_business",
+                name = "BBC Business",
+                feedUrl = "https://feeds.bbci.co.uk/news/business/rss.xml",
+                categoryName = "BUSINESS",
+                isEnabled = true,
+                isBuiltIn = true
+            ),
+            NewsFeedSourceEntity(
+                id = "feed_cnbc",
+                name = "CNBC Top News",
+                feedUrl = "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=100003114",
+                categoryName = "BUSINESS",
+                isEnabled = false,
+                isBuiltIn = true
+            ),
+            NewsFeedSourceEntity(
+                id = "feed_bbc_science",
+                name = "BBC Science",
+                feedUrl = "https://feeds.bbci.co.uk/news/science_and_environment/rss.xml",
+                categoryName = "SCIENCE",
+                isEnabled = true,
+                isBuiltIn = true
+            ),
+            NewsFeedSourceEntity(
+                id = "feed_nasa",
+                name = "NASA Breaking News",
+                feedUrl = "https://www.nasa.gov/rss/dyn/breaking_news.rss",
+                categoryName = "SCIENCE",
+                isEnabled = false,
+                isBuiltIn = true
+            ),
+            NewsFeedSourceEntity(
+                id = "feed_bbc_sport",
+                name = "BBC Sport",
+                feedUrl = "https://feeds.bbci.co.uk/sport/rss.xml",
+                categoryName = "SPORTS",
+                isEnabled = true,
+                isBuiltIn = true
+            ),
+            NewsFeedSourceEntity(
+                id = "feed_espn",
+                name = "ESPN Headlines",
+                feedUrl = "https://www.espn.com/espn/rss/news",
+                categoryName = "SPORTS",
+                isEnabled = false,
+                isBuiltIn = true
+            )
+        )
+
         val BUILT_IN_SEARCH_ENGINES = listOf(
             SearchEngine("google", "Google", "https://www.google.com/search?q={query}", false),
             SearchEngine("duckduckgo", "DuckDuckGo", "https://duckduckgo.com/?q={query}", false),

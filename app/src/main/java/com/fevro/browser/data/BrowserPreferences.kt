@@ -163,6 +163,11 @@ enum class TabAutoArchivePeriod(val label: String, val durationMillis: Long) {
     DAYS_30("After 30 days", 30L * 24L * 60L * 60L * 1000L)
 }
 
+enum class NewsCardStyle(val label: String, val subtitle: String) {
+    COMPACT("Compact", "Clean headlines with side thumbnails"),
+    MAGAZINE("Magazine", "Featured hero lead story + headlines")
+}
+
 data class BrowserPreferencesState(
     // Appearance & Customization
     val appLanguageTag: String = AppLanguage.SYSTEM.tag,
@@ -177,6 +182,11 @@ data class BrowserPreferencesState(
     val startPageShowStats: Boolean = false,
     val startPageShowMostVisited: Boolean = true,
     val startPageShowNews: Boolean = true,
+    val newsCardStyle: NewsCardStyle = NewsCardStyle.COMPACT,
+    val newsShowThumbnails: Boolean = true,
+    val newsDisabledCategories: Set<String> = emptySet(),
+    val newsMutedSources: Set<String> = emptySet(),
+    val newsMutedKeywords: Set<String> = emptySet(),
     val defaultBrowserPromptDismissed: Boolean = false,
     val dismissedMostVisitedHosts: Set<String> = emptySet(),
     val speedDialColumns: Int = 4,
@@ -282,6 +292,11 @@ class BrowserPreferencesStore(private val context: Context) {
         val START_SHOW_STATS = booleanPreferencesKey("start_show_stats")
         val START_SHOW_MOST_VISITED = booleanPreferencesKey("start_show_most_visited")
         val START_SHOW_NEWS = booleanPreferencesKey("start_show_news")
+        val NEWS_CARD_STYLE = stringPreferencesKey("news_card_style")
+        val NEWS_SHOW_THUMBNAILS = booleanPreferencesKey("news_show_thumbnails")
+        val NEWS_DISABLED_CATEGORIES = stringSetPreferencesKey("news_disabled_categories")
+        val NEWS_MUTED_SOURCES = stringSetPreferencesKey("news_muted_sources")
+        val NEWS_MUTED_KEYWORDS = stringSetPreferencesKey("news_muted_keywords")
         val DEFAULT_BROWSER_PROMPT_DISMISSED = booleanPreferencesKey("default_browser_prompt_dismissed")
         val DISMISSED_MOST_VISITED_HOSTS = stringSetPreferencesKey("dismissed_most_visited_hosts")
         val SPEED_DIAL_COLUMNS = intPreferencesKey("speed_dial_columns")
@@ -383,6 +398,11 @@ class BrowserPreferencesStore(private val context: Context) {
         startPageShowStats = p[Keys.START_SHOW_STATS] ?: false,
         startPageShowMostVisited = p[Keys.START_SHOW_MOST_VISITED] ?: true,
         startPageShowNews = p[Keys.START_SHOW_NEWS] ?: true,
+        newsCardStyle = p[Keys.NEWS_CARD_STYLE]?.let { runCatching { NewsCardStyle.valueOf(it) }.getOrNull() } ?: NewsCardStyle.COMPACT,
+        newsShowThumbnails = p[Keys.NEWS_SHOW_THUMBNAILS] ?: true,
+        newsDisabledCategories = p[Keys.NEWS_DISABLED_CATEGORIES] ?: emptySet(),
+        newsMutedSources = p[Keys.NEWS_MUTED_SOURCES] ?: emptySet(),
+        newsMutedKeywords = p[Keys.NEWS_MUTED_KEYWORDS] ?: emptySet(),
         defaultBrowserPromptDismissed = p[Keys.DEFAULT_BROWSER_PROMPT_DISMISSED] ?: false,
         dismissedMostVisitedHosts = p[Keys.DISMISSED_MOST_VISITED_HOSTS] ?: emptySet(),
         speedDialColumns = (p[Keys.SPEED_DIAL_COLUMNS] ?: 4).coerceIn(3, 5),
@@ -489,6 +509,11 @@ class BrowserPreferencesStore(private val context: Context) {
             p[Keys.START_SHOW_STATS] = updated.startPageShowStats
             p[Keys.START_SHOW_MOST_VISITED] = updated.startPageShowMostVisited
             p[Keys.START_SHOW_NEWS] = updated.startPageShowNews
+            p[Keys.NEWS_CARD_STYLE] = updated.newsCardStyle.name
+            p[Keys.NEWS_SHOW_THUMBNAILS] = updated.newsShowThumbnails
+            p[Keys.NEWS_DISABLED_CATEGORIES] = updated.newsDisabledCategories
+            p[Keys.NEWS_MUTED_SOURCES] = updated.newsMutedSources
+            p[Keys.NEWS_MUTED_KEYWORDS] = updated.newsMutedKeywords
             p[Keys.DEFAULT_BROWSER_PROMPT_DISMISSED] = updated.defaultBrowserPromptDismissed
             p[Keys.DISMISSED_MOST_VISITED_HOSTS] = updated.dismissedMostVisitedHosts
             p[Keys.SPEED_DIAL_COLUMNS] = updated.speedDialColumns.coerceIn(3, 5)

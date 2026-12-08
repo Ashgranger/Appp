@@ -120,6 +120,7 @@ import com.fevro.browser.ui.screens.CustomizationScreen
 import com.fevro.browser.ui.screens.DownloadsScreen
 import com.fevro.browser.ui.screens.EngineDiagnosticsInfo
 import com.fevro.browser.ui.screens.LibraryAndDownloadsScreen
+import com.fevro.browser.ui.screens.NewsFeedManagerScreen
 import com.fevro.browser.ui.screens.OfflineBrowsingScreen
 import com.fevro.browser.ui.screens.OnboardingScreen
 import com.fevro.browser.ui.screens.PasswordVaultScreen
@@ -457,6 +458,7 @@ fun BrowserRootScreen(
         ActiveOverlay.SETTINGS -> "settings"
         ActiveOverlay.SITE_TRACKER_INSPECTOR -> "site_tracker_inspector"
         ActiveOverlay.CRASH_REPORTS -> "crash_reports"
+        ActiveOverlay.NEWS_FEED_MANAGER -> "news_feed_manager"
     }
     LaunchedEffect(currentScreenName) {
         viewModel.recordScreenView(currentScreenName)
@@ -647,6 +649,7 @@ fun BrowserRootScreen(
                                 mostVisitedSites = state.mostVisitedSites,
                                 speedDials = state.speedDials,
                                 selectedNewsCategory = state.selectedNewsCategory,
+                                enabledNewsCategories = state.enabledNewsCategories,
                                 newsArticles = state.newsArticles,
                                 isLoadingNews = state.isLoadingNews,
                                 newsError = state.newsError,
@@ -682,6 +685,8 @@ fun BrowserRootScreen(
                                         viewModel.showMessage("News feed turned off (re-enable in Customization)")
                                     }
                                 },
+                                onOpenNewsFeedManager = { viewModel.openNewsFeedManager() },
+                                onMuteNewsSource = { viewModel.muteNewsSource(it) },
                                 isDefaultBrowser = state.isDefaultBrowser,
                                 onRequestSetDefaultBrowser = { requestSetDefaultBrowser() },
                                 onDismissDefaultBrowserPrompt = { viewModel.dismissDefaultBrowserPrompt() },
@@ -1125,6 +1130,7 @@ fun BrowserRootScreen(
                     onSectionChange = { viewModel.setCustomizationSection(it) },
                     onUpdatePreferences = { viewModel.updatePreferences(it) },
                     onRestoreDismissedMostVisited = { viewModel.restoreAllDismissedMostVisited() },
+                    onOpenNewsFeedManager = { viewModel.openNewsFeedManager() },
                     onOpenSettings = { viewModel.openSettings(SettingsSection.GENERAL) },
                     onClose = { viewModel.setOverlay(ActiveOverlay.NONE) }
                 )
@@ -1253,6 +1259,38 @@ fun BrowserRootScreen(
                     },
                     onDeleteReport = { viewModel.deleteCrashReport(it) },
                     onClearAllReports = { viewModel.clearAllCrashReports() },
+                    onClose = { viewModel.setOverlay(ActiveOverlay.NONE) }
+                )
+            }
+            ActiveOverlay.NEWS_FEED_MANAGER -> {
+                NewsFeedManagerScreen(
+                    preferences = state.preferences,
+                    sources = state.newsFeedSources,
+                    isLoadingNews = state.isLoadingNews,
+                    isProbingFeed = state.isProbingNewsFeed,
+                    probeError = state.newsFeedProbeError,
+                    onToggleShowNews = { show ->
+                        viewModel.updatePreferences { it.copy(startPageShowNews = show) }
+                    },
+                    onToggleSource = { id, enabled -> viewModel.toggleNewsFeedSource(id, enabled) },
+                    onAddCustomFeed = { url, title, category, onAdded ->
+                        viewModel.addCustomNewsFeed(url, title, category, onAdded)
+                    },
+                    onClearProbeError = { viewModel.clearNewsFeedProbeError() },
+                    onDeleteCustomFeed = { viewModel.deleteCustomNewsFeed(it) },
+                    onToggleCategoryEnabled = { cat, enabled -> viewModel.toggleNewsCategoryEnabled(cat, enabled) },
+                    onSelectCardStyle = { style ->
+                        viewModel.updatePreferences { it.copy(newsCardStyle = style) }
+                    },
+                    onToggleShowThumbnails = { show ->
+                        viewModel.updatePreferences { it.copy(newsShowThumbnails = show) }
+                    },
+                    onMuteSource = { viewModel.muteNewsSource(it) },
+                    onUnmuteSource = { viewModel.unmuteNewsSource(it) },
+                    onAddMutedKeyword = { viewModel.addMutedNewsKeyword(it) },
+                    onRemoveMutedKeyword = { viewModel.removeMutedNewsKeyword(it) },
+                    onRefreshNow = { viewModel.refreshNewsFeed(forceRefresh = true) },
+                    onResetDefaults = { viewModel.resetNewsFeedManagerToDefaults() },
                     onClose = { viewModel.setOverlay(ActiveOverlay.NONE) }
                 )
             }

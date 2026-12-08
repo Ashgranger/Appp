@@ -320,4 +320,35 @@ interface SiteTrackerDao {
     suspend fun clearAllExceptions()
 }
 
+@Dao
+interface NewsFeedSourceDao {
+    @Query("SELECT * FROM news_feed_sources ORDER BY isBuiltIn ASC, categoryName ASC, name ASC")
+    fun observeAll(): Flow<List<NewsFeedSourceEntity>>
 
+    @Query("SELECT * FROM news_feed_sources")
+    suspend fun getAllOnce(): List<NewsFeedSourceEntity>
+
+    @Query("SELECT COUNT(*) FROM news_feed_sources")
+    suspend fun count(): Int
+
+    @Query("SELECT * FROM news_feed_sources WHERE feedUrl = :feedUrl LIMIT 1")
+    suspend fun findByUrl(feedUrl: String): NewsFeedSourceEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(source: NewsFeedSourceEntity)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertAll(sources: List<NewsFeedSourceEntity>)
+
+    @Query("UPDATE news_feed_sources SET isEnabled = :enabled WHERE id = :id")
+    suspend fun setEnabled(id: String, enabled: Boolean)
+
+    @Query("UPDATE news_feed_sources SET lastFetchedAt = :fetchedAt, lastArticleCount = :articleCount WHERE id = :id")
+    suspend fun updateFetchStats(id: String, fetchedAt: Long, articleCount: Int)
+
+    @Query("DELETE FROM news_feed_sources WHERE id = :id AND isBuiltIn = 0")
+    suspend fun deleteCustomById(id: String)
+
+    @Query("DELETE FROM news_feed_sources")
+    suspend fun clearAll()
+}

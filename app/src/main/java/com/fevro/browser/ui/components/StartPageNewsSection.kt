@@ -147,6 +147,7 @@ fun NewsSectionHeader(
 fun NewsCategoryStrip(
     selectedCategory: NewsCategory,
     onSelectCategory: (NewsCategory) -> Unit,
+    categories: List<NewsCategory> = NewsCategory.entries.filter { it != NewsCategory.CUSTOM },
     modifier: Modifier = Modifier
 ) {
     Row(
@@ -156,7 +157,7 @@ fun NewsCategoryStrip(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        NewsCategory.entries.forEach { category ->
+        categories.forEach { category ->
             val selected = category == selectedCategory
             val bg by animateColorAsState(
                 targetValue = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
@@ -197,11 +198,13 @@ fun FeaturedNewsCard(
     article: NewsArticle,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
+    showThumbnail: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val relativeTime = remember(article.publishedAtMillis) {
         NewsFeedService.formatRelativeTime(article.publishedAtMillis)
     }
+    val hasVisibleImage = showThumbnail && !article.imageUrl.isNullOrBlank()
 
     Surface(
         shape = RoundedCornerShape(22.dp),
@@ -215,7 +218,7 @@ fun FeaturedNewsCard(
             .testTag("news_featured_card")
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            if (!article.imageUrl.isNullOrBlank()) {
+            if (hasVisibleImage) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -267,7 +270,7 @@ fun FeaturedNewsCard(
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(7.dp)
             ) {
-                if (article.imageUrl.isNullOrBlank()) {
+                if (!hasVisibleImage) {
                     Text(
                         text = "${article.source} • $relativeTime",
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
@@ -301,6 +304,7 @@ fun CompactNewsCard(
     article: NewsArticle,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
+    showThumbnail: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val relativeTime = remember(article.publishedAtMillis) {
@@ -324,7 +328,7 @@ fun CompactNewsCard(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if (!article.imageUrl.isNullOrBlank()) {
+            if (showThumbnail && !article.imageUrl.isNullOrBlank()) {
                 SubcomposeAsyncImage(
                     model = ImageRequest.Builder(LocalContext.current)
                         .data(article.imageUrl)

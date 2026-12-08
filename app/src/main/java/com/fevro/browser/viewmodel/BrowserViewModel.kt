@@ -485,16 +485,34 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun refreshNewsFeed(forceRefresh: Boolean = true) {
         if (!_uiState.value.preferences.startPageShowNews) return
         val category = _uiState.value.selectedNewsCategory
+        val prefs = _uiState.value.preferences
         newsFeedJob?.cancel()
         newsFeedJob = viewModelScope.launch {
             _uiState.update { it.copy(isLoadingNews = true, newsError = null) }
-            val result = newsFeedService.fetchArticles(category = category, forceRefresh = forceRefresh)
+            val sources = _uiState.value.newsFeedSources.ifEmpty {
+                repository.getNewsFeedSourcesOnce()
+            }
+            val result = newsFeedService.fetchArticlesForSources(
+                category = category,
+                enabledSources = sources,
+                mutedSources = prefs.newsMutedSources,
+                mutedKeywords = prefs.newsMutedKeywords,
+                forceRefresh = forceRefresh
+            )
             result.fold(
-                onSuccess = { articles ->
+                onSuccess = { batch ->
+                    val fetchedAt = System.currentTimeMillis()
+                    if (batch.sourceArticleCounts.isNotEmpty()) {
+                        launch(Dispatchers.IO) {
+                            batch.sourceArticleCounts.forEach { (sourceId, count) ->
+                                repository.updateNewsFeedSourceStats(sourceId, fetchedAt, count)
+                            }
+                        }
+                    }
                     _uiState.update {
                         if (it.selectedNewsCategory != category) it
                         else it.copy(
-                            newsArticles = articles,
+                            newsArticles = batch.articles,
                             isLoadingNews = false,
                             newsError = null
                         )
@@ -510,6 +528,194 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     }
                 }
             )
+        }
+    }
+
+    // --- News Feed Manager ---
+
+    fun openNewsFeedManager() {
+        _uiState.update {
+            it.copy(
+                activeOverlay = ActiveOverlay.NEWS_FEED_MANAGER,
+                activeSheet = ActiveBottomSheet.NONE,
+                newsFeedProbeError = null
+            )
+        }
+    }
+
+    fun clearNewsFeedProbeError() {
+        _uiState.update { it.copy(newsFeedProbeError = null) }
+    }
+
+    fun toggleNewsFeedSource(id: String, enabled: Boolean) {
+        viewModelScope.launch {
+            repository.toggleNewsFeedSource(id, enabled)
+            newsFeedService.clearCache()
+            if (_uiState.value.preferences.startPageShowNews) {
+                refreshNewsFeed(forceRefresh = true)
+            }
+        }
+    }
+
+    fun addCustomNewsFeed(
+        url: String,
+        customTitle: String,
+        category: NewsCategory,
+        onAdded: () -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isProbingNewsFeed = true, newsFeedProbeError = null) }
+            val probe = newsFeedService.probeFeed(url)
+            probe.fold(
+                onSuccess = { info ->
+                    val finalTitle = customTitle.trim().ifBlank { info.detectedTitle }
+                    val saved = repository.addCustomNewsFeedSource(
+                        name = finalTitle,
+                        feedUrl = info.normalizedUrl,
+                        categoryName = category.name,
+                        articleCount = info.articleCount
+                    )
+                    if (saved != null) {
+                        updatePreferences { prefs ->
+                            prefs.copy(
+                                startPageShowNews = true,
+                                newsDisabledCategories = prefs.newsDisabledCategories - category.name
+                            )
+                        }
+                        _uiState.update {
+                            it.copy(
+                                isProbingNewsFeed = false,
+                                newsFeedProbeError = null,
+                                selectedNewsCategory = category
+                            )
+                        }
+                        newsFeedService.clearCache()
+                        refreshNewsFeed(forceRefresh = true)
+                        showMessage("Added \"${saved.name}\" (${info.articleCount} stories found)")
+                        onAdded()
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                isProbingNewsFeed = false,
+                                newsFeedProbeError = "Could not save feed URL."
+                            )
+                        }
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            isProbingNewsFeed = false,
+                            newsFeedProbeError = err.message ?: "Unable to verify RSS/Atom feed."
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun deleteCustomNewsFeed(id: String) {
+        viewModelScope.launch {
+            repository.deleteCustomNewsFeedSource(id)
+            newsFeedService.clearCache()
+            showMessage("Removed custom feed")
+            if (_uiState.value.preferences.startPageShowNews) {
+                refreshNewsFeed(forceRefresh = true)
+            }
+        }
+    }
+
+    fun toggleNewsCategoryEnabled(category: NewsCategory, enabled: Boolean) {
+        val currentState = _uiState.value
+        val currentDisabled = currentState.preferences.newsDisabledCategories
+        val builtInTopics = NewsCategory.entries.filter { it != NewsCategory.CUSTOM }
+        if (!enabled && category != NewsCategory.CUSTOM) {
+            val remainingBuiltIn = builtInTopics.count { it != category && it.name !in currentDisabled }
+            val hasCustomEnabled = currentState.newsFeedSources.any {
+                it.isEnabled && it.categoryName == NewsCategory.CUSTOM.name
+            } && NewsCategory.CUSTOM.name !in currentDisabled
+            if (remainingBuiltIn == 0 && !hasCustomEnabled) {
+                showMessage("Keep at least one topic enabled")
+                return
+            }
+        }
+        val nextDisabled = if (enabled) currentDisabled - category.name else currentDisabled + category.name
+        updatePreferences { it.copy(newsDisabledCategories = nextDisabled) }
+        if (!enabled && currentState.selectedNewsCategory == category) {
+            val fallback = NewsCategory.entries.firstOrNull {
+                it != category && it != NewsCategory.CUSTOM && it.name !in nextDisabled
+            } ?: NewsCategory.TOP_STORIES
+            _uiState.update { it.copy(selectedNewsCategory = fallback) }
+            refreshNewsFeed(forceRefresh = false)
+        }
+    }
+
+    fun muteNewsSource(sourceName: String) {
+        val clean = sourceName.trim()
+        if (clean.isBlank()) return
+        val nextMuted = _uiState.value.preferences.newsMutedSources + clean
+        updatePreferences { it.copy(newsMutedSources = nextMuted) }
+        _uiState.update { state ->
+            state.copy(
+                newsArticles = NewsFeedService.filterAndMergeArticles(
+                    rawArticles = state.newsArticles,
+                    mutedSources = nextMuted,
+                    mutedKeywords = state.preferences.newsMutedKeywords
+                )
+            )
+        }
+        showMessage("Muted \"$clean\" from news feed")
+    }
+
+    fun unmuteNewsSource(sourceName: String) {
+        val nextMuted = _uiState.value.preferences.newsMutedSources - sourceName
+        updatePreferences { it.copy(newsMutedSources = nextMuted) }
+        refreshNewsFeed(forceRefresh = false)
+    }
+
+    fun addMutedNewsKeyword(keyword: String) {
+        val clean = keyword.trim()
+        if (clean.length < 2) {
+            showMessage("Enter at least 2 characters")
+            return
+        }
+        val nextKeywords = _uiState.value.preferences.newsMutedKeywords + clean
+        updatePreferences { it.copy(newsMutedKeywords = nextKeywords) }
+        _uiState.update { state ->
+            state.copy(
+                newsArticles = NewsFeedService.filterAndMergeArticles(
+                    rawArticles = state.newsArticles,
+                    mutedSources = state.preferences.newsMutedSources,
+                    mutedKeywords = nextKeywords
+                )
+            )
+        }
+        showMessage("Hiding stories containing \"$clean\"")
+    }
+
+    fun removeMutedNewsKeyword(keyword: String) {
+        val nextKeywords = _uiState.value.preferences.newsMutedKeywords - keyword
+        updatePreferences { it.copy(newsMutedKeywords = nextKeywords) }
+        refreshNewsFeed(forceRefresh = false)
+    }
+
+    fun resetNewsFeedManagerToDefaults() {
+        viewModelScope.launch {
+            repository.resetNewsFeedSourcesToDefaults()
+            updatePreferences {
+                it.copy(
+                    startPageShowNews = true,
+                    newsCardStyle = com.fevro.browser.data.NewsCardStyle.COMPACT,
+                    newsShowThumbnails = true,
+                    newsDisabledCategories = emptySet(),
+                    newsMutedSources = emptySet(),
+                    newsMutedKeywords = emptySet()
+                )
+            }
+            newsFeedService.clearCache()
+            _uiState.update { it.copy(selectedNewsCategory = NewsCategory.TOP_STORIES) }
+            refreshNewsFeed(forceRefresh = true)
+            showMessage("News feed reset to defaults")
         }
     }
 
@@ -620,6 +826,19 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     .mapValues { (_, list) -> list.associate { it.trackerHost to it.allowTracker } }
                 shieldEngine.updateSiteTrackerExceptions(grouped)
                 _uiState.update { it.copy(siteTrackerExceptions = exceptions) }
+            }
+        }
+        viewModelScope.launch {
+            repository.newsFeedSourcesFlow.collect { sources ->
+                _uiState.update { state ->
+                    val nextState = state.copy(newsFeedSources = sources)
+                    val enabledCats = nextState.enabledNewsCategories
+                    if (nextState.selectedNewsCategory !in enabledCats) {
+                        nextState.copy(selectedNewsCategory = enabledCats.first())
+                    } else {
+                        nextState
+                    }
+                }
             }
         }
         viewModelScope.launch {
