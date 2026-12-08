@@ -1,5 +1,10 @@
 package com.fevro.browser.ui.sheets
 
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -56,6 +61,7 @@ import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
@@ -795,6 +801,7 @@ fun SwiftShieldPanelSheet(
     onApplyPrivacyLevel: (com.fevro.browser.data.PrivacyLevel) -> Unit = {},
     onOpenSitePermissions: () -> Unit = {},
     onOpenTrackerInspector: () -> Unit = {},
+    onReloadSite: () -> Unit = {},
     onClearSiteData: () -> Unit,
     onOpenFilterSettings: () -> Unit
 ) {
@@ -930,6 +937,239 @@ fun SwiftShieldPanelSheet(
                         isAccent = false,
                         valueColor = speedValueColor
                     )
+                }
+            }
+
+            // Live Blocked Trackers Card (shown on visited sites when Track Blocker is ON)
+            if (!tab.isStartPage && isSiteProtected && preferences.blockTrackers) {
+                val liveBlockedTrackers = remember(tab.trackerRecords) {
+                    tab.trackerRecords.values
+                        .filter { it.blockedHits > 0 }
+                        .sortedWith(
+                            compareByDescending<com.fevro.browser.engine.SiteTrackerRecord> { it.lastSeenAt }
+                                .thenByDescending { it.blockedHits }
+                        )
+                }
+                val totalBlockedHits = remember(liveBlockedTrackers) {
+                    liveBlockedTrackers.sumOf { it.blockedHits }
+                }
+                val categoryCounts = remember(liveBlockedTrackers) {
+                    liveBlockedTrackers
+                        .groupBy { it.category }
+                        .map { (cat, list) -> cat to list.sumOf { it.blockedHits } }
+                        .sortedByDescending { it.second }
+                }
+                var showAllLiveTrackers by remember(tab.id) { mutableStateOf(false) }
+                val livePulseTransition = rememberInfiniteTransition(label = "live_tracker_pulse")
+                val liveDotAlpha by livePulseTransition.animateFloat(
+                    initialValue = 0.4f,
+                    targetValue = 1f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(durationMillis = 900),
+                        repeatMode = RepeatMode.Reverse
+                    ),
+                    label = "live_dot_alpha"
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(0.75.dp, ShieldEmerald.copy(alpha = 0.42f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("shield_live_blocked_trackers_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(ShieldEmerald.copy(alpha = liveDotAlpha))
+                            )
+                            Text(
+                                text = "Live Blocked Trackers",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                modifier = Modifier.weight(1f)
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = ShieldEmerald.copy(alpha = 0.13f)
+                            ) {
+                                Text(
+                                    text = if (totalBlockedHits > 0) "$totalBlockedHits blocked" else "Live",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = ShieldEmerald,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                                )
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .clickable(onClick = onOpenTrackerInspector)
+                                    .padding(horizontal = 6.dp, vertical = 3.dp)
+                                    .testTag("shield_live_open_inspector")
+                            ) {
+                                Text(
+                                    text = "Inspector",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Icon(
+                                    imageVector = Icons.Filled.ChevronRight,
+                                    contentDescription = "Open Tracker Inspector",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                        }
+
+                        if (liveBlockedTrackers.isEmpty()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text(
+                                    text = "Actively monitoring ${tab.displayHost}. No trackers blocked yet—reload if you just enabled Track Blocker.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Surface(
+                                    onClick = onReloadSite,
+                                    shape = RoundedCornerShape(50),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                                    border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+                                    modifier = Modifier.testTag("shield_live_reload_site")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Refresh,
+                                            contentDescription = "Reload page",
+                                            tint = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Text(
+                                            text = "Reload",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            if (categoryCounts.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    categoryCounts.forEach { (cat, hits) ->
+                                        Surface(
+                                            shape = RoundedCornerShape(50),
+                                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                                        ) {
+                                            Text(
+                                                text = "${cat.shortLabel} $hits",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            val visibleTrackers = if (showAllLiveTrackers) {
+                                liveBlockedTrackers
+                            } else {
+                                liveBlockedTrackers.take(6)
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                visibleTrackers.forEachIndexed { idx, rec ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = rec.company,
+                                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = rec.category.shortLabel,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
+                                                    maxLines = 1
+                                                )
+                                            }
+                                            Text(
+                                                text = rec.trackerHost,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Surface(
+                                            shape = RoundedCornerShape(50),
+                                            color = ShieldEmerald.copy(alpha = 0.13f)
+                                        ) {
+                                            Text(
+                                                text = "×${rec.blockedHits}",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = ShieldEmerald,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                    if (idx < visibleTrackers.lastIndex) {
+                                        HorizontalDivider(
+                                            thickness = 0.5.dp,
+                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (liveBlockedTrackers.size > 6) {
+                                Text(
+                                    text = if (showAllLiveTrackers) "Show fewer" else "Show all ${liveBlockedTrackers.size} blocked trackers",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { showAllLiveTrackers = !showAllLiveTrackers }
+                                        .padding(vertical = 4.dp)
+                                        .testTag("shield_live_toggle_expand")
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -1113,7 +1353,7 @@ fun SwiftShieldPanelSheet(
                                 modifier = Modifier.size(20.dp)
                             )
                         }
-                        if (sortedRecords.isNotEmpty()) {
+                        if (sortedRecords.isNotEmpty() && !(isSiteProtected && preferences.blockTrackers)) {
                             sortedRecords.take(4).forEach { rec ->
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),

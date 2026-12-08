@@ -133,7 +133,8 @@ class SwiftShieldEngine {
         if (!globalEnabled) return false
         if (pageHost.isNullOrBlank()) return true
         val norm = normalizeHost(pageHost)
-        return !allowlistedHosts.contains(norm)
+        if (norm.isBlank()) return true
+        return !matchesDomainSet(norm, allowlistedHosts)
     }
 
     /**
@@ -146,8 +147,8 @@ class SwiftShieldEngine {
             return SanitizedUrlResult(rawUrl, 0)
         }
         val uri = runCatching { Uri.parse(rawUrl) }.getOrNull() ?: return SanitizedUrlResult(rawUrl, 0)
-        val host = uri.host?.lowercase()?.removePrefix("www.")
-        if (host != null && allowlistedHosts.contains(host)) {
+        val host = uri.host?.lowercase()?.removePrefix("www.")?.trimEnd('.')
+        if (host != null && matchesDomainSet(host, allowlistedHosts)) {
             return SanitizedUrlResult(rawUrl, 0)
         }
         val names = runCatching { uri.queryParameterNames }.getOrNull() ?: return SanitizedUrlResult(rawUrl, 0)
@@ -248,7 +249,7 @@ class SwiftShieldEngine {
         val siteRuleOverride = findSiteTrackerOverride(normalizedPageHost, reqHost)
 
         val siteProtected = globalEnabled &&
-            (normalizedPageHost.isEmpty() || !allowlistedHosts.contains(normalizedPageHost))
+            (normalizedPageHost.isEmpty() || !matchesDomainSet(normalizedPageHost, allowlistedHosts))
 
         val path = uri.path?.lowercase().orEmpty()
         val query = uri.query?.lowercase().orEmpty()
@@ -633,12 +634,25 @@ class SwiftShieldEngine {
 
         fun normalizeHost(hostOrUrl: String): String {
             val trimmed = hostOrUrl.trim().lowercase()
+            if (trimmed.isEmpty()) return ""
             val parsedHost = if (trimmed.contains("://")) {
                 runCatching { Uri.parse(trimmed).host }.getOrNull()
             } else {
-                trimmed.substringBefore("/")
+                trimmed
+                    .substringBefore("/")
+                    .substringBefore("?")
+                    .substringBefore("#")
+                    .substringBefore(":")
             }
             return (parsedHost ?: trimmed).removePrefix("www.").trim().trimEnd('.')
+        }
+
+        private val VALID_DOMAIN_REGEX = Regex("^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$")
+
+        fun isValidDomain(hostOrUrl: String): Boolean {
+            val normalized = normalizeHost(hostOrUrl)
+            if (normalized.length > 253) return false
+            return VALID_DOMAIN_REGEX.matches(normalized)
         }
 
         /**
@@ -675,14 +689,14 @@ class SwiftShieldEngine {
                     }
                     else -> ""
                 }
-                if (isValidDomain(candidate)) {
+                if (isValidFilterDomain(candidate)) {
                     results.add(candidate)
                 }
             }
             return results.toList()
         }
 
-        private fun isValidDomain(domain: String): Boolean {
+        private fun isValidFilterDomain(domain: String): Boolean {
             if (domain.length < 4 || domain.length > 180) return false
             if (domain == "localhost" || domain == "local" || domain.startsWith(".") || domain.endsWith(".")) return false
             if (!domain.contains('.')) return false

@@ -34,6 +34,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.LocalFireDepartment
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Public
@@ -109,6 +110,7 @@ fun StartPageView(
     isLoadingNews: Boolean,
     newsError: String?,
     onOpenOmnibox: () -> Unit,
+    onVoiceSearch: () -> Unit = {},
     onNavigateUrl: (String) -> Unit,
     onOpenInNewTab: (url: String, incognito: Boolean) -> Unit,
     onSwitchMode: (incognito: Boolean) -> Unit,
@@ -268,9 +270,9 @@ fun StartPageView(
                     Row(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(horizontal = 18.dp),
+                            .padding(start = 18.dp, end = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Icon(
                             imageVector = if (isIncognito) Icons.Rounded.VisibilityOff else Icons.Rounded.Search,
@@ -288,10 +290,23 @@ fun StartPageView(
                         )
                         Text(
                             text = activeSearchEngineName,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                             maxLines = 1
                         )
+                        IconButton(
+                            onClick = onVoiceSearch,
+                            modifier = Modifier
+                                .size(42.dp)
+                                .testTag("start_voice_search_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Mic,
+                                contentDescription = "Voice search",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
                 }
             }

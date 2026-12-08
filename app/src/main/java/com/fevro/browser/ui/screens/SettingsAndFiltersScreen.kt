@@ -99,6 +99,7 @@ import com.fevro.browser.data.ShieldAllowlistEntity
 import com.fevro.browser.data.StartupBehavior
 import com.fevro.browser.data.ThemeMode
 import com.fevro.browser.data.WebCacheMode
+import com.fevro.browser.engine.SwiftShieldEngine
 import com.fevro.browser.localization.AppLanguage
 import com.fevro.browser.localization.LocalAppStrings
 import com.fevro.browser.ui.theme.MonoCodeStyle
@@ -135,7 +136,10 @@ fun SettingsAndFiltersScreen(
     onUpdateFilterListsNow: () -> Unit,
     onAddCustomBlockedDomain: (String) -> Unit,
     onRemoveCustomBlockedDomain: (String) -> Unit,
+    activePageHost: String? = null,
+    onAddAllowlistedHost: (String) -> Unit = {},
     onRemoveAllowlistedHost: (String) -> Unit,
+    onClearAllAllowlistedHosts: () -> Unit = {},
     onOpenCustomization: () -> Unit,
     onOpenDownloads: () -> Unit,
     onOpenPasswordVault: () -> Unit,
@@ -154,6 +158,7 @@ fun SettingsAndFiltersScreen(
     var showAddEngineDialog by remember { mutableStateOf(false) }
     var showAddFilterSubDialog by remember { mutableStateOf(false) }
     var showAddBlockRuleDialog by remember { mutableStateOf(false) }
+    var showAddWhitelistDialog by remember { mutableStateOf(false) }
     var showClearAllDataConfirm by remember { mutableStateOf(false) }
     var showResetSitePermsConfirm by remember { mutableStateOf(false) }
     var showResetAllSettingsConfirm by remember { mutableStateOf(false) }
@@ -180,6 +185,7 @@ fun SettingsAndFiltersScreen(
         selectedLanguage,
         preferences,
         searchEngines,
+        allowlistedHosts.size,
         isDefaultBrowser,
         diagnostics
     ) {
@@ -205,6 +211,8 @@ fun SettingsAndFiltersScreen(
                 onUpdateFilterListsNow = onUpdateFilterListsNow,
                 onOpenAddFilterSubDialog = { showAddFilterSubDialog = true },
                 onOpenAddBlockRuleDialog = { showAddBlockRuleDialog = true },
+                allowlistedHostsCount = allowlistedHosts.size,
+                onOpenAddWhitelistDialog = { showAddWhitelistDialog = true },
                 onRequestClearAllData = { showClearAllDataConfirm = true },
                 onOpenDownloads = onOpenDownloads,
                 onRequestResetSitePermissions = { showResetSitePermsConfirm = true },
@@ -1257,6 +1265,171 @@ fun SettingsAndFiltersScreen(
                             }
                         }
 
+                        // Whitelisted Sites (Trusted Domains where Ad Blocking is Disabled)
+                        item {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                SettingsSectionTitle("Whitelisted Sites (${allowlistedHosts.size})")
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (allowlistedHosts.size > 1) {
+                                        TextButton(
+                                            onClick = onClearAllAllowlistedHosts,
+                                            modifier = Modifier.testTag("settings_clear_whitelist_button")
+                                        ) {
+                                            Text(
+                                                text = "Clear All",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                    TextButton(
+                                        onClick = { showAddWhitelistDialog = true },
+                                        modifier = Modifier.testTag("settings_add_whitelist_button")
+                                    ) {
+                                        Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Add Site")
+                                    }
+                                }
+                            }
+                        }
+                        item {
+                            val normalizedActiveHost = remember(activePageHost) {
+                                activePageHost?.let { SwiftShieldEngine.normalizeHost(it) }
+                                    ?.takeIf { SwiftShieldEngine.isValidDomain(it) }
+                            }
+                            val isActiveAlreadyWhitelisted = remember(normalizedActiveHost, allowlistedHosts) {
+                                normalizedActiveHost != null && allowlistedHosts.any { entry ->
+                                    normalizedActiveHost == entry.host || normalizedActiveHost.endsWith(".${entry.host}")
+                                }
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                tonalElevation = 0.dp,
+                                border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("settings_whitelisted_sites_card")
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Text(
+                                        text = "Ad blocking is disabled on these trusted domains and their subdomains.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+
+                                    if (normalizedActiveHost != null && !isActiveAlreadyWhitelisted) {
+                                        Surface(
+                                            onClick = { onAddAllowlistedHost(normalizedActiveHost) },
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                            border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("whitelist_add_current_site")
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Add,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Text(
+                                                    text = "Whitelist current site: $normalizedActiveHost",
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    if (allowlistedHosts.isEmpty()) {
+                                        Text(
+                                            text = "No whitelisted sites yet. Tap Add Site to trust a domain.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                                            modifier = Modifier
+                                                .padding(vertical = 4.dp)
+                                                .testTag("settings_whitelisted_sites_empty")
+                                        )
+                                    } else {
+                                        Column {
+                                            allowlistedHosts.forEachIndexed { idx, entry ->
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(vertical = 4.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.Public,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(
+                                                            text = entry.host,
+                                                            style = MonoCodeStyle,
+                                                            color = MaterialTheme.colorScheme.onSurface,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                        Text(
+                                                            text = "Ads allowed",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                    }
+                                                    IconButton(
+                                                        onClick = { onRemoveAllowlistedHost(entry.host) },
+                                                        modifier = Modifier
+                                                            .minimumInteractiveComponentSize()
+                                                            .testTag("whitelist_remove_${entry.host}")
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Filled.Delete,
+                                                            contentDescription = "Remove ${entry.host} from Whitelisted Sites",
+                                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            modifier = Modifier.size(19.dp)
+                                                        )
+                                                    }
+                                                }
+                                                if (idx < allowlistedHosts.lastIndex) {
+                                                    HorizontalDivider(
+                                                        thickness = 0.5.dp,
+                                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         // Filter List Subscriptions
                         item {
                             Row(
@@ -1409,31 +1582,6 @@ fun SettingsAndFiltersScreen(
                                                 Text(rule.domain, style = MonoCodeStyle, modifier = Modifier.weight(1f))
                                                 IconButton(onClick = { onRemoveCustomBlockedDomain(rule.domain) }) {
                                                     Icon(Icons.Filled.Delete, contentDescription = "Remove rule")
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        if (allowlistedHosts.isNotEmpty()) {
-                            item { SettingsSectionTitle("Paused Sites (Allowlist)") }
-                            item {
-                                Surface(
-                                    shape = RoundedCornerShape(16.dp),
-                                    color = MaterialTheme.colorScheme.surface,
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Column(modifier = Modifier.padding(10.dp)) {
-                                        allowlistedHosts.forEach { entry ->
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp),
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Text(entry.host, style = MonoCodeStyle, modifier = Modifier.weight(1f))
-                                                IconButton(onClick = { onRemoveAllowlistedHost(entry.host) }) {
-                                                    Icon(Icons.Filled.Delete, contentDescription = "Re-enable shield for site")
                                                 }
                                             }
                                         }
@@ -1748,6 +1896,55 @@ fun SettingsAndFiltersScreen(
                 ) { Text("Block Domain") }
             },
             dismissButton = { TextButton(onClick = { showAddBlockRuleDialog = false }) { Text("Cancel") } }
+        )
+    }
+
+    if (showAddWhitelistDialog) {
+        var domain by remember { mutableStateOf("") }
+        val normalizedPreview = remember(domain) { SwiftShieldEngine.normalizeHost(domain) }
+        val isDomainValid = remember(domain) { SwiftShieldEngine.isValidDomain(domain) }
+        AlertDialog(
+            onDismissRequest = { showAddWhitelistDialog = false },
+            title = { Text("Add Whitelisted Site") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Enter a trusted domain to disable ad blocking for it and its subdomains.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = domain,
+                        onValueChange = { domain = it },
+                        label = { Text("Domain (e.g. example.com)") },
+                        singleLine = true,
+                        isError = domain.isNotBlank() && !isDomainValid,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("whitelist_domain_input")
+                    )
+                    if (isDomainValid && normalizedPreview != domain.trim().lowercase()) {
+                        Text(
+                            text = "Will whitelist: $normalizedPreview",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onAddAllowlistedHost(domain)
+                        showAddWhitelistDialog = false
+                    },
+                    enabled = isDomainValid,
+                    modifier = Modifier.testTag("whitelist_dialog_confirm")
+                ) { Text("Add Site") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddWhitelistDialog = false }) { Text(strings.cancel) }
+            }
         )
     }
 

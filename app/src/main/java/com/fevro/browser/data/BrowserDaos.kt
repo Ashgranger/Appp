@@ -178,6 +178,9 @@ interface ShieldAllowlistDao {
 
     @Query("DELETE FROM shield_allowlist WHERE host = :host")
     suspend fun removeHost(host: String)
+
+    @Query("DELETE FROM shield_allowlist")
+    suspend fun clearAll()
 }
 
 @Dao

@@ -1,11 +1,13 @@
 package com.fevro.browser.ui
 
 import android.Manifest
+import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.speech.RecognizerIntent
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
@@ -171,6 +173,42 @@ fun BrowserRootScreen(
         contract = ActivityResultContracts.StartActivityForResult()
     ) {
         viewModel.onDefaultBrowserRequestResult()
+    }
+
+    // Native Android Voice Search via RecognizerIntent (zero runtime mic permission required)
+    var pendingVoiceSearchEngineId by remember { mutableStateOf<String?>(null) }
+    val voiceSearchLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val engineId = pendingVoiceSearchEngineId
+        pendingVoiceSearchEngineId = null
+        if (result.resultCode == Activity.RESULT_OK) {
+            val spokenText = result.data
+                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull()
+                ?.trim()
+            if (!spokenText.isNullOrBlank()) {
+                viewModel.submitOmnibox(spokenText, engineId)
+            }
+        }
+    }
+
+    fun launchVoiceSearch(engineId: String? = null) {
+        pendingVoiceSearchEngineId = engineId
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_WEB_SEARCH)
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak to search")
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            val langTag = state.preferences.appLanguageTag
+            if (langTag.isNotBlank() && langTag != "system") {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, langTag)
+            }
+        }
+        val launched = runCatching { voiceSearchLauncher.launch(intent) }.isSuccess
+        if (!launched) {
+            pendingVoiceSearchEngineId = null
+            viewModel.showMessage("Voice search isn't available on this device")
+        }
     }
 
     // Zero-permission Android Photo Picker, SAF File Chooser, & live Camera Capture for web <input type="file">
@@ -590,6 +628,7 @@ fun BrowserRootScreen(
                                 isLoadingNews = state.isLoadingNews,
                                 newsError = state.newsError,
                                 onOpenOmnibox = { viewModel.openOmnibox() },
+                                onVoiceSearch = { launchVoiceSearch() },
                                 onNavigateUrl = { viewModel.navigateActiveTab(it) },
                                 onOpenInNewTab = { url, incognito ->
                                     val openInBg = state.preferences.openLinksInBackground
@@ -769,6 +808,7 @@ fun BrowserRootScreen(
                     onCopyInstantAnswer = { ans -> viewModel.showMessage("Copied $ans") },
                     onDeleteMostSearched = { viewModel.deleteMostSearchedQuery(it) },
                     onClearMostSearched = { viewModel.clearMostSearchedQueries() },
+                    onVoiceSearch = { engineId -> launchVoiceSearch(engineId) },
                     onDismiss = { viewModel.setOverlay(ActiveOverlay.NONE) }
                 )
             }
@@ -973,7 +1013,12 @@ fun BrowserRootScreen(
                     onUpdateFilterListsNow = { viewModel.updateFilterListsNow(silent = false) },
                     onAddCustomBlockedDomain = { viewModel.addCustomBlockedDomain(it) },
                     onRemoveCustomBlockedDomain = { viewModel.removeCustomBlockedDomain(it) },
+                    activePageHost = if (!activeTab.isStartPage) {
+                        SwiftShieldEngine.normalizeHost(activeTab.url).ifBlank { activeTab.displayHost }
+                    } else null,
+                    onAddAllowlistedHost = { viewModel.addAllowlistedHost(it) },
                     onRemoveAllowlistedHost = { viewModel.removeAllowlistedHost(it) },
+                    onClearAllAllowlistedHosts = { viewModel.clearAllAllowlistedHosts() },
                     onOpenCustomization = { viewModel.openCustomization() },
                     onOpenDownloads = { viewModel.openDownloads() },
                     onOpenPasswordVault = { viewModel.openPasswordVault() },
@@ -1112,6 +1157,7 @@ fun BrowserRootScreen(
                     onApplyPrivacyLevel = { viewModel.applyPrivacyLevel(it) },
                     onOpenSitePermissions = { viewModel.openSitePermissionsSheet() },
                     onOpenTrackerInspector = { viewModel.openSiteTrackerInspector() },
+                    onReloadSite = { viewModel.reloadActiveTab() },
                     onClearSiteData = { viewModel.clearDataForCurrentSite() },
                     onOpenFilterSettings = { viewModel.openSettings(SettingsSection.SHIELD) }
                 )

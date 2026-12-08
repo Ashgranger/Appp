@@ -6,6 +6,7 @@ import com.fevro.browser.data.ToolbarShortcutAction
 import com.fevro.browser.engine.NewsCategory
 import com.fevro.browser.engine.NewsFeedService
 import com.fevro.browser.engine.SearchSuggestionService
+import com.fevro.browser.engine.SwiftShieldEngine
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -77,5 +78,24 @@ class ExampleUnitTest {
 
     val now = article.publishedAtMillis + 90L * 60_000L
     assertEquals("1h ago", NewsFeedService.formatRelativeTime(article.publishedAtMillis, now))
+  }
+
+  @Test
+  fun whitelistedSites_normalizeValidateAndBypassSubdomains() {
+    assertEquals("example.com", SwiftShieldEngine.normalizeHost("www.Example.COM/news?a=1#top"))
+    assertEquals("trusted.org", SwiftShieldEngine.normalizeHost("trusted.org:8080/page"))
+    assertTrue(SwiftShieldEngine.isValidDomain("example.com"))
+    assertTrue(SwiftShieldEngine.isValidDomain("sub.domain.co.uk"))
+    assertFalse(SwiftShieldEngine.isValidDomain("localhost"))
+    assertFalse(SwiftShieldEngine.isValidDomain("not a domain"))
+    assertFalse(SwiftShieldEngine.isValidDomain(""))
+
+    val engine = SwiftShieldEngine()
+    engine.updateAllowlist(listOf("example.com"))
+    assertFalse(engine.isSiteProtected("example.com"))
+    assertFalse(engine.isSiteProtected("www.example.com"))
+    assertFalse(engine.isSiteProtected("blog.example.com"))
+    assertTrue(engine.isSiteProtected("notexample.com"))
+    assertTrue(engine.isSiteProtected("other.org"))
   }
 }

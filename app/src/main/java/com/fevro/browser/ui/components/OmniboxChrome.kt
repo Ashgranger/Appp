@@ -65,6 +65,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LocalFireDepartment
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
@@ -816,6 +817,7 @@ fun OmniboxSearchOverlay(
     onClearMostSearched: () -> Unit = {},
     consumedClipboardUrls: Set<String> = emptySet(),
     onConsumeClipboardUrl: (String) -> Unit = {},
+    onVoiceSearch: (selectedEngineId: String) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val focusRequester = remember { FocusRequester() }
@@ -945,12 +947,25 @@ fun OmniboxSearchOverlay(
                                             onQueryChange("", selectedEngineId)
                                         },
                                         modifier = Modifier
-                                            .size(36.dp)
+                                            .size(34.dp)
                                             .testTag("omnibox_clear_button")
                                     ) {
                                         Icon(
                                             imageVector = Icons.Filled.Close,
                                             contentDescription = "Clear URL",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { onVoiceSearch(selectedEngineId) },
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .testTag("omnibox_voice_search_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Mic,
+                                            contentDescription = "Voice search",
                                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                             modifier = Modifier.size(18.dp)
                                         )
@@ -973,19 +988,22 @@ fun OmniboxSearchOverlay(
                                         }
                                     }
                                 } else {
-                                    Box(
-                                        contentAlignment = Alignment.Center,
+                                    Surface(
+                                        onClick = { onVoiceSearch(selectedEngineId) },
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
                                         modifier = Modifier
                                             .size(38.dp)
-                                            .clip(CircleShape)
-                                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
+                                            .testTag("omnibox_voice_search_button")
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.Search,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(18.dp)
-                                        )
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Mic,
+                                                contentDescription = "Voice search",
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(19.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }

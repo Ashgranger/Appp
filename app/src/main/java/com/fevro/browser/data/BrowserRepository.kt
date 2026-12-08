@@ -221,6 +221,10 @@ class BrowserRepository(
         }
     }
 
+    suspend fun clearAllowlistedHosts() {
+        allowlistDao.clearAll()
+    }
+
     suspend fun addCustomBlockedDomain(domain: String) {
         val normalized = SwiftShieldEngine.normalizeHost(domain)
         if (normalized.contains('.')) {

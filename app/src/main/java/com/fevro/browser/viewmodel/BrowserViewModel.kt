@@ -2600,8 +2600,45 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun addAllowlistedHost(rawDomain: String) {
+        val normalized = SwiftShieldEngine.normalizeHost(rawDomain)
+        if (!SwiftShieldEngine.isValidDomain(normalized)) {
+            showMessage("Enter a valid domain (e.g. example.com)")
+            return
+        }
+        viewModelScope.launch {
+            repository.setSiteAllowed(normalized, allowed = true)
+            val activeTab = _uiState.value.activeTab
+            if (activeTab != null && !activeTab.isStartPage) {
+                val activeHost = SwiftShieldEngine.normalizeHost(activeTab.url)
+                if (activeHost == normalized || activeHost.endsWith(".$normalized")) {
+                    sessionManager.reload(activeTab.id)
+                }
+            }
+            showMessage("Whitelisted $normalized — ad blocking disabled")
+        }
+    }
+
     fun removeAllowlistedHost(host: String) {
-        viewModelScope.launch { repository.setSiteAllowed(host, allowed = false) }
+        val normalized = SwiftShieldEngine.normalizeHost(host)
+        viewModelScope.launch {
+            repository.setSiteAllowed(normalized, allowed = false)
+            val activeTab = _uiState.value.activeTab
+            if (activeTab != null && !activeTab.isStartPage) {
+                val activeHost = SwiftShieldEngine.normalizeHost(activeTab.url)
+                if (activeHost == normalized || activeHost.endsWith(".$normalized")) {
+                    sessionManager.reload(activeTab.id)
+                }
+            }
+            showMessage("Re-enabled ad blocking for $normalized")
+        }
+    }
+
+    fun clearAllAllowlistedHosts() {
+        viewModelScope.launch {
+            repository.clearAllowlistedHosts()
+            showMessage("Cleared all whitelisted sites")
+        }
     }
 
     fun clearDataForCurrentSite() {

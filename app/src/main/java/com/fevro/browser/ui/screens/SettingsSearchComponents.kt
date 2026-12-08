@@ -83,6 +83,8 @@ internal fun buildSearchableSettings(
     onUpdateFilterListsNow: () -> Unit,
     onOpenAddFilterSubDialog: () -> Unit,
     onOpenAddBlockRuleDialog: () -> Unit,
+    allowlistedHostsCount: Int = 0,
+    onOpenAddWhitelistDialog: () -> Unit = {},
     onRequestClearAllData: () -> Unit,
     onOpenDownloads: () -> Unit,
     onRequestResetSitePermissions: () -> Unit,
@@ -426,6 +428,23 @@ internal fun buildSearchableSettings(
             section = SettingsSection.SHIELD,
             keywords = "filter list url subscribe hosts easylist custom",
             onClick = onOpenAddFilterSubDialog
+        ),
+        SettingsSearchResult.Action(
+            id = "whitelisted_sites",
+            title = "Whitelisted Sites",
+            subtitle = "Disable ad blocking for specific trusted domains",
+            section = SettingsSection.SHIELD,
+            keywords = "whitelist allowlist trusted sites disable ad blocker exception pause domain",
+            badgeText = if (allowlistedHostsCount > 0) "$allowlistedHostsCount sites" else "Manage",
+            onClick = { onJumpToSection(SettingsSection.SHIELD) }
+        ),
+        SettingsSearchResult.Action(
+            id = "add_whitelisted_site",
+            title = "Add Whitelisted Site",
+            subtitle = "Allow ads on a specific trusted domain",
+            section = SettingsSection.SHIELD,
+            keywords = "add whitelist allowlist trusted domain disable adblock",
+            onClick = onOpenAddWhitelistDialog
         ),
         SettingsSearchResult.Action(
             id = "add_custom_block_domain",
