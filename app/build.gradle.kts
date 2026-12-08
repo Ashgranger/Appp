@@ -9,11 +9,11 @@ plugins {
 }
 
 android {
-  namespace = "com.example"
+  namespace = "com.fevro.browser"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
-    applicationId = "com.aistudio.swiftweb.k7m9px"
+    applicationId = "com.fevro.browser"
     minSdk = 24
     targetSdk = 36
     versionCode = 4

@@ -1,6 +1,6 @@
 {
   "name": "Fevro",
-  "description": "Fevro Browser — fast, minimalist, privacy-first AMOLED black Android browser with real-time search suggestions, live news feed, ad & tracker blocking, reading mode, and local encrypted password auto-fill.",
+  "description": "Fevro Browser — fast, minimalist, privacy-first Android browser with Fevro Shield ad blocking, Site Tracker Inspector, Reading Mode, and local encrypted password auto-fill.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
