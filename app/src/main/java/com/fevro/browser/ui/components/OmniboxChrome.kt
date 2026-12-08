@@ -2,6 +2,8 @@ package com.fevro.browser.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -96,8 +98,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -267,6 +271,38 @@ fun BrowserOmniboxBar(
                         }
 
                         // Compact Floating URL Capsule with inline Shield, Lock, generous Domain space, Reader, and Reload
+                        val isDark = LocalIsDarkTheme.current
+                        val pillLoadProgress = remember(tab.id) { Animatable(0f) }
+                        val pillLoadAlpha = remember(tab.id) { Animatable(0f) }
+
+                        LaunchedEffect(tab.id, tab.isLoading, tab.progress) {
+                            if (tab.isLoading) {
+                                if (pillLoadAlpha.value < 0.05f || pillLoadProgress.value >= 0.99f) {
+                                    pillLoadProgress.snapTo(0.06f)
+                                }
+                                if (pillLoadAlpha.value < 0.99f) {
+                                    pillLoadAlpha.animateTo(1f, animationSpec = tween(durationMillis = 120))
+                                }
+                                val target = (tab.progress / 100f).coerceIn(0.14f, 0.95f)
+                                if (target > pillLoadProgress.value) {
+                                    pillLoadProgress.animateTo(
+                                        targetValue = target,
+                                        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
+                                    )
+                                }
+                            } else if (pillLoadAlpha.value > 0.01f) {
+                                pillLoadProgress.animateTo(
+                                    targetValue = 1f,
+                                    animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing)
+                                )
+                                pillLoadAlpha.animateTo(
+                                    targetValue = 0f,
+                                    animationSpec = tween(durationMillis = 220)
+                                )
+                                pillLoadProgress.snapTo(0f)
+                            }
+                        }
+
                         Surface(
                             shape = RoundedCornerShape(22.dp),
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
@@ -282,13 +318,46 @@ fun BrowserOmniboxBar(
                                 .clickable(onClick = onOmniboxClick)
                                 .testTag("omnibox_pill")
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(start = 4.dp, end = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp)
-                            ) {
+                            Box(modifier = Modifier.fillMaxSize()) {
+                                if (pillLoadAlpha.value > 0.01f && pillLoadProgress.value > 0.01f) {
+                                    val primaryColor = MaterialTheme.colorScheme.primary
+                                    val primaryChroma = maxOf(primaryColor.red, primaryColor.green, primaryColor.blue) -
+                                        minOf(primaryColor.red, primaryColor.green, primaryColor.blue)
+                                    val progressTint = if (!tab.isIncognito && primaryChroma < 0.14f) {
+                                        MaterialTheme.colorScheme.secondary
+                                    } else {
+                                        primaryColor
+                                    }
+                                    val fillBrush = Brush.horizontalGradient(
+                                        colors = if (isDark) {
+                                            listOf(
+                                                progressTint.copy(alpha = 0.03f),
+                                                progressTint.copy(alpha = 0.09f)
+                                            )
+                                        } else {
+                                            listOf(
+                                                progressTint.copy(alpha = 0.03f),
+                                                progressTint.copy(alpha = 0.08f)
+                                            )
+                                        }
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxHeight()
+                                            .fillMaxWidth(pillLoadProgress.value.coerceIn(0f, 1f))
+                                            .graphicsLayer { alpha = pillLoadAlpha.value }
+                                            .background(fillBrush)
+                                            .testTag("omnibox_load_progress_fill")
+                                    )
+                                }
+
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(start = 4.dp, end = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
                                 // Inline SwiftShield badge (compact so domain always stays readable on 360dp phones)
                                 val showBlockedNumber = totalPageBlocked > 0 && activeQuickActions.isEmpty()
                                 Surface(
@@ -400,6 +469,7 @@ fun BrowserOmniboxBar(
                                         modifier = Modifier.size(15.dp)
                                     )
                                 }
+                            }
                             }
                         }
 

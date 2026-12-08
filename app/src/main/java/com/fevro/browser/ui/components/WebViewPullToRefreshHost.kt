@@ -193,8 +193,7 @@ private class PullToRefreshWebViewHost(context: Context) : FrameLayout(context) 
 
 /**
  * Hosts a WebView with reliable native pull-to-refresh and edge-swipe back/forward gestures.
- * Page-load progress is rendered solely by the active omnibox bar to avoid
- * duplicate top and bottom progress indicators.
+ * Page-load progress is rendered as a smooth sliding fill inside the URL capsule.
  */
 @Composable
 fun WebViewViewportWithRefreshAndProgress(
