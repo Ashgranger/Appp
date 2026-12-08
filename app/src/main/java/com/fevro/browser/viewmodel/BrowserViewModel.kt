@@ -15,8 +15,12 @@ import com.fevro.browser.data.BookmarkEntity
 import com.fevro.browser.data.BrowserPreferencesState
 import com.fevro.browser.data.BrowserPreferencesStore
 import com.fevro.browser.data.BrowserRepository
+import com.fevro.browser.data.CrashReport
+import com.fevro.browser.data.CrashReportKind
+import com.fevro.browser.data.CrashReportManager
 import com.fevro.browser.data.EncryptedPasswordStore
 import com.fevro.browser.data.FeedbackStore
+import com.fevro.browser.data.FirebaseCrashReportRepository
 import com.fevro.browser.data.FirebaseFeedbackRepository
 import com.fevro.browser.data.MixedContentPolicy
 import com.fevro.browser.data.PersistedTabEntity
@@ -30,6 +34,7 @@ import com.fevro.browser.data.SitePermissionEntity
 import com.fevro.browser.data.SitePermissionPolicy
 import com.fevro.browser.data.StartupBehavior
 import com.fevro.browser.data.SwiftWebDatabase
+import com.fevro.browser.data.TabAutoArchivePeriod
 import com.fevro.browser.data.TabLayoutMode
 import com.fevro.browser.engine.BrowserEngineGuards
 import com.fevro.browser.engine.BrowserMediaCommand
@@ -39,6 +44,7 @@ import com.fevro.browser.engine.NetworkConnectivityMonitor
 import com.fevro.browser.engine.NewsCategory
 import com.fevro.browser.engine.NewsFeedService
 import com.fevro.browser.engine.OmniboxMathEvaluator
+import com.fevro.browser.engine.OmniboxSuggestionRanker
 import com.fevro.browser.engine.ReaderTtsController
 import com.fevro.browser.engine.SafeBrowsingGuard
 import com.fevro.browser.engine.SafeBrowsingThreatInfo
@@ -51,6 +57,7 @@ import com.fevro.browser.engine.TrackerBlockDecision
 import com.fevro.browser.engine.TrackerCategory
 import com.fevro.browser.engine.TrackerDirectory
 import com.fevro.browser.engine.TrackerLogEntry
+import com.fevro.browser.engine.WebTextSelectionAction
 import com.fevro.browser.engine.WebViewSessionListener
 import com.fevro.browser.engine.WebViewSessionManager
 import com.fevro.browser.ui.screens.isApkDownload
@@ -71,6 +78,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import com.fevro.browser.localization.AppLanguage
 import com.fevro.browser.util.DefaultBrowserHelper
+import com.fevro.browser.util.ImportExportHelper
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -82,6 +90,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     val passwordStore = EncryptedPasswordStore(application)
     val feedbackStore = FeedbackStore(application)
     private val firebaseFeedbackRepository = FirebaseFeedbackRepository(application)
+    private val firebaseCrashReportRepository = FirebaseCrashReportRepository(application)
     val analyticsTracker = AppAnalyticsTracker(application)
     val shieldEngine = SwiftShieldEngine()
     val downloadEngine = SwiftDownloadEngine(application, database.downloadDao())
@@ -161,8 +170,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             }
         }
 
-        // Pre-warm a standby WebView for instant first navigation
-        sessionManager.prewarm()
+        // Standby WebView pre-warming is deferred until preferences load and onboarding is completed
+        // (and skipped automatically on virtualized/emulated GPUs).
 
         viewModelScope.launch {
             runCatching {
@@ -183,6 +192,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
         // Record privacy-safe app session (Firebase Analytics DAU/installs + local insights)
         runCatching { analyticsTracker.recordAppOpen() }
+        CrashReportManager.install(application)
         refreshDefaultBrowserStatus()
 
         observeLocalStores()
@@ -347,15 +357,24 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                         isIncognito = false,
                         isDesktopMode = t.isDesktopMode,
                         textZoomPercent = t.textZoomPercent.coerceIn(50, 200),
-                        parentTabId = t.parentTabId
+                        parentTabId = t.parentTabId,
+                        lastActiveAt = t.lastActiveAt.takeIf { it > 0L } ?: System.currentTimeMillis(),
+                        isArchived = t.isArchived
                     )
                 }
-                val activeId = savedTabs.firstOrNull { it.isActive }?.id ?: restoredTabs.first().id
-                val activeRestored = restoredTabs.firstOrNull { it.id == activeId } ?: restoredTabs.first()
+                val nonArchivedRestored = restoredTabs.filterNot { it.isArchived }
+                val activeId = savedTabs.firstOrNull { it.isActive && !it.isArchived }?.id
+                    ?: nonArchivedRestored.firstOrNull()?.id
+                    ?: restoredTabs.first().id
+                val activeRestored = restoredTabs.firstOrNull { it.id == activeId }?.copy(isArchived = false)
+                    ?: restoredTabs.first().copy(isArchived = false)
+                val normalizedRestored = restoredTabs.map {
+                    if (it.id == activeRestored.id) activeRestored else it
+                }
 
                 _uiState.update { state ->
                     state.copy(
-                        tabs = restoredTabs,
+                        tabs = normalizedRestored,
                         tabGroups = restoredGroups,
                         activeTabId = activeRestored.id
                     )
@@ -383,6 +402,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             }
         }
         isSessionRestored = true
+        autoArchiveStaleTabs()
     }
 
     private fun observeTabSessionPersistence() {
@@ -440,7 +460,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     isDesktopMode = t.isDesktopMode,
                     textZoomPercent = t.textZoomPercent,
                     parentTabId = t.parentTabId,
-                    isActive = t.id == state.activeTabId
+                    isActive = t.id == state.activeTabId,
+                    lastActiveAt = t.lastActiveAt,
+                    isArchived = t.isArchived
                 )
             }
         return normalGroups to normalTabs
@@ -501,8 +523,18 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 analyticsTracker.setAnalyticsCollectionEnabled(
                     prefs.analyticsEnabled && prefs.privacyLevel != PrivacyLevel.PARANOID
                 )
+                CrashReportManager.setEnabled(prefs.crashReportingEnabled)
+                if (prefs.crashReportingEnabled &&
+                    prefs.autoSendCrashReports &&
+                    prefs.privacyLevel != PrivacyLevel.PARANOID &&
+                    _uiState.value.isOnline
+                ) {
+                    autoSendPendingCrashReports()
+                }
+                val wasPreferencesLoaded = _uiState.value.hasLoadedPreferences
                 _uiState.update { state ->
                     val nextState = state.copy(
+                        hasLoadedPreferences = true,
                         preferences = prefs,
                         activeRuleCount = shieldEngine.activeRuleCount(),
                         mostVisitedSites = computeMostVisitedSites(
@@ -512,6 +544,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                         )
                     )
                     nextState.copy(autofillMatchesForActiveTab = computeAutofillMatches(nextState))
+                }
+                if (!wasPreferencesLoaded && prefs.hasCompletedOnboarding) {
+                    sessionManager.prewarm()
                 }
                 if (!prevShowNews && prefs.startPageShowNews && _uiState.value.newsArticles.isEmpty()) {
                     refreshNewsFeed(forceRefresh = false)
@@ -635,6 +670,16 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             }
         }
         viewModelScope.launch {
+            CrashReportManager.reportsFlow.collect { reports ->
+                _uiState.update { it.copy(crashReports = reports) }
+            }
+        }
+        viewModelScope.launch {
+            CrashReportManager.pendingRecoveryReport.collect { pending ->
+                _uiState.update { it.copy(pendingCrashRecoveryReport = pending) }
+            }
+        }
+        viewModelScope.launch {
             repository.sitePermissionsFlow.collect { list ->
                 val map = list.associateBy { it.host }
                 sessionManager.updateSitePermissions(map)
@@ -685,6 +730,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             _uiState.update {
                 it.copy(
                     omniboxSuggestions = topBookmarks,
+                    omniboxInlineCompletion = null,
                     isLoadingRemoteSuggestions = false,
                     omniboxInstantAnswer = null,
                     matchingOpenTabs = emptyList()
@@ -700,53 +746,31 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 state.searchEngines.firstOrNull { it.id == id }
             } ?: state.activeSearchEngine
 
-            val matchingTabs = state.tabs
-                .filter { tab ->
-                    tab.id != state.activeTabId &&
-                        !tab.isStartPage &&
-                        (tab.title.contains(trimmed, ignoreCase = true) ||
-                            tab.url.contains(trimmed, ignoreCase = true))
-                }
-                .take(3)
-
             val isIncognito = state.activeTab?.isIncognito == true
-            val mostSearchedMatches = if (isIncognito) {
-                emptyList()
-            } else {
-                state.mostSearchedQueries
-                    .filter { it.query.contains(trimmed, ignoreCase = true) }
-                    .take(4)
-                    .map {
-                        OmniboxSuggestion(
-                            title = it.query,
-                            url = "",
-                            kind = SuggestionKind.MOST_SEARCHED,
-                            engineName = targetEngine.name
-                        )
-                    }
-            }
+            val historyMatches = if (isIncognito) emptyList() else repository.searchHistory(trimmed)
+            val mostSearchedForQuery = if (isIncognito) emptyList() else state.mostSearchedQueries
+            val rankedLocal = OmniboxSuggestionRanker.rank(
+                rawQuery = trimmed,
+                openTabs = state.tabs.filterNot { it.isArchived },
+                activeTabId = state.activeTabId,
+                bookmarks = state.bookmarks,
+                history = historyMatches,
+                mostSearched = mostSearchedForQuery,
+                remoteSuggestions = emptyList(),
+                searchEngineName = targetEngine.name
+            )
 
-            val bookmarkMatches = state.bookmarks.filter {
-                it.title.contains(trimmed, ignoreCase = true) || it.url.contains(trimmed, ignoreCase = true)
-            }.take(4).map { OmniboxSuggestion(it.title, it.url, kind = SuggestionKind.BOOKMARK) }
-
-            val historyMatches = repository.searchHistory(trimmed)
-                .distinctBy { it.url }
-                .filter { h -> bookmarkMatches.none { it.url == h.url } }
-                .take(4)
-                .map { OmniboxSuggestion(it.title, it.url, kind = SuggestionKind.HISTORY) }
-
-            val localMatches = mostSearchedMatches + bookmarkMatches + historyMatches
             val shouldFetchRemote = !isIncognito &&
                 state.preferences.searchSuggestionsEnabled &&
                 SearchSuggestionService.shouldFetchRemoteSuggestions(trimmed)
 
             _uiState.update {
                 it.copy(
-                    omniboxSuggestions = localMatches,
+                    omniboxSuggestions = rankedLocal.suggestions,
+                    omniboxInlineCompletion = rankedLocal.inlineCompletion,
                     isLoadingRemoteSuggestions = shouldFetchRemote,
                     omniboxInstantAnswer = instantMath,
-                    matchingOpenTabs = matchingTabs
+                    matchingOpenTabs = emptyList()
                 )
             }
 
@@ -758,25 +782,25 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                         engineId = targetEngine.id,
                         maxResults = 6
                     )
-                    // Ensure query hasn't changed while in-flight
                     if (_uiState.value.omniboxQuery.trim() != trimmed) return@launch
 
-                    val localTitles = localMatches.map { it.title.lowercase() }.toSet()
-                    val webSuggestions = remoteTerms
-                        .filter { it.lowercase() !in localTitles }
-                        .map { term ->
-                            OmniboxSuggestion(
-                                title = term,
-                                url = "",
-                                kind = SuggestionKind.WEB_SEARCH,
-                                engineName = targetEngine.name
-                            )
-                        }
+                    val currentState = _uiState.value
+                    val rankedMerged = OmniboxSuggestionRanker.rank(
+                        rawQuery = trimmed,
+                        openTabs = currentState.tabs.filterNot { it.isArchived },
+                        activeTabId = currentState.activeTabId,
+                        bookmarks = currentState.bookmarks,
+                        history = historyMatches,
+                        mostSearched = if (isIncognito) emptyList() else currentState.mostSearchedQueries,
+                        remoteSuggestions = remoteTerms,
+                        searchEngineName = targetEngine.name
+                    )
 
                     _uiState.update { current ->
                         if (current.omniboxQuery.trim() != trimmed) current
                         else current.copy(
-                            omniboxSuggestions = mostSearchedMatches + webSuggestions + bookmarkMatches + historyMatches,
+                            omniboxSuggestions = rankedMerged.suggestions,
+                            omniboxInlineCompletion = rankedMerged.inlineCompletion,
                             isLoadingRemoteSuggestions = false
                         )
                     }
@@ -788,6 +812,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun onAppForegrounded() {
         analyticsTracker.recordForegroundResume()
         refreshDefaultBrowserStatus()
+        if (isSessionRestored) {
+            autoArchiveStaleTabs()
+        }
     }
 
     fun onSystemUiModeChanged() {
@@ -818,6 +845,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun recordScreenView(screenName: String) {
         val isIncognito = _uiState.value.activeTab?.isIncognito == true
+        CrashReportManager.setLastScreenContext(if (isIncognito) "incognito" else screenName)
         analyticsTracker.recordScreenView(screenName, isIncognito = isIncognito)
     }
 
@@ -1363,9 +1391,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 isIncognito = previousIncognito || targetTabIncognito
             )
         }
+        val now = System.currentTimeMillis()
         _uiState.update { state ->
             targetIncognito = state.tabs.firstOrNull { it.id == tabId }?.isIncognito ?: false
             val updated = state.copy(
+                tabs = state.tabs.map { tab ->
+                    if (tab.id == tabId) tab.copy(lastActiveAt = now, isArchived = false) else tab
+                },
                 activeTabId = tabId,
                 activeOverlay = ActiveOverlay.NONE,
                 activeSheet = ActiveBottomSheet.NONE,
@@ -1391,6 +1423,99 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
         sessionManager.syncCookiePolicyForActiveTab(targetIncognito)
         sessionManager.pauseInactiveTabs(tabId)
+    }
+
+    fun closeDuplicateTabs(isIncognitoSegment: Boolean) {
+        val state = _uiState.value
+        val segmentTabs = state.tabs.filter { it.isIncognito == isIncognitoSegment && !it.isArchived }
+        val duplicateIds = LinkedHashSet<String>()
+        val groupsByUrl = segmentTabs
+            .filter { !it.isStartPage && it.url.isNotBlank() }
+            .groupBy { it.url.trim().trimEnd('/').lowercase() }
+
+        groupsByUrl.values.forEach { matching ->
+            if (matching.size > 1) {
+                val keep = matching.firstOrNull { it.id == state.activeTabId }
+                    ?: matching.maxByOrNull { it.lastActiveAt }
+                    ?: matching.first()
+                matching.forEach { tab ->
+                    if (tab.id != keep.id) duplicateIds.add(tab.id)
+                }
+            }
+        }
+        if (duplicateIds.isEmpty()) {
+            showMessage("No duplicate tabs found")
+            return
+        }
+        closeTabs(duplicateIds)
+        showMessage("Closed ${duplicateIds.size} duplicate tab${if (duplicateIds.size == 1) "" else "s"}")
+    }
+
+    fun autoArchiveStaleTabs(nowMillis: Long = System.currentTimeMillis()) {
+        val period = _uiState.value.preferences.tabAutoArchivePeriod
+        val cutoffDuration = period.durationMillis ?: return
+        val state = _uiState.value
+        val toArchiveIds = state.tabs
+            .filter { tab ->
+                !tab.isIncognito &&
+                    !tab.isArchived &&
+                    !tab.isStartPage &&
+                    tab.id != state.activeTabId &&
+                    tab.lastActiveAt > 0L &&
+                    (nowMillis - tab.lastActiveAt) >= cutoffDuration
+            }
+            .map { it.id }
+            .toSet()
+
+        if (toArchiveIds.isEmpty()) return
+        toArchiveIds.forEach { tabId ->
+            sessionManager.destroyTab(tabId)
+            clearMediaStateForTab(tabId)
+        }
+        _uiState.update { current ->
+            current.copy(
+                tabs = current.tabs.map { tab ->
+                    if (tab.id in toArchiveIds) tab.copy(isArchived = true) else tab
+                }
+            )
+        }
+    }
+
+    fun restoreArchivedTab(tabId: String) {
+        val now = System.currentTimeMillis()
+        _uiState.update { state ->
+            state.copy(
+                tabs = state.tabs.map { tab ->
+                    if (tab.id == tabId) tab.copy(isArchived = false, lastActiveAt = now) else tab
+                }
+            )
+        }
+        selectTab(tabId)
+    }
+
+    fun restoreAllArchivedTabs() {
+        val now = System.currentTimeMillis()
+        val count = _uiState.value.archivedTabs.size
+        if (count == 0) return
+        _uiState.update { state ->
+            state.copy(
+                tabs = state.tabs.map { tab ->
+                    if (tab.isArchived) tab.copy(isArchived = false, lastActiveAt = now) else tab
+                }
+            )
+        }
+        showMessage("Restored $count archived tab${if (count == 1) "" else "s"}")
+    }
+
+    fun closeArchivedTab(tabId: String) {
+        closeTabs(setOf(tabId))
+    }
+
+    fun closeAllArchivedTabs() {
+        val archivedIds = _uiState.value.archivedTabs.map { it.id }.toSet()
+        if (archivedIds.isEmpty()) return
+        closeTabs(archivedIds)
+        showMessage("Closed ${archivedIds.size} archived tab${if (archivedIds.size == 1) "" else "s"}")
     }
 
     fun closeTab(tabId: String) {
@@ -2078,6 +2203,31 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         if (host.isBlank()) return
         val current = _uiState.value.sitePermissionsByHost[host] ?: SitePermissionEntity(host = host)
         val updated = transform(current).copy(host = host)
+        val defaultZoom = _uiState.value.preferences.defaultTextZoomPercent
+        val defaultDesktop = _uiState.value.preferences.defaultDesktopMode
+
+        // Immediately sync per-site zoom and desktop overrides to the active WebView & TabSession
+        if (updated.textZoomPercent != current.textZoomPercent) {
+            val effectiveZoom = if (updated.textZoomPercent in 50..200) updated.textZoomPercent else defaultZoom
+            updateTab(tab.id) { it.copy(textZoomPercent = effectiveZoom) }
+            sessionManager.setTextZoom(tab.id, effectiveZoom)
+        }
+        if (updated.desktopMode != current.desktopMode) {
+            val effectiveDesktop = when (updated.desktopModePolicy) {
+                SitePermissionPolicy.ALLOW -> true
+                SitePermissionPolicy.BLOCK -> false
+                SitePermissionPolicy.DEFAULT, SitePermissionPolicy.ASK -> defaultDesktop
+            }
+            val rewrittenUrl = sessionManager.setDesktopMode(tab.id, effectiveDesktop)
+            updateTab(tab.id) {
+                it.copy(
+                    isDesktopMode = effectiveDesktop,
+                    url = rewrittenUrl ?: it.url,
+                    isLoading = if (rewrittenUrl != null) true else it.isLoading
+                )
+            }
+        }
+
         viewModelScope.launch(Dispatchers.IO) {
             repository.upsertSitePermission(updated)
         }
@@ -2093,10 +2243,19 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val tab = _uiState.value.activeTab ?: return
         val host = SwiftShieldEngine.normalizeHost(tab.url)
         if (host.isBlank()) return
+        val prefs = _uiState.value.preferences
+        updateTab(tab.id) {
+            it.copy(
+                textZoomPercent = prefs.defaultTextZoomPercent,
+                isDesktopMode = prefs.defaultDesktopMode
+            )
+        }
+        sessionManager.setTextZoom(tab.id, prefs.defaultTextZoomPercent)
+        sessionManager.setDesktopMode(tab.id, prefs.defaultDesktopMode)
         viewModelScope.launch(Dispatchers.IO) {
             repository.resetSitePermission(host)
         }
-        showMessage("Permissions reset for $host")
+        showMessage("Site settings reset for $host")
         viewModelScope.launch {
             delay(120)
             sessionManager.reload(tab.id)
@@ -2944,6 +3103,136 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    // --- Crash Reporting & Diagnostics ---
+
+    fun openCrashReports() {
+        analyticsTracker.recordFeatureUsed("crash_reports")
+        _uiState.update {
+            it.copy(
+                activeOverlay = ActiveOverlay.CRASH_REPORTS,
+                activeSheet = ActiveBottomSheet.NONE,
+                isChromeVisible = true
+            )
+        }
+    }
+
+    fun sendCrashReport(reportId: String, userNote: String = "") {
+        val report = _uiState.value.crashReports.firstOrNull { it.id == reportId } ?: return
+        if (report.id in _uiState.value.sendingCrashReportIds) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(sendingCrashReportIds = it.sendingCrashReportIds + reportId) }
+            val result = firebaseCrashReportRepository.submitCrashReport(
+                report = report,
+                userNoteOverride = userNote.takeIf { it.isNotBlank() }
+            )
+            result.fold(
+                onSuccess = {
+                    CrashReportManager.markUploaded(reportId, userNote.takeIf { it.isNotBlank() })
+                    _uiState.update { it.copy(sendingCrashReportIds = it.sendingCrashReportIds - reportId) }
+                    showMessage("Crash report sent. Thank you for helping improve Fevro.")
+                },
+                onFailure = { error ->
+                    _uiState.update { it.copy(sendingCrashReportIds = it.sendingCrashReportIds - reportId) }
+                    showMessage(
+                        error.localizedMessage
+                            ?: "Could not send crash report. You can still copy or share it locally."
+                    )
+                }
+            )
+        }
+    }
+
+    fun sendAllPendingCrashReports() {
+        val pending = _uiState.value.crashReports.filter { !it.uploaded }
+        if (pending.isEmpty()) {
+            showMessage("All crash reports are already sent")
+            return
+        }
+        viewModelScope.launch {
+            var sentCount = 0
+            for (report in pending) {
+                if (report.id in _uiState.value.sendingCrashReportIds) continue
+                _uiState.update { it.copy(sendingCrashReportIds = it.sendingCrashReportIds + report.id) }
+                val res = firebaseCrashReportRepository.submitCrashReport(
+                    report = report,
+                    bypassCooldown = true
+                )
+                if (res.isSuccess) {
+                    CrashReportManager.markUploaded(report.id)
+                    sentCount++
+                }
+                _uiState.update { it.copy(sendingCrashReportIds = it.sendingCrashReportIds - report.id) }
+            }
+            if (sentCount > 0) {
+                showMessage("Sent $sentCount crash report${if (sentCount == 1) "" else "s"}")
+            } else {
+                showMessage("Could not send crash reports. Check your connection and try again.")
+            }
+        }
+    }
+
+    private fun autoSendPendingCrashReports() {
+        val pending = CrashReportManager.reportsFlow.value.filter {
+            !it.uploaded && (it.kind == CrashReportKind.APP_CRASH || it.kind == CrashReportKind.RENDERER_CRASH || it.kind == CrashReportKind.ANR)
+        }
+        if (pending.isEmpty()) return
+        viewModelScope.launch {
+            for (report in pending) {
+                if (report.id in _uiState.value.sendingCrashReportIds) continue
+                _uiState.update { it.copy(sendingCrashReportIds = it.sendingCrashReportIds + report.id) }
+                val res = firebaseCrashReportRepository.submitCrashReport(
+                    report = report,
+                    bypassCooldown = true
+                )
+                if (res.isSuccess) {
+                    CrashReportManager.markUploaded(report.id)
+                }
+                _uiState.update { it.copy(sendingCrashReportIds = it.sendingCrashReportIds - report.id) }
+            }
+        }
+    }
+
+    fun resolveCrashRecoveryPrompt(sendReport: Boolean, userNote: String = "", openDetails: Boolean = false) {
+        val pending = _uiState.value.pendingCrashRecoveryReport ?: return
+        CrashReportManager.acknowledgeReport(pending.id)
+        if (sendReport) {
+            sendCrashReport(pending.id, userNote)
+        }
+        if (openDetails) {
+            openCrashReports()
+        }
+    }
+
+    fun createDiagnosticReport(note: String = "") {
+        val state = _uiState.value
+        CrashReportManager.recordDiagnosticSnapshot(
+            context = getApplication(),
+            openTabsCount = state.tabs.size,
+            activeRuleCount = state.activeRuleCount,
+            isOnline = state.isOnline,
+            note = note
+        )
+        showMessage("Diagnostic snapshot recorded")
+    }
+
+    fun deleteCrashReport(reportId: String) {
+        CrashReportManager.deleteReport(reportId)
+        showMessage("Crash report deleted")
+    }
+
+    fun clearAllCrashReports() {
+        CrashReportManager.clearAllReports()
+        showMessage("Cleared all local crash reports")
+    }
+
+    fun formatCrashReportText(report: CrashReport): String {
+        return CrashReportManager.formatAsShareableText(report)
+    }
+
+    fun writeShareableCrashReportFile(report: CrashReport): java.io.File? {
+        return CrashReportManager.writeShareableReportFile(getApplication(), report)
+    }
+
     fun savePendingCredential(username: String, password: String) {
         val pending = _uiState.value.pendingCredentialPrompt ?: return
         val cleanPass = password.trim()
@@ -3067,6 +3356,100 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         } else {
             showMessage(_uiState.value.passwordVaultError ?: "Encrypted password vault is unavailable")
         }
+    }
+
+    // --- Import / Export (Bookmarks HTML & Passwords CSV) ---
+
+    fun exportBookmarksToHtml(): String {
+        return ImportExportHelper.exportBookmarksHtml(_uiState.value.bookmarks)
+    }
+
+    fun importBookmarksFromHtml(html: String) {
+        val parsed = ImportExportHelper.parseBookmarksHtml(html)
+        if (parsed.isEmpty()) {
+            showMessage("No valid bookmarks found in selected file")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val existingUrls = _uiState.value.bookmarks.map { it.url.lowercase() }.toHashSet()
+            var addedCount = 0
+            parsed.forEach { item ->
+                if (existingUrls.add(item.url.lowercase())) {
+                    repository.upsertBookmark(
+                        title = item.title,
+                        url = item.url,
+                        folder = item.folder,
+                        isSpeedDial = false
+                    )
+                    addedCount++
+                }
+            }
+            val msg = if (addedCount > 0) {
+                "Imported $addedCount bookmark${if (addedCount == 1) "" else "s"}"
+            } else {
+                "All ${parsed.size} bookmarks were already saved"
+            }
+            showMessage(msg)
+        }
+    }
+
+    fun exportPasswordsToCsv(): String {
+        return ImportExportHelper.exportPasswordsCsv(_uiState.value.savedCredentials)
+    }
+
+    fun importPasswordsFromCsv(csv: String) {
+        val parsed = ImportExportHelper.parsePasswordsCsv(csv)
+        if (parsed.isEmpty()) {
+            showMessage("No valid Chrome/Firefox password entries found in CSV")
+            return
+        }
+        var importedCount = 0
+        parsed.forEach { item ->
+            val saved = passwordStore.upsertCredential(
+                hostOrUrl = item.host,
+                originUrl = item.originUrl,
+                username = item.username,
+                password = item.password
+            )
+            if (saved != null) importedCount++
+        }
+        if (importedCount > 0) {
+            showMessage("Imported $importedCount password${if (importedCount == 1) "" else "s"} into encrypted vault")
+        } else {
+            showMessage(_uiState.value.passwordVaultError ?: "Could not import passwords into vault")
+        }
+    }
+
+    // --- First-Run Onboarding, Media Quick Controls, & Text Selection Share ---
+
+    fun completeOnboarding() {
+        updatePreferences { it.copy(hasCompletedOnboarding = true) }
+        sessionManager.prewarm()
+    }
+
+    fun replayOnboarding() {
+        _uiState.update {
+            it.copy(
+                activeOverlay = ActiveOverlay.NONE,
+                activeSheet = ActiveBottomSheet.NONE
+            )
+        }
+        updatePreferences { it.copy(hasCompletedOnboarding = false) }
+    }
+
+    fun toggleBackgroundAudio() {
+        val next = !_uiState.value.preferences.backgroundAudioEnabled
+        updatePreferences { it.copy(backgroundAudioEnabled = next) }
+        showMessage(if (next) "Background audio enabled" else "Background audio off")
+    }
+
+    fun dismissMediaPillForActiveTab() {
+        val activeId = _uiState.value.activeTabId
+        _uiState.update { it.copy(dismissedMediaPillTabId = activeId) }
+    }
+
+    fun consumePendingShareText() {
+        _uiState.update { it.copy(pendingShareText = null) }
     }
 
     fun retryUnlockPasswordVault() {
@@ -3214,7 +3597,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 progress = 100,
                 loadTimeMs = loadTimeMs ?: it.loadTimeMs,
                 canGoBack = canGoBack,
-                canGoForward = canGoForward
+                canGoForward = canGoForward,
+                lastActiveAt = System.currentTimeMillis()
             )
         }
         if (tab != null && !tab.isIncognito && url.startsWith("http")) {
@@ -3224,6 +3608,74 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         if (_uiState.value.activeTabId == tabId) {
             _uiState.update { state ->
                 state.copy(autofillMatchesForActiveTab = computeAutofillMatches(state))
+            }
+        }
+    }
+
+    override fun onTextSelectionAction(action: WebTextSelectionAction, selectedText: String) {
+        val trimmed = selectedText.trim()
+        if (trimmed.isEmpty()) return
+        val state = _uiState.value
+        val activeTab = state.activeTab
+        val isIncognito = activeTab?.isIncognito == true
+        when (action) {
+            WebTextSelectionAction.SEARCH -> {
+                val searchUrl = state.activeSearchEngine.buildQueryUrl(trimmed)
+                createNewTab(
+                    url = searchUrl,
+                    isIncognito = isIncognito,
+                    switchToTab = true,
+                    parentTabId = activeTab?.id
+                )
+            }
+            WebTextSelectionAction.TRANSLATE -> {
+                val selectedLang = AppLanguage.fromTag(state.preferences.appLanguageTag)
+                val targetCode = AppLanguage.translateTargetCode(selectedLang)
+                val translateUrl = "https://translate.google.com/?sl=auto&tl=$targetCode&text=${Uri.encode(trimmed)}&op=translate"
+                createNewTab(
+                    url = translateUrl,
+                    isIncognito = isIncognito,
+                    switchToTab = true,
+                    parentTabId = activeTab?.id
+                )
+            }
+            WebTextSelectionAction.SHARE -> {
+                _uiState.update { it.copy(pendingShareText = trimmed) }
+            }
+            WebTextSelectionAction.OPEN_IN_NEW_TAB -> {
+                val targetUrl = if (OmniboxSuggestionRanker.looksLikeUrl(trimmed)) {
+                    if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
+                        trimmed
+                    } else {
+                        "https://$trimmed"
+                    }
+                } else {
+                    state.activeSearchEngine.buildQueryUrl(trimmed)
+                }
+                createNewTab(
+                    url = targetUrl,
+                    isIncognito = isIncognito,
+                    switchToTab = !state.preferences.openLinksInBackground,
+                    parentTabId = activeTab?.id
+                )
+                if (state.preferences.openLinksInBackground) {
+                    showMessage("Opened in background tab")
+                }
+            }
+        }
+    }
+
+    override fun onSiteDisplayOverrideApplied(
+        tabId: String,
+        host: String,
+        isDesktopMode: Boolean,
+        textZoomPercent: Int
+    ) {
+        updateTab(tabId) { tab ->
+            if (tab.isDesktopMode == isDesktopMode && tab.textZoomPercent == textZoomPercent) {
+                tab
+            } else {
+                tab.copy(isDesktopMode = isDesktopMode, textZoomPercent = textZoomPercent)
             }
         }
     }

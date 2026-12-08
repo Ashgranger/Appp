@@ -218,4 +218,86 @@ describe("Fevro Firestore Security Rules", () => {
       })
     );
   });
+
+  // --- Cloud Crash Reports (/crashReports/{reportId} write-only drop-box) ---
+
+  it("allows valid crashReport create while denying reads, updates, deletes, invalid kinds, extra keys, oversized payloads, and future timestamps", async () => {
+    const unauth = unauthDb();
+    const alice = aliceDb();
+    const validPayload = {
+      kind: "APP_CRASH",
+      exceptionClass: "java.lang.IllegalStateException",
+      message: "Unexpected WebView state while attaching tab",
+      stackTrace: "java.lang.IllegalStateException: Unexpected WebView state\n\tat com.fevro.browser.MainActivity.onCreate(MainActivity.kt:88)",
+      threadName: "main",
+      screenContext: "web_browser",
+      appVersion: "1.3",
+      appVersionCode: 4,
+      androidVersion: "Android 15 (API 35)",
+      deviceModel: "Google Pixel 8",
+      userNote: "Happened after switching tabs",
+      createdAt: serverTs(),
+    };
+    const crRef = unauth.collection("crashReports").doc("cr_public_01");
+
+    // Valid create succeeds without sign-in
+    await assertSucceeds(crRef.set(validPayload));
+
+    // All client reads, listings, updates, and deletes are denied
+    await assertFails(crRef.get());
+    await assertFails(unauth.collection("crashReports").get());
+    await assertFails(alice.collection("crashReports").doc("cr_public_01").get());
+    await assertFails(alice.collection("crashReports").get());
+    await assertFails(crRef.update({ userNote: "Tampered" }));
+    await assertFails(alice.collection("crashReports").doc("cr_public_01").update({ userNote: "Tampered" }));
+    await assertFails(crRef.delete());
+    await assertFails(alice.collection("crashReports").doc("cr_public_01").delete());
+
+    // Reject invalid kind
+    await assertFails(
+      unauth.collection("crashReports").doc("cr_bad_kind").set({
+        ...validPayload,
+        kind: "UNKNOWN_KIND",
+      })
+    );
+
+    // Reject extra ghost key
+    await assertFails(
+      unauth.collection("crashReports").doc("cr_ghost").set({
+        ...validPayload,
+        id: "cr_ghost",
+      })
+    );
+
+    // Reject empty stackTrace or oversized stackTrace (>12000 chars)
+    await assertFails(
+      unauth.collection("crashReports").doc("cr_empty_stack").set({
+        ...validPayload,
+        stackTrace: "",
+      })
+    );
+    await assertFails(
+      unauth.collection("crashReports").doc("cr_huge_stack").set({
+        ...validPayload,
+        stackTrace: "x".repeat(12001),
+      })
+    );
+
+    // Reject future timestamp
+    await assertFails(
+      unauth.collection("crashReports").doc("cr_future_ts").set({
+        ...validPayload,
+        createdAt: new Date(Date.now() + 60_000),
+      })
+    );
+
+    // Reject invalid appVersionCode
+    await assertFails(
+      unauth.collection("crashReports").doc("cr_bad_ver_code").set({
+        ...validPayload,
+        appVersionCode: 0,
+      })
+    );
+  });
 });
+

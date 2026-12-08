@@ -21,8 +21,16 @@ service cloud.firestore {
       return val is string && val.size() >= 1 && val.size() <= maxLen;
     }
 
+    function isBoundedString(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
     function isValidServerTimestamp(ts) {
       return ts is timestamp && ts == request.time;
+    }
+
+    function isValidPastOrNowTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
     }
 
     // --- Domain Validators ---
@@ -35,6 +43,21 @@ service cloud.firestore {
         && isValidServerTimestamp(data.createdAt);
     }
 
+    function isValidCrashReport(data) {
+      return data.kind in ['APP_CRASH', 'RENDERER_CRASH', 'ANR', 'NON_FATAL', 'DIAGNOSTIC']
+        && isNonEmptyString(data.exceptionClass, 200)
+        && isBoundedString(data.message, 1000)
+        && isNonEmptyString(data.stackTrace, 12000)
+        && isNonEmptyString(data.threadName, 128)
+        && isNonEmptyString(data.screenContext, 64)
+        && isNonEmptyString(data.appVersion, 32)
+        && data.appVersionCode is int && data.appVersionCode >= 1 && data.appVersionCode <= 1000000
+        && isNonEmptyString(data.androidVersion, 64)
+        && isNonEmptyString(data.deviceModel, 96)
+        && isBoundedString(data.userNote, 1000)
+        && isValidPastOrNowTimestamp(data.createdAt);
+    }
+
     // --- Collection Rules ---
 
     match /feedback/{feedbackId} {
@@ -45,6 +68,25 @@ service cloud.firestore {
         && incoming().keys().hasAll(['rating', 'category', 'message', 'appVersion', 'createdAt'])
         && incoming().keys().hasOnly(['rating', 'category', 'message', 'appVersion', 'createdAt'])
         && isValidFeedback(incoming());
+      allow update, delete: if false;
+    }
+
+    match /crashReports/{reportId} {
+      // Write-only drop-box: Fevro submits strictly validated, privacy-sanitized crash
+      // reports without requiring sign-in; all client reads, listings, updates, and deletes are denied.
+      allow read: if false;
+      allow create: if isValidId(reportId)
+        && incoming().keys().hasAll([
+          'kind', 'exceptionClass', 'message', 'stackTrace', 'threadName',
+          'screenContext', 'appVersion', 'appVersionCode', 'androidVersion',
+          'deviceModel', 'userNote', 'createdAt'
+        ])
+        && incoming().keys().hasOnly([
+          'kind', 'exceptionClass', 'message', 'stackTrace', 'threadName',
+          'screenContext', 'appVersion', 'appVersionCode', 'androidVersion',
+          'deviceModel', 'userNote', 'createdAt'
+        ])
+        && isValidCrashReport(incoming());
       allow update, delete: if false;
     }
   }

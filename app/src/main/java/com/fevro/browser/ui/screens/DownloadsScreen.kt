@@ -385,6 +385,42 @@ fun DownloadsScreen(
                             .padding(horizontal = 4.dp)
                     )
 
+                    Surface(
+                        onClick = { onToggleWifiOnly(!wifiOnlyEnabled) },
+                        shape = RoundedCornerShape(50),
+                        color = if (wifiOnlyEnabled) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (wifiOnlyEnabled) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                            else MaterialTheme.colorScheme.outlineVariant
+                        ),
+                        modifier = Modifier
+                            .padding(end = 2.dp)
+                            .testTag("downloads_wifi_only_chip")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Wifi,
+                                contentDescription = if (wifiOnlyEnabled) "Wi-Fi only downloads enabled" else "Wi-Fi only downloads off",
+                                tint = if (wifiOnlyEnabled) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = if (wifiOnlyEnabled) "Wi-Fi only" else "Any net",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (wifiOnlyEnabled) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
                     IconButton(
                         onClick = { showNewDownloadDialog = true },
                         modifier = Modifier
@@ -529,6 +565,45 @@ fun DownloadsScreen(
                     .fillMaxSize()
                     .widthIn(max = 720.dp)
             ) {
+                if (wifiOnlyEnabled) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp)
+                            .testTag("downloads_wifi_only_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Wifi,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Wi-Fi only mode active — transfers pause automatically on cellular data.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(
+                                onClick = { onToggleWifiOnly(false) },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                modifier = Modifier.testTag("downloads_wifi_only_banner_turn_off")
+                            ) {
+                                Text("Turn off", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
+                }
                 if (downloads.isNotEmpty()) {
                     CompactTransferSummaryBar(
                         liveDownloadingCount = liveDownloadingCount,

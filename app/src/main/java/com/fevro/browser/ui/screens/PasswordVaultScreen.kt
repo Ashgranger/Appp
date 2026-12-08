@@ -48,9 +48,12 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FileDownload
+import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
@@ -59,6 +62,8 @@ import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -77,7 +82,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -113,6 +122,8 @@ fun PasswordVaultScreen(
     onDeleteCredential: (String) -> Unit,
     onRemoveNeverSaveHost: (String) -> Unit,
     onClearAll: () -> Unit,
+    onImportPasswordsCsv: (String) -> Unit = {},
+    onExportPasswordsCsv: () -> String = { "" },
     onOpenUrl: (String) -> Unit,
     onCopiedMessage: (String) -> Unit,
     onClose: () -> Unit
@@ -307,12 +318,53 @@ fun PasswordVaultScreen(
         return
     }
 
+    val coroutineScope = rememberCoroutineScope()
     var searchQuery by remember { mutableStateOf("") }
     var editingCredential by remember { mutableStateOf<SavedCredential?>(null) }
     var showAddDialog by remember { mutableStateOf(false) }
     var showClearConfirm by remember { mutableStateOf(false) }
     var showResetVaultConfirm by remember { mutableStateOf(false) }
+    var showVaultOverflowMenu by remember { mutableStateOf(false) }
+    var showExportConfirm by remember { mutableStateOf(false) }
     val isVaultLocked = !vaultError.isNullOrBlank()
+
+    val importCsvLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            coroutineScope.launch {
+                val csv = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                    }.getOrNull()
+                }
+                if (csv != null) {
+                    onImportPasswordsCsv(csv)
+                } else {
+                    onCopiedMessage("Could not read selected CSV file")
+                }
+            }
+        }
+    }
+
+    val exportCsvLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/csv")
+    ) { uri ->
+        if (uri != null) {
+            coroutineScope.launch {
+                val content = onExportPasswordsCsv()
+                val ok = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(content.toByteArray(Charsets.UTF_8))
+                        }
+                        true
+                    }.getOrDefault(false)
+                }
+                onCopiedMessage(if (ok) "Exported ${credentials.size} passwords to CSV" else "Could not export passwords")
+            }
+        }
+    }
 
     val filtered = remember(credentials, searchQuery) {
         val q = searchQuery.trim()
@@ -358,31 +410,94 @@ fun PasswordVaultScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        if (credentials.isNotEmpty()) {
-                            IconButton(
-                                onClick = { showClearConfirm = true },
-                                modifier = Modifier.testTag("password_vault_clear_all")
-                            ) {
-                                Icon(
-                                    Icons.Filled.DeleteSweep,
-                                    contentDescription = "Clear all passwords",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
                         Button(
                             onClick = { showAddDialog = true },
                             enabled = !isVaultLocked,
                             shape = RoundedCornerShape(50),
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                             modifier = Modifier
-                                .padding(end = 6.dp)
+                                .padding(end = 2.dp)
                                 .testTag("password_vault_add_button")
                         ) {
                             Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
                             Text("Add", style = MaterialTheme.typography.labelMedium)
                         }
+                        Box {
+                            IconButton(
+                                onClick = { showVaultOverflowMenu = true },
+                                enabled = !isVaultLocked,
+                                modifier = Modifier.testTag("password_vault_overflow")
+                            ) {
+                                Icon(
+                                    Icons.Filled.MoreVert,
+                                    contentDescription = "Import, export, or clear passwords",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = showVaultOverflowMenu,
+                                onDismissRequest = { showVaultOverflowMenu = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Import Passwords (Chrome / Firefox CSV)") },
+                                    leadingIcon = { Icon(Icons.Filled.FileUpload, contentDescription = null) },
+                                    onClick = {
+                                        showVaultOverflowMenu = false
+                                        importCsvLauncher.launch(arrayOf("text/csv", "text/comma-separated-values", "text/plain", "*/*"))
+                                    },
+                                    modifier = Modifier.testTag("password_vault_import_csv")
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Export Passwords (CSV)") },
+                                    leadingIcon = { Icon(Icons.Filled.FileDownload, contentDescription = null) },
+                                    enabled = credentials.isNotEmpty(),
+                                    onClick = {
+                                        showVaultOverflowMenu = false
+                                        showExportConfirm = true
+                                    },
+                                    modifier = Modifier.testTag("password_vault_export_csv")
+                                )
+                                if (credentials.isNotEmpty()) {
+                                    HorizontalDivider()
+                                    DropdownMenuItem(
+                                        text = { Text("Clear All Passwords") },
+                                        leadingIcon = { Icon(Icons.Filled.DeleteSweep, contentDescription = null) },
+                                        onClick = {
+                                            showVaultOverflowMenu = false
+                                            showClearConfirm = true
+                                        },
+                                        modifier = Modifier.testTag("password_vault_clear_all")
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (showExportConfirm) {
+                        AlertDialog(
+                            onDismissRequest = { showExportConfirm = false },
+                            title = { Text("Export Passwords as CSV?") },
+                            text = {
+                                Text("Your exported CSV file is Chrome/Firefox compatible and contains readable passwords. Keep it safe and delete it after importing into another browser.")
+                            },
+                            confirmButton = {
+                                Button(
+                                    onClick = {
+                                        showExportConfirm = false
+                                        exportCsvLauncher.launch("fevro-passwords.csv")
+                                    },
+                                    modifier = Modifier.testTag("password_vault_export_confirm")
+                                ) {
+                                    Text("Export CSV")
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { showExportConfirm = false }) {
+                                    Text("Cancel")
+                                }
+                            }
+                        )
                     }
 
                     // Clean Pill Search Bar

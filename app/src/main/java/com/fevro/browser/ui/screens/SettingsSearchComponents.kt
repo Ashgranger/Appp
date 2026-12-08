@@ -79,6 +79,8 @@ internal fun buildSearchableSettings(
     onOpenAddSearchEngineDialog: () -> Unit,
     onOpenPasswordVault: () -> Unit,
     onOpenFeedback: () -> Unit,
+    onOpenCrashReports: () -> Unit = {},
+    onReplayOnboarding: () -> Unit = {},
     onClearCacheOnly: () -> Unit,
     onUpdateFilterListsNow: () -> Unit,
     onOpenAddFilterSubDialog: () -> Unit,
@@ -709,6 +711,28 @@ internal fun buildSearchableSettings(
             onCheckedChange = { v -> onUpdatePreferences { it.copy(webViewDebuggingEnabled = v) } }
         ),
         SettingsSearchResult.Action(
+            id = "crash_reports",
+            title = "Crash Reports & Diagnostics",
+            subtitle = if (diagnostics.crashReportsCount > 0) {
+                "${diagnostics.crashReportsCount} saved report(s) • Inspect, share, or send"
+            } else {
+                "View crash logs, capture diagnostics, and configure automatic reporting"
+            },
+            section = SettingsSection.ADVANCED,
+            keywords = "crash report bug error stacktrace log anr renderer diagnostic freeze",
+            badgeText = if (diagnostics.crashReportsCount > 0) "${diagnostics.crashReportsCount}" else null,
+            onClick = onOpenCrashReports
+        ),
+        SettingsSearchResult.Toggle(
+            id = "crash_reporting_enabled",
+            title = "Capture Crash Reports",
+            subtitle = "Record privacy-redacted app and WebView renderer crashes locally",
+            section = SettingsSection.ADVANCED,
+            keywords = "crash report capture error log stability diagnostics",
+            checked = preferences.crashReportingEnabled,
+            onCheckedChange = { v -> onUpdatePreferences { it.copy(crashReportingEnabled = v) } }
+        ),
+        SettingsSearchResult.Action(
             id = "reset_site_permissions",
             title = "Reset Per-Site Permission Overrides",
             subtitle = "${diagnostics.sitePermissionOverridesCount} site(s) with custom Camera, Mic, JS, Cookie, or Location rules",
@@ -716,6 +740,41 @@ internal fun buildSearchableSettings(
             keywords = "site permissions camera mic microphone location reset overrides",
             badgeText = "${diagnostics.sitePermissionOverridesCount}",
             onClick = onRequestResetSitePermissions
+        ),
+        SettingsSearchResult.Toggle(
+            id = "background_audio_playback",
+            title = "Background Media Playback",
+            subtitle = "Keep audio and videos playing when Fevro is minimized or screen is off",
+            section = SettingsSection.ADVANCED,
+            keywords = "background audio video pip picture in picture media music playback",
+            checked = preferences.backgroundAudioEnabled,
+            onCheckedChange = { v -> onUpdatePreferences { it.copy(backgroundAudioEnabled = v) } }
+        ),
+        SettingsSearchResult.Action(
+            id = "tabs_and_gestures_auto_archive",
+            title = "Tabs & Gestures (Auto-Archive & Swipe)",
+            subtitle = "Auto-archive: ${preferences.tabAutoArchivePeriod.label} • Bar: ${preferences.omniboxPosition.label}",
+            section = SettingsSection.GENERAL,
+            keywords = "tabs gestures auto archive inactive duplicates swipe one handed bottom bar",
+            badgeText = preferences.tabAutoArchivePeriod.label,
+            onClick = onOpenCustomization
+        ),
+        SettingsSearchResult.Action(
+            id = "replay_onboarding",
+            title = "Replay Quick Setup Guide",
+            subtitle = "Revisit default browser, search engine, and one-handed bar layout",
+            section = SettingsSection.ADVANCED,
+            keywords = "onboarding setup guide welcome wizard default browser layout",
+            onClick = onReplayOnboarding
+        ),
+        SettingsSearchResult.Action(
+            id = "about_version",
+            title = "About Fevro Browser",
+            subtitle = "Version ${com.fevro.browser.BuildConfig.VERSION_NAME} (Build ${com.fevro.browser.BuildConfig.VERSION_CODE})",
+            section = SettingsSection.ADVANCED,
+            keywords = "about version build number info data safety fevro",
+            badgeText = "v${com.fevro.browser.BuildConfig.VERSION_NAME}",
+            onClick = { onJumpToSection(SettingsSection.ADVANCED) }
         ),
         SettingsSearchResult.Action(
             id = "reset_all_settings",

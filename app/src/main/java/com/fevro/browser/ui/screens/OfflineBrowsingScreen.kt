@@ -245,14 +245,14 @@ fun OfflineBrowsingScreen(
                     modifier = Modifier.padding(horizontal = 8.dp)
                 ) {
                     Text(
-                        text = if (isOnline) "Connection restored" else stringResource(R.string.offline_title),
+                        text = if (isOnline) stringResource(R.string.offline_banner_reconnected) else stringResource(R.string.offline_title),
                         style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.onBackground,
                         textAlign = TextAlign.Center
                     )
                     Text(
                         text = if (isOnline) {
-                            "Your internet is back. Tap below to finish loading this page."
+                            stringResource(R.string.offline_status_reconnected)
                         } else {
                             stringResource(R.string.offline_subtitle)
                         },

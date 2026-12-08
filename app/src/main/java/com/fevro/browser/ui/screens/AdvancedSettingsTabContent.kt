@@ -12,6 +12,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.BugReport
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material3.Icon
@@ -22,6 +25,7 @@ import androidx.compose.material3.Text
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.fevro.browser.data.BrowserPreferencesState
 import com.fevro.browser.data.MixedContentPolicy
@@ -33,13 +37,17 @@ data class EngineDiagnosticsInfo(
     val downloadsCount: Int,
     val readingListCount: Int,
     val savedPasswordsCount: Int,
-    val lifetimeTrackersBlocked: Long
+    val lifetimeTrackersBlocked: Long,
+    val crashReportsCount: Int = 0,
+    val pendingCrashReportsCount: Int = 0
 )
 
 internal fun LazyListScope.advancedSettingsSection(
     preferences: BrowserPreferencesState,
     diagnostics: EngineDiagnosticsInfo,
     onUpdatePreferences: ((BrowserPreferencesState) -> BrowserPreferencesState) -> Unit,
+    onOpenCrashReports: () -> Unit = {},
+    onReplayOnboarding: () -> Unit = {},
     onRequestResetSitePermissions: () -> Unit,
     onRequestResetAllSettings: () -> Unit
 ) {
@@ -107,6 +115,15 @@ internal fun LazyListScope.advancedSettingsSection(
             tag = "adv_open_external_apps"
         )
     }
+    item {
+        SettingSwitchRow(
+            title = "Background Media Playback",
+            subtitle = "Keep audio and videos playing when you minimize Fevro or lock the screen",
+            checked = preferences.backgroundAudioEnabled,
+            onCheckedChange = { v -> onUpdatePreferences { it.copy(backgroundAudioEnabled = v) } },
+            tag = "adv_background_audio"
+        )
+    }
 
     item { SettingsSectionTitle("Transport & Mixed Content Security") }
     item {
@@ -132,6 +149,78 @@ internal fun LazyListScope.advancedSettingsSection(
             onCheckedChange = { v -> onUpdatePreferences { it.copy(analyticsEnabled = v) } },
             tag = "adv_analytics_enabled"
         )
+    }
+    item {
+        Surface(
+            onClick = onOpenCrashReports,
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("adv_crash_reports_card")
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.BugReport,
+                    contentDescription = null,
+                    tint = if (diagnostics.pendingCrashReportsCount > 0) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    }
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Crash Reports & Diagnostics", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        text = when {
+                            diagnostics.pendingCrashReportsCount > 0 ->
+                                "${diagnostics.pendingCrashReportsCount} unsent report(s) • Review, share, or send"
+                            diagnostics.crashReportsCount > 0 ->
+                                "${diagnostics.crashReportsCount} saved report(s) • Tap to view logs or capture snapshot"
+                            preferences.crashReportingEnabled ->
+                                "No crashes recorded • Tap to manage settings or capture snapshot"
+                            else ->
+                                "Crash capture paused • Tap to enable or review reports"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (diagnostics.crashReportsCount > 0) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = if (diagnostics.pendingCrashReportsCount > 0) {
+                            MaterialTheme.colorScheme.errorContainer
+                        } else {
+                            MaterialTheme.colorScheme.secondaryContainer
+                        }
+                    ) {
+                        Text(
+                            text = "${diagnostics.crashReportsCount}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = if (diagnostics.pendingCrashReportsCount > 0) {
+                                MaterialTheme.colorScheme.onErrorContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSecondaryContainer
+                            },
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+                Icon(
+                    imageVector = Icons.Filled.ChevronRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
     }
     if (com.fevro.browser.BuildConfig.DEBUG) {
         item {
@@ -186,7 +275,45 @@ internal fun LazyListScope.advancedSettingsSection(
         }
     }
 
-    item { SettingsSectionTitle("Reset") }
+    item { SettingsSectionTitle("Setup & Reset") }
+    item {
+        Surface(
+            onClick = onReplayOnboarding,
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("adv_replay_onboarding_card")
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AutoAwesome,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Replay Quick Setup Guide", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        text = "Revisit default browser, search engine, and one-handed bar layout",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Icon(
+                    imageVector = Icons.Filled.ChevronRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
     item {
         OutlinedButton(
             onClick = onRequestResetAllSettings,
@@ -206,7 +333,7 @@ internal fun LazyListScope.advancedSettingsSection(
         }
     }
 
-    item { SettingsSectionTitle("About Fevro & Data Safety") }
+    item { SettingsSectionTitle("About") }
     item {
         Surface(
             shape = RoundedCornerShape(16.dp),
@@ -219,12 +346,36 @@ internal fun LazyListScope.advancedSettingsSection(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Fevro Browser",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.primaryContainer
+                    ) {
+                        Text(
+                            text = "v${com.fevro.browser.BuildConfig.VERSION_NAME} (${com.fevro.browser.BuildConfig.VERSION_CODE})",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                                .testTag("adv_about_version_badge")
+                        )
+                    }
+                }
                 Text(
-                    text = "Fevro Browser • v${com.fevro.browser.BuildConfig.VERSION_NAME}",
-                    style = MaterialTheme.typography.titleSmall
+                    text = "Version ${com.fevro.browser.BuildConfig.VERSION_NAME} • Build ${com.fevro.browser.BuildConfig.VERSION_CODE}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary
                 )
                 Text(
                     text = "Privacy-first Android web browser with Fevro Shield ad blocking, Site Tracker Inspector, Reading Mode, and local encrypted password storage.",

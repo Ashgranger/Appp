@@ -113,6 +113,9 @@ data class SitePermissionEntity(
     val camera: String = SitePermissionPolicy.ASK.name,
     val microphone: String = SitePermissionPolicy.ASK.name,
     val location: String = SitePermissionPolicy.ASK.name,
+    val textZoomPercent: Int = 0, // 0 = inherit global default; 50..200 = per-site override
+    val desktopMode: String = SitePermissionPolicy.DEFAULT.name,
+    val darkMode: String = SitePermissionPolicy.DEFAULT.name,
     val updatedAt: Long = System.currentTimeMillis()
 ) {
     val javascriptPolicy: SitePermissionPolicy
@@ -129,6 +132,10 @@ data class SitePermissionEntity(
         get() = SitePermissionPolicy.fromName(microphone, SitePermissionPolicy.ASK)
     val locationPolicy: SitePermissionPolicy
         get() = SitePermissionPolicy.fromName(location, SitePermissionPolicy.ASK)
+    val desktopModePolicy: SitePermissionPolicy
+        get() = SitePermissionPolicy.fromName(desktopMode, SitePermissionPolicy.DEFAULT)
+    val darkModePolicy: SitePermissionPolicy
+        get() = SitePermissionPolicy.fromName(darkMode, SitePermissionPolicy.DEFAULT)
 
     val hasAnyCustomOverride: Boolean
         get() = javascriptPolicy != SitePermissionPolicy.DEFAULT ||
@@ -137,7 +144,10 @@ data class SitePermissionEntity(
             autoplayPolicy != SitePermissionPolicy.DEFAULT ||
             cameraPolicy != SitePermissionPolicy.ASK ||
             microphonePolicy != SitePermissionPolicy.ASK ||
-            locationPolicy != SitePermissionPolicy.ASK
+            locationPolicy != SitePermissionPolicy.ASK ||
+            textZoomPercent in 50..200 ||
+            desktopModePolicy != SitePermissionPolicy.DEFAULT ||
+            darkModePolicy != SitePermissionPolicy.DEFAULT
 }
 
 @Entity(
@@ -179,7 +189,9 @@ data class PersistedTabEntity(
     val isDesktopMode: Boolean = false,
     val textZoomPercent: Int = 100,
     val parentTabId: String? = null,
-    val isActive: Boolean = false
+    val isActive: Boolean = false,
+    val lastActiveAt: Long = System.currentTimeMillis(),
+    val isArchived: Boolean = false
 )
 
 @Entity(tableName = "search_history")

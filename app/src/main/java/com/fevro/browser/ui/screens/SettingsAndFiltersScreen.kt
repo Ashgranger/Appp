@@ -144,6 +144,8 @@ fun SettingsAndFiltersScreen(
     onOpenDownloads: () -> Unit,
     onOpenPasswordVault: () -> Unit,
     onOpenFeedback: () -> Unit,
+    onOpenCrashReports: () -> Unit = {},
+    onReplayOnboarding: () -> Unit = {},
     onClearCacheOnly: () -> Unit,
     onClearAllBrowsingData: () -> Unit,
     onResetAllSitePermissions: () -> Unit,
@@ -207,6 +209,8 @@ fun SettingsAndFiltersScreen(
                 onOpenAddSearchEngineDialog = { showAddEngineDialog = true },
                 onOpenPasswordVault = onOpenPasswordVault,
                 onOpenFeedback = onOpenFeedback,
+                onOpenCrashReports = onOpenCrashReports,
+                onReplayOnboarding = onReplayOnboarding,
                 onClearCacheOnly = onClearCacheOnly,
                 onUpdateFilterListsNow = onUpdateFilterListsNow,
                 onOpenAddFilterSubDialog = { showAddFilterSubDialog = true },
@@ -1031,6 +1035,22 @@ fun SettingsAndFiltersScreen(
                                 Text("Send Quick Feedback")
                             }
                         }
+                        item {
+                            OutlinedButton(
+                                onClick = onOpenCrashReports,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("settings_crash_reports_button")
+                            ) {
+                                Text(
+                                    if (diagnostics.pendingCrashReportsCount > 0) {
+                                        "Crash Reports (${diagnostics.pendingCrashReportsCount} pending)"
+                                    } else {
+                                        "Crash Reports & Diagnostics"
+                                    }
+                                )
+                            }
+                        }
                     }
 
                     SettingsSection.ENGINE -> {
@@ -1803,6 +1823,8 @@ fun SettingsAndFiltersScreen(
                             preferences = preferences,
                             diagnostics = diagnostics,
                             onUpdatePreferences = onUpdatePreferences,
+                            onOpenCrashReports = onOpenCrashReports,
+                            onReplayOnboarding = onReplayOnboarding,
                             onRequestResetSitePermissions = { showResetSitePermsConfirm = true },
                             onRequestResetAllSettings = { showResetAllSettingsConfirm = true }
                         )

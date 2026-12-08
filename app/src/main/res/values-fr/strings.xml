@@ -29,4 +29,22 @@
     <string name="shortcut_incognito_long">Ouvrir un onglet privé</string>
     <string name="shortcut_reading_list_short">Liste de lecture</string>
     <string name="shortcut_reading_list_long">Ouvrir la liste de lecture hors ligne</string>
+    <string name="offline_title">Vous êtes hors ligne</string>
+    <string name="offline_subtitle">Vérifiez votre Wi-Fi ou vos données mobiles. Fevro chargera automatiquement cette page dès la reconnexion.</string>
+    <string name="offline_status_waiting">Hors ligne \u2022 Rechargement automatique</string>
+    <string name="offline_status_checking">Vérification de la connexion\u2026</string>
+    <string name="offline_status_reconnected">De retour en ligne \u2022 Prêt à naviguer</string>
+    <string name="offline_network_settings">Paramètres réseau</string>
+    <string name="offline_try_again">Réessayer</string>
+    <string name="offline_load_page_now">Charger la page</string>
+    <string name="offline_banner_message">Aucune connexion Internet</string>
+    <string name="offline_banner_reconnected">De retour en ligne</string>
+    <string name="offline_read_saved_title">Lire hors ligne</string>
+    <string name="offline_game_title">Fevro Hop</string>
+    <string name="offline_game_subtitle">Touchez pour sauter par-dessus les obstacles en attendant</string>
+    <string name="feedback_title">Envoyer un avis</string>
+    <string name="feedback_subtitle_cloud">Sans connexion \u2022 Envoyé directement à l\'équipe Fevro</string>
+    <string name="feedback_submit_cta">Envoyer l\'avis</string>
+    <string name="feedback_sending">Envoi en cours\u2026</string>
+    <string name="feedback_recent_title">Vos avis récents</string>
 </resources>

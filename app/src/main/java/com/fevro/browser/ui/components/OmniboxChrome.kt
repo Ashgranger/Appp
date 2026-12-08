@@ -1,6 +1,7 @@
 package com.fevro.browser.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -31,6 +32,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -63,6 +65,7 @@ import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.Mic
@@ -94,7 +97,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
@@ -111,7 +116,9 @@ import com.fevro.browser.R
 import com.fevro.browser.data.OmniboxPosition
 import com.fevro.browser.data.SearchQueryHistoryEntity
 import com.fevro.browser.data.ToolbarShortcutAction
+import com.fevro.browser.engine.OmniboxSuggestionRanker
 import com.fevro.browser.localization.LocalAppStrings
+import com.fevro.browser.ui.theme.LocalIsDarkTheme
 import com.fevro.browser.ui.theme.MonoCodeStyle
 import com.fevro.browser.ui.theme.ShieldEmerald
 import com.fevro.browser.ui.theme.WarningAmber
@@ -147,6 +154,7 @@ fun BrowserOmniboxBar(
     onFindQueryChange: (String) -> Unit,
     onFindNext: (Boolean) -> Unit,
     onCloseFind: () -> Unit,
+    onSwitchMode: (incognito: Boolean) -> Unit = {},
     onSwipeSwitchTab: (Int) -> Unit = {},
     swipeTabsEnabled: Boolean = true,
     swipeUpUrlBarForTabs: Boolean = true,
@@ -534,8 +542,22 @@ fun BrowserOmniboxBar(
                             )
                         }
                     }
+                } else if (!isBottom) {
+                    // Clean Start Page Top Bar: Segmented Browse/Private pill + Tab counter pill + Menu
+                    StartPageTopHeaderBar(
+                        isIncognito = tab.isIncognito,
+                        tabCount = tabCount,
+                        activeTabGroup = activeTabGroup,
+                        swipeTabsEnabled = swipeTabsEnabled,
+                        swipeThresholdPx = swipeThresholdPx,
+                        onSwitchMode = onSwitchMode,
+                        onTabSwitcherClick = onTabSwitcherClick,
+                        onTabSwitcherLongClick = onTabSwitcherLongClick,
+                        onMenuClick = onMenuClick,
+                        onSwipeSwitchTab = onSwipeSwitchTab
+                    )
                 } else {
-                    // Slim single navigation row on Start Page (48dp height, zero wasted margin)
+                    // Slim single navigation row on Start Page when Bottom Bar is selected
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -694,7 +716,7 @@ fun BrowserOmniboxBar(
                     }
                 }
 
-                if (!isBottom) {
+                if (!isBottom && !tab.isStartPage) {
                     if (animatedProgress > 0.01f) {
                         Box(
                             modifier = Modifier
@@ -717,6 +739,244 @@ fun BrowserOmniboxBar(
                     }
                 }
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun StartPageTopHeaderBar(
+    isIncognito: Boolean,
+    tabCount: Int,
+    activeTabGroup: TabGroup?,
+    swipeTabsEnabled: Boolean,
+    swipeThresholdPx: Float,
+    onSwitchMode: (incognito: Boolean) -> Unit,
+    onTabSwitcherClick: () -> Unit,
+    onTabSwitcherLongClick: () -> Unit,
+    onMenuClick: () -> Unit,
+    onSwipeSwitchTab: (Int) -> Unit
+) {
+    val strings = LocalAppStrings.current
+    val isDark = LocalIsDarkTheme.current
+    val groupAccent = activeTabGroup?.color?.color
+    val pillContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+    val pillBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.45f else 0.7f)
+    val tabCounterColor = when {
+        groupAccent != null -> groupAccent
+        isIncognito -> MaterialTheme.colorScheme.primary
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+
+    Box(
+        modifier = Modifier.fillMaxWidth(),
+        contentAlignment = Alignment.Center
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 640.dp)
+                .pointerInput(tabCount, swipeTabsEnabled) {
+                    if (!swipeTabsEnabled || tabCount <= 1) return@pointerInput
+                    var totalX = 0f
+                    var totalY = 0f
+                    var triggered = false
+                    detectDragGestures(
+                        onDragStart = {
+                            totalX = 0f
+                            totalY = 0f
+                            triggered = false
+                        },
+                        onDrag = { _, dragAmount ->
+                            totalX += dragAmount.x
+                            totalY += dragAmount.y
+                            if (!triggered) {
+                                val absX = kotlin.math.abs(totalX)
+                                val absY = kotlin.math.abs(totalY)
+                                if (absX >= swipeThresholdPx && absX > absY * 1.25f) {
+                                    triggered = true
+                                    onSwipeSwitchTab(if (totalX < 0f) 1 else -1)
+                                }
+                            }
+                        }
+                    )
+                }
+                .padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // Segmented Browse / Private Pill Switcher
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = pillContainerColor,
+                border = BorderStroke(0.75.dp, pillBorderColor),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(46.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    StartPageTopModeSegment(
+                        icon = Icons.Rounded.Explore,
+                        label = strings.browseMode,
+                        selected = !isIncognito,
+                        isPrivateSegment = false,
+                        onClick = { if (isIncognito) onSwitchMode(false) },
+                        tag = "start_mode_standard",
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                    )
+                    StartPageTopModeSegment(
+                        icon = Icons.Rounded.VisibilityOff,
+                        label = strings.privateMode,
+                        selected = isIncognito,
+                        isPrivateSegment = true,
+                        onClick = { if (!isIncognito) onSwitchMode(true) },
+                        tag = "start_mode_incognito",
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                    )
+                }
+            }
+
+            // Rounded Tab Counter Pill (Tap opens tabs, long-press opens new tab)
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = groupAccent?.copy(alpha = 0.16f) ?: pillContainerColor,
+                border = BorderStroke(
+                    width = 0.75.dp,
+                    color = groupAccent?.copy(alpha = 0.6f) ?: pillBorderColor
+                ),
+                modifier = Modifier
+                    .height(46.dp)
+                    .clip(RoundedCornerShape(50))
+                    .combinedClickable(
+                        onClick = onTabSwitcherClick,
+                        onLongClick = onTabSwitcherLongClick
+                    )
+                    .testTag("tab_switcher_button")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(17.dp)
+                            .border(
+                                width = 1.7.dp,
+                                color = tabCounterColor,
+                                shape = RoundedCornerShape(4.5.dp)
+                            )
+                    )
+                    Text(
+                        text = if (tabCount > 99) "∞" else tabCount.toString(),
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = tabCounterColor,
+                        maxLines = 1
+                    )
+                    if (groupAccent != null) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(groupAccent)
+                                .testTag("tab_switcher_group_dot")
+                        )
+                    }
+                }
+            }
+
+            // Tools & Settings Overflow Menu
+            IconButton(
+                onClick = onMenuClick,
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("tools_menu_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.MoreVert,
+                    contentDescription = "Browser tools and settings",
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StartPageTopModeSegment(
+    icon: ImageVector,
+    label: String,
+    selected: Boolean,
+    isPrivateSegment: Boolean,
+    onClick: () -> Unit,
+    tag: String,
+    modifier: Modifier = Modifier
+) {
+    val isDark = LocalIsDarkTheme.current
+    val targetBg = when {
+        !selected -> Color.Transparent
+        isPrivateSegment -> MaterialTheme.colorScheme.primary
+        isDark -> MaterialTheme.colorScheme.onSurface
+        else -> MaterialTheme.colorScheme.surface
+    }
+    val targetContent = when {
+        !selected -> MaterialTheme.colorScheme.onSurfaceVariant
+        isPrivateSegment -> MaterialTheme.colorScheme.onPrimary
+        isDark -> MaterialTheme.colorScheme.surfaceContainerLowest
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+    val bgColor by animateColorAsState(
+        targetValue = targetBg,
+        animationSpec = tween(180),
+        label = "start_top_mode_bg_$tag"
+    )
+    val contentColor by animateColorAsState(
+        targetValue = targetContent,
+        animationSpec = tween(180),
+        label = "start_top_mode_fg_$tag"
+    )
+
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(50),
+        color = bgColor,
+        shadowElevation = if (selected && !isDark) 1.5.dp else 0.dp,
+        modifier = modifier.testTag(tag)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = contentColor,
+                modifier = Modifier.size(18.dp)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                ),
+                color = contentColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                softWrap = false
+            )
         }
     }
 }
@@ -799,6 +1059,7 @@ fun FindInPageStrip(
 fun OmniboxSearchOverlay(
     query: String,
     suggestions: List<OmniboxSuggestion>,
+    inlineCompletion: String? = null,
     isLoadingRemoteSuggestions: Boolean,
     liveSuggestionsEnabled: Boolean,
     instantAnswer: String?,
@@ -829,13 +1090,6 @@ fun OmniboxSearchOverlay(
         if (rawClipboardText.isNotEmpty() && !dismissedClipboardLocally && rawClipboardText !in consumedClipboardUrls) {
             rawClipboardText
         } else ""
-    }
-    DisposableEffect(clipboardText) {
-        onDispose {
-            if (clipboardText.isNotEmpty()) {
-                onConsumeClipboardUrl(clipboardText)
-            }
-        }
     }
     var selectedEngineId by remember(activeSearchEngine.id) { mutableStateOf(activeSearchEngine.id) }
     var textFieldValue by remember {
@@ -1167,53 +1421,58 @@ fun OmniboxSearchOverlay(
                     }
                 }
 
-                // Chrome / Firefox-inspired "Switch to Open Tab" Cards
-                if (matchingOpenTabs.isNotEmpty()) {
-                    items(matchingOpenTabs, key = { "open_tab_${it.id}" }) { openTab ->
+                // Inline Domain Autocomplete Pill (e.g. typing "git" -> "github.com")
+                if (!inlineCompletion.isNullOrBlank() && textFieldValue.text.isNotBlank()) {
+                    item(key = "inline_autocomplete_chip") {
                         Surface(
-                            onClick = { onSwitchToOpenTab(openTab.id) },
-                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f),
+                            onClick = { onSubmit(inlineCompletion, selectedEngineId) },
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 4.dp)
-                                .testTag("omnibox_switch_tab_${openTab.id}")
+                                .padding(horizontal = 14.dp, vertical = 5.dp)
+                                .testTag("omnibox_inline_completion_chip")
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Filled.Tab,
+                                    imageVector = Icons.Filled.Public,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(20.dp)
+                                    modifier = Modifier.size(18.dp)
                                 )
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = openTab.title,
-                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        text = "Quick Go",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary
                                     )
                                     Text(
-                                        text = openTab.displayHost,
-                                        style = MonoCodeStyle,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        text = inlineCompletion,
+                                        style = MonoCodeStyle.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.onSurface,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                                Surface(
-                                    shape = RoundedCornerShape(50),
-                                    color = MaterialTheme.colorScheme.primary
+                                IconButton(
+                                    onClick = {
+                                        textFieldValue = TextFieldValue(inlineCompletion, TextRange(inlineCompletion.length))
+                                        onQueryChange(inlineCompletion, selectedEngineId)
+                                    },
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .testTag("omnibox_inline_fill_button")
                                 ) {
-                                    Text(
-                                        text = "Switch Tab",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                        color = MaterialTheme.colorScheme.onPrimary,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                    Icon(
+                                        imageVector = Icons.Filled.NorthWest,
+                                        contentDescription = "Complete address",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(17.dp)
                                     )
                                 }
                             }
@@ -1221,9 +1480,12 @@ fun OmniboxSearchOverlay(
                     }
                 }
 
-                // One-Time Clipboard Quick Paste Chip
+                // Clipboard Quick Paste & Go / Paste & Search Chip
                 if (clipboardText.isNotEmpty() && clipboardText != query) {
                     item(key = "clipboard_paste") {
+                        val isClipboardUrl = remember(clipboardText) {
+                            OmniboxSuggestionRanker.looksLikeUrl(clipboardText)
+                        }
                         Surface(
                             onClick = {
                                 dismissedClipboardLocally = true
@@ -1231,6 +1493,7 @@ fun OmniboxSearchOverlay(
                                 onSubmit(clipboardText, selectedEngineId)
                             },
                             color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                            border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)),
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1249,8 +1512,8 @@ fun OmniboxSearchOverlay(
                                 )
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "Link from clipboard",
-                                        style = MaterialTheme.typography.labelMedium,
+                                        text = if (isClipboardUrl) "Paste & Go" else "Paste & Search",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                         color = MaterialTheme.colorScheme.primary
                                     )
                                     Text(
@@ -1259,6 +1522,23 @@ fun OmniboxSearchOverlay(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                                Surface(
+                                    onClick = {
+                                        textFieldValue = TextFieldValue(clipboardText, TextRange(clipboardText.length))
+                                        onQueryChange(clipboardText, selectedEngineId)
+                                        dismissedClipboardLocally = true
+                                    },
+                                    shape = RoundedCornerShape(50),
+                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
+                                    modifier = Modifier.testTag("clipboard_paste_edit_chip")
+                                ) {
+                                    Text(
+                                        text = "Paste",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                                     )
                                 }
                                 IconButton(
@@ -1270,7 +1550,7 @@ fun OmniboxSearchOverlay(
                                 ) {
                                     Icon(
                                         imageVector = Icons.Filled.Close,
-                                        contentDescription = "Dismiss clipboard link",
+                                        contentDescription = "Dismiss clipboard chip",
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.size(16.dp)
                                     )
@@ -1403,21 +1683,23 @@ fun OmniboxSearchOverlay(
                     }
                 }
 
-                items(suggestions, key = { "${it.kind}_${it.url.ifBlank { it.title }}" }) { item ->
+                items(suggestions, key = { "${it.kind}_${it.tabId ?: ""}_${it.url.ifBlank { it.title }}" }) { item ->
                     val isQuerySuggestion = item.kind == SuggestionKind.WEB_SEARCH || item.kind == SuggestionKind.MOST_SEARCHED
+                    val isOpenTab = item.kind == SuggestionKind.OPEN_TAB && !item.tabId.isNullOrBlank()
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable {
-                                if (isQuerySuggestion) {
-                                    onSubmit(item.title, selectedEngineId)
-                                } else {
-                                    onSuggestionClick(item.url)
+                                when {
+                                    isOpenTab -> onSwitchToOpenTab(item.tabId!!)
+                                    isQuerySuggestion -> onSubmit(item.title, selectedEngineId)
+                                    else -> onSuggestionClick(item.url)
                                 }
                             }
                             .padding(horizontal = 16.dp, vertical = 12.dp)
                             .testTag(
                                 when (item.kind) {
+                                    SuggestionKind.OPEN_TAB -> "omnibox_switch_tab_${item.tabId}"
                                     SuggestionKind.MOST_SEARCHED -> "omnibox_most_searched_suggestion"
                                     SuggestionKind.WEB_SEARCH -> "omnibox_web_suggestion"
                                     else -> "omnibox_local_suggestion"
@@ -1428,6 +1710,7 @@ fun OmniboxSearchOverlay(
                     ) {
                         Icon(
                             imageVector = when (item.kind) {
+                                SuggestionKind.OPEN_TAB -> Icons.Filled.Tab
                                 SuggestionKind.MOST_SEARCHED -> Icons.Rounded.TrendingUp
                                 SuggestionKind.BOOKMARK -> Icons.Filled.Bookmark
                                 SuggestionKind.HISTORY -> Icons.Filled.History
@@ -1435,6 +1718,7 @@ fun OmniboxSearchOverlay(
                             },
                             contentDescription = null,
                             tint = when (item.kind) {
+                                SuggestionKind.OPEN_TAB -> MaterialTheme.colorScheme.primary
                                 SuggestionKind.MOST_SEARCHED -> MaterialTheme.colorScheme.primary
                                 SuggestionKind.BOOKMARK -> MaterialTheme.colorScheme.primary
                                 SuggestionKind.WEB_SEARCH -> MaterialTheme.colorScheme.secondary
@@ -1443,16 +1727,58 @@ fun OmniboxSearchOverlay(
                             modifier = Modifier.size(20.dp)
                         )
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = item.title,
-                                style = MaterialTheme.typography.bodyMedium.copy(
-                                    fontWeight = if (isQuerySuggestion) FontWeight.Medium else FontWeight.Normal
-                                ),
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = item.title,
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontWeight = if (isQuerySuggestion || isOpenTab) FontWeight.Medium else FontWeight.Normal
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                val badgeLabel = when (item.kind) {
+                                    SuggestionKind.OPEN_TAB -> "Open tab"
+                                    SuggestionKind.BOOKMARK -> "Bookmark"
+                                    SuggestionKind.HISTORY -> "History"
+                                    else -> null
+                                }
+                                if (badgeLabel != null) {
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = if (isOpenTab) {
+                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                                        }
+                                    ) {
+                                        Text(
+                                            text = badgeLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (isOpenTab) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                            }
                             when (item.kind) {
+                                SuggestionKind.OPEN_TAB -> {
+                                    Text(
+                                        text = "Switch to tab • ${OmniboxSuggestionRanker.extractHost(item.url).ifBlank { item.url }}",
+                                        style = MonoCodeStyle,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                                 SuggestionKind.MOST_SEARCHED -> {
                                     Text(
                                         text = "Most searched",
@@ -1482,20 +1808,34 @@ fun OmniboxSearchOverlay(
                                 }
                             }
                         }
-                        IconButton(
-                            onClick = {
-                                val insertText = if (isQuerySuggestion) "${item.title} " else item.url
-                                textFieldValue = TextFieldValue(insertText, TextRange(insertText.length))
-                                onQueryChange(insertText, selectedEngineId)
-                            },
-                            modifier = Modifier.size(36.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.NorthWest,
-                                contentDescription = if (isQuerySuggestion) "Refine search query" else "Insert URL into search box",
-                                modifier = Modifier.size(18.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                        if (isOpenTab) {
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                            ) {
+                                Text(
+                                    text = "Switch",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
+                        } else {
+                            IconButton(
+                                onClick = {
+                                    val insertText = if (isQuerySuggestion) "${item.title} " else item.url
+                                    textFieldValue = TextFieldValue(insertText, TextRange(insertText.length))
+                                    onQueryChange(insertText, selectedEngineId)
+                                },
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.NorthWest,
+                                    contentDescription = if (isQuerySuggestion) "Refine search query" else "Insert URL into search box",
+                                    modifier = Modifier.size(18.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                     }
                 }

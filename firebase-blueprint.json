@@ -29,12 +29,87 @@
         }
       },
       "required": ["rating", "category", "message", "appVersion", "createdAt"]
+    },
+    "CloudCrashReport": {
+      "title": "CloudCrashReport",
+      "description": "Privacy-sanitized Fevro browser crash or diagnostic report stored in a write-only Firestore drop-box.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": ["APP_CRASH", "RENDERER_CRASH", "ANR", "NON_FATAL", "DIAGNOSTIC"],
+          "description": "Crash or diagnostic classification."
+        },
+        "exceptionClass": {
+          "type": "string",
+          "description": "Sanitized exception class or crash title (1 to 200 characters)."
+        },
+        "message": {
+          "type": "string",
+          "description": "Privacy-redacted crash summary message (0 to 1000 characters)."
+        },
+        "stackTrace": {
+          "type": "string",
+          "description": "Privacy-redacted stack trace or diagnostic summary (1 to 12000 characters)."
+        },
+        "threadName": {
+          "type": "string",
+          "description": "Thread where the crash occurred (1 to 128 characters)."
+        },
+        "screenContext": {
+          "type": "string",
+          "description": "Last active screen/overlay identifier, never URLs or Incognito data (1 to 64 characters)."
+        },
+        "appVersion": {
+          "type": "string",
+          "description": "Installed Fevro app version name (1 to 32 characters)."
+        },
+        "appVersionCode": {
+          "type": "integer",
+          "description": "Installed Fevro app version code (>= 1)."
+        },
+        "androidVersion": {
+          "type": "string",
+          "description": "Android OS version and API level (1 to 64 characters)."
+        },
+        "deviceModel": {
+          "type": "string",
+          "description": "Device manufacturer and model (1 to 96 characters)."
+        },
+        "userNote": {
+          "type": "string",
+          "description": "Optional user description of what happened (0 to 1000 characters)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "kind",
+        "exceptionClass",
+        "message",
+        "stackTrace",
+        "threadName",
+        "screenContext",
+        "appVersion",
+        "appVersionCode",
+        "androidVersion",
+        "deviceModel",
+        "userNote",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
     "/feedback/{feedbackId}": {
       "schema": { "$ref": "#/entities/CloudFeedback" },
       "description": "Write-only drop-box for Fevro browser feedback (no sign-in required; all client reads, updates, and deletes are denied)."
+    },
+    "/crashReports/{reportId}": {
+      "schema": { "$ref": "#/entities/CloudCrashReport" },
+      "description": "Write-only drop-box for privacy-sanitized Fevro browser crash reports (no sign-in required; all client reads, updates, and deletes are denied)."
     }
   }
 }

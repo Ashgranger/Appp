@@ -29,4 +29,22 @@
     <string name="shortcut_incognito_long">Abrir una pestaña privada</string>
     <string name="shortcut_reading_list_short">Lista de lectura</string>
     <string name="shortcut_reading_list_long">Abrir lista de lectura sin conexión</string>
+    <string name="offline_title">Sin conexión</string>
+    <string name="offline_subtitle">Revisa tu Wi-Fi o datos móviles. Fevro cargará esta página automáticamente cuando vuelvas a conectarte.</string>
+    <string name="offline_status_waiting">Sin conexión \u2022 Recarga automática al reconectar</string>
+    <string name="offline_status_checking">Comprobando conexión\u2026</string>
+    <string name="offline_status_reconnected">De nuevo en línea \u2022 Listo para navegar</string>
+    <string name="offline_network_settings">Ajustes de red</string>
+    <string name="offline_try_again">Reintentar</string>
+    <string name="offline_load_page_now">Cargar página ahora</string>
+    <string name="offline_banner_message">Sin conexión a internet</string>
+    <string name="offline_banner_reconnected">Conexión restaurada</string>
+    <string name="offline_read_saved_title">Leer sin conexión</string>
+    <string name="offline_game_title">Fevro Hop</string>
+    <string name="offline_game_subtitle">Toca para saltar obstáculos mientras esperas</string>
+    <string name="feedback_title">Enviar comentarios</string>
+    <string name="feedback_subtitle_cloud">Sin iniciar sesión \u2022 Directo al equipo de Fevro</string>
+    <string name="feedback_submit_cta">Enviar comentarios</string>
+    <string name="feedback_sending">Enviando\u2026</string>
+    <string name="feedback_recent_title">Tus comentarios recientes</string>
 </resources>

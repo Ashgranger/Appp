@@ -29,4 +29,22 @@
     <string name="shortcut_incognito_long">시크릿 탭 열기</string>
     <string name="shortcut_reading_list_short">읽기 목록</string>
     <string name="shortcut_reading_list_long">오프라인 읽기 목록 열기</string>
+    <string name="offline_title">오프라인 상태입니다</string>
+    <string name="offline_subtitle">Wi-Fi 또는 모바일 데이터를 확인하세요. 다시 연결되면 Fevro가 페이지를 자동으로 불러옵니다.</string>
+    <string name="offline_status_waiting">오프라인 \u2022 연결 시 자동 새로고침</string>
+    <string name="offline_status_checking">연결 확인 중\u2026</string>
+    <string name="offline_status_reconnected">다시 온라인 \u2022 탐색 준비 완료</string>
+    <string name="offline_network_settings">네트워크 설정</string>
+    <string name="offline_try_again">다시 시도</string>
+    <string name="offline_load_page_now">지금 페이지 불러오기</string>
+    <string name="offline_banner_message">인터넷에 연결되어 있지 않음</string>
+    <string name="offline_banner_reconnected">다시 온라인 상태</string>
+    <string name="offline_read_saved_title">오프라인으로 읽기</string>
+    <string name="offline_game_title">Fevro Hop</string>
+    <string name="offline_game_subtitle">기다리는 동안 탭해서 장애물을 뛰어넘으세요</string>
+    <string name="feedback_title">피드백 보내기</string>
+    <string name="feedback_subtitle_cloud">로그인 불필요 \u2022 Fevro 팀에 바로 전달됩니다</string>
+    <string name="feedback_submit_cta">피드백 보내기</string>
+    <string name="feedback_sending">전송 중\u2026</string>
+    <string name="feedback_recent_title">최근 보낸 피드백</string>
 </resources>

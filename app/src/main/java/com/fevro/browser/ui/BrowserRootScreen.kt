@@ -17,9 +17,12 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -51,7 +54,9 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.GppBad
+import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Warning
@@ -86,6 +91,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -108,11 +114,14 @@ import com.fevro.browser.ui.components.BrowserOmniboxBar
 import com.fevro.browser.ui.components.NetworkStatusBanner
 import com.fevro.browser.ui.components.OmniboxSearchOverlay
 import com.fevro.browser.ui.components.WebViewViewportWithRefreshAndProgress
+import com.fevro.browser.ui.screens.CrashRecoveryDialog
+import com.fevro.browser.ui.screens.CrashReportsScreen
 import com.fevro.browser.ui.screens.CustomizationScreen
 import com.fevro.browser.ui.screens.DownloadsScreen
 import com.fevro.browser.ui.screens.EngineDiagnosticsInfo
 import com.fevro.browser.ui.screens.LibraryAndDownloadsScreen
 import com.fevro.browser.ui.screens.OfflineBrowsingScreen
+import com.fevro.browser.ui.screens.OnboardingScreen
 import com.fevro.browser.ui.screens.PasswordVaultScreen
 import com.fevro.browser.ui.screens.ReaderViewOverlay
 import com.fevro.browser.ui.screens.ReadingListScreen
@@ -148,7 +157,8 @@ import java.io.File
 @Composable
 fun BrowserRootScreen(
     viewModel: BrowserViewModel,
-    isInPictureInPictureMode: Boolean = false
+    isInPictureInPictureMode: Boolean = false,
+    onEnterPictureInPicture: () -> Unit = {}
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val fullscreenPair by viewModel.fullscreenCustomView.collectAsStateWithLifecycle()
@@ -446,6 +456,7 @@ fun BrowserRootScreen(
         ActiveOverlay.CUSTOMIZATION -> "customization"
         ActiveOverlay.SETTINGS -> "settings"
         ActiveOverlay.SITE_TRACKER_INSPECTOR -> "site_tracker_inspector"
+        ActiveOverlay.CRASH_REPORTS -> "crash_reports"
     }
     LaunchedEffect(currentScreenName) {
         viewModel.recordScreenView(currentScreenName)
@@ -495,16 +506,18 @@ fun BrowserRootScreen(
     )
     val visibleTabCount = if (activeTab.isIncognito) state.incognitoTabs.size else state.normalTabs.size
 
-    // Fast, subtle browser tab switch fade (zero bounce or zoom)
+    // Smooth directional slide + fade for tab switching
     val tabTransitionProgress = remember { Animatable(1f) }
     var lastRenderedTabId by remember { mutableStateOf(activeTab.id) }
+    var activeTransitionDir by remember { mutableStateOf(0) }
     LaunchedEffect(activeTab.id) {
         if (lastRenderedTabId != activeTab.id) {
             lastRenderedTabId = activeTab.id
+            activeTransitionDir = state.tabTransitionDirection
             tabTransitionProgress.snapTo(0f)
             tabTransitionProgress.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(durationMillis = 110)
+                animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing)
             )
         }
     }
@@ -518,6 +531,13 @@ fun BrowserRootScreen(
         runCatching {
             context.startActivity(Intent.createChooser(sendIntent, "Share via"))
         }
+    }
+
+    // Handle quick "Share" action triggered from WebView text selection floating toolbar
+    LaunchedEffect(state.pendingShareText) {
+        val shared = state.pendingShareText ?: return@LaunchedEffect
+        shareUrl(shared)
+        viewModel.consumePendingShareText()
     }
 
     val omniboxBarContent: @Composable () -> Unit = {
@@ -544,6 +564,7 @@ fun BrowserRootScreen(
             onFindQueryChange = { viewModel.updateFindInPageQuery(it) },
             onFindNext = { viewModel.findNextMatch(it) },
             onCloseFind = { viewModel.closeFindInPage() },
+            onSwitchMode = { incognito -> viewModel.switchBrowsingMode(incognito) },
             onSwipeSwitchTab = { dir -> viewModel.swipeSwitchTab(dir) },
             swipeTabsEnabled = state.preferences.swipeTabsEnabled,
             swipeUpUrlBarForTabs = state.preferences.swipeUpUrlBarForTabs,
@@ -605,13 +626,15 @@ fun BrowserRootScreen(
                     .then(if (topSafeInset && !activeTab.isStartPage) Modifier.statusBarsPadding() else Modifier)
                     .then(if (bottomSafeInset) Modifier.navigationBarsPadding() else Modifier)
             ) {
+                val slidePx = with(LocalDensity.current) { 28.dp.toPx() }
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer {
                             val p = tabTransitionProgress.value
                             if (p < 0.999f) {
-                                alpha = 0.72f + 0.28f * p
+                                alpha = 0.65f + 0.35f * p
+                                translationX = activeTransitionDir * (1f - p) * slidePx
                             }
                         }
                 ) {
@@ -668,7 +691,8 @@ fun BrowserRootScreen(
                                 onOpenSettings = { viewModel.openSettings(SettingsSection.GENERAL) },
                                 isOnline = state.isOnline,
                                 onOpenNetworkSettings = { openDeviceNetworkSettings(context) },
-                                applyTopStatusBarPadding = topSafeInset
+                                applyTopStatusBarPadding = topSafeInset,
+                                showTopModeBar = isBottomBar
                             )
                         }
                         activeTab.hasError && activeTab.isSafeBrowsingWarning -> {
@@ -756,6 +780,117 @@ fun BrowserRootScreen(
                         .padding(horizontal = 16.dp, vertical = 10.dp)
                 )
 
+                // Floating PiP + Background Audio Quick Pill when video or media is playing
+                val showMediaQuickPill = !isInPictureInPictureMode &&
+                    state.activeOverlay == ActiveOverlay.NONE &&
+                    !activeTab.isStartPage &&
+                    !activeTab.hasError &&
+                    state.activeMediaTabId == activeTab.id &&
+                    (state.isWebMediaPlaying || state.isWebVideoPlaying) &&
+                    state.dismissedMediaPillTabId != activeTab.id &&
+                    !showAutofillBar &&
+                    parentTabForReturn == null
+
+                AnimatedVisibility(
+                    visible = showMediaQuickPill,
+                    enter = slideInVertically(tween(180, easing = FastOutSlowInEasing)) { it / 2 } + fadeIn(tween(160)),
+                    exit = slideOutVertically(tween(140)) { it / 2 } + fadeOut(tween(120)),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .then(if (!isBottomBar) Modifier.navigationBarsPadding() else Modifier)
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        shadowElevation = 6.dp,
+                        modifier = Modifier.testTag("media_quick_control_pill")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (state.isWebVideoPlaying) {
+                                Surface(
+                                    onClick = onEnterPictureInPicture,
+                                    shape = RoundedCornerShape(50),
+                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                    modifier = Modifier.testTag("media_pill_pip_button")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.PictureInPictureAlt,
+                                            contentDescription = "Enter Picture-in-Picture",
+                                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = "PiP",
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                                        )
+                                    }
+                                }
+                            }
+                            Surface(
+                                onClick = { viewModel.toggleBackgroundAudio() },
+                                shape = RoundedCornerShape(50),
+                                color = if (state.preferences.backgroundAudioEnabled) {
+                                    MaterialTheme.colorScheme.secondaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant
+                                },
+                                modifier = Modifier.testTag("media_pill_bg_audio_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Headphones,
+                                        contentDescription = "Toggle background audio",
+                                        tint = if (state.preferences.backgroundAudioEnabled) {
+                                            MaterialTheme.colorScheme.onSecondaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = if (state.preferences.backgroundAudioEnabled) "Bg Audio On" else "Bg Audio Off",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = if (state.preferences.backgroundAudioEnabled) {
+                                            MaterialTheme.colorScheme.onSecondaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        }
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = { viewModel.dismissMediaPillForActiveTab() },
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .testTag("media_pill_dismiss_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Hide media controls",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
                 // Floating One-Tap "Back to Main Tab" Pill when a popup or link opened a new tab
                 AnimatedVisibility(
                     visible = parentTabForReturn != null && !activeTab.isPopupReturnDismissed && !showAutofillBar,
@@ -777,11 +912,13 @@ fun BrowserRootScreen(
             }
         }
 
-        // Fast, simple cross-fade for full-screen overlays
+        // Smooth, consistent transition for full-screen overlays
         AnimatedContent(
             targetState = state.activeOverlay,
             transitionSpec = {
-                fadeIn(tween(130)).togetherWith(fadeOut(tween(100)))
+                (fadeIn(tween(180, easing = FastOutSlowInEasing)) +
+                    slideInVertically(tween(180, easing = FastOutSlowInEasing)) { it / 24 })
+                    .togetherWith(fadeOut(tween(130, easing = FastOutSlowInEasing)))
             },
             label = "overlay_transition"
         ) { overlay ->
@@ -790,6 +927,7 @@ fun BrowserRootScreen(
                 OmniboxSearchOverlay(
                     query = state.omniboxQuery,
                     suggestions = state.omniboxSuggestions,
+                    inlineCompletion = state.omniboxInlineCompletion,
                     isLoadingRemoteSuggestions = state.isLoadingRemoteSuggestions,
                     liveSuggestionsEnabled = state.preferences.searchSuggestionsEnabled,
                     instantAnswer = state.omniboxInstantAnswer,
@@ -815,6 +953,7 @@ fun BrowserRootScreen(
             ActiveOverlay.TAB_SWITCHER -> {
                 TabSwitcherScreen(
                     tabs = state.tabs,
+                    archivedTabs = state.archivedTabs,
                     tabGroups = state.tabGroups,
                     activeTabId = state.activeTabId,
                     isIncognitoSegment = state.tabSwitcherIncognitoSegment,
@@ -842,6 +981,11 @@ fun BrowserRootScreen(
                     onCloseSelected = { viewModel.closeSelectedTabs() },
                     onCloseOthers = { viewModel.closeOtherTabsInSegment() },
                     onCloseAll = { viewModel.closeAllTabsInSegment() },
+                    onCloseDuplicates = { incognito -> viewModel.closeDuplicateTabs(incognito) },
+                    onRestoreArchivedTab = { viewModel.restoreArchivedTab(it) },
+                    onRestoreAllArchivedTabs = { viewModel.restoreAllArchivedTabs() },
+                    onCloseArchivedTab = { viewModel.closeArchivedTab(it) },
+                    onCloseAllArchivedTabs = { viewModel.closeAllArchivedTabs() },
                     onCreateGroup = { name, color, ids, incognito ->
                         viewModel.createTabGroup(name, color, ids, incognito)
                     },
@@ -920,6 +1064,9 @@ fun BrowserRootScreen(
                     onDeleteBookmark = { viewModel.deleteBookmark(it) },
                     onDeleteHistoryItem = { viewModel.deleteHistoryItem(it) },
                     onClearBrowsingData = { h, c, ck, since -> viewModel.clearBrowsingData(h, c, ck, since) },
+                    onImportBookmarksHtml = { viewModel.importBookmarksFromHtml(it) },
+                    onExportBookmarksHtml = { viewModel.exportBookmarksToHtml() },
+                    onShowMessage = { viewModel.showMessage(it) },
                     onClose = { viewModel.setOverlay(ActiveOverlay.NONE) }
                 )
             }
@@ -964,6 +1111,8 @@ fun BrowserRootScreen(
                     onDeleteCredential = { viewModel.deleteCredential(it) },
                     onRemoveNeverSaveHost = { viewModel.removeNeverSavePasswordHost(it) },
                     onClearAll = { viewModel.clearAllSavedCredentials() },
+                    onImportPasswordsCsv = { viewModel.importPasswordsFromCsv(it) },
+                    onExportPasswordsCsv = { viewModel.exportPasswordsToCsv() },
                     onOpenUrl = { viewModel.navigateActiveTab(it) },
                     onCopiedMessage = { viewModel.showMessage(it) },
                     onClose = { viewModel.setOverlay(ActiveOverlay.NONE) }
@@ -997,7 +1146,9 @@ fun BrowserRootScreen(
                         downloadsCount = state.downloads.size,
                         readingListCount = state.readingList.size,
                         savedPasswordsCount = state.savedCredentials.size,
-                        lifetimeTrackersBlocked = state.preferences.totalTrackersBlocked
+                        lifetimeTrackersBlocked = state.preferences.totalTrackersBlocked,
+                        crashReportsCount = state.crashReports.size,
+                        pendingCrashReportsCount = state.crashReports.count { !it.uploaded }
                     ),
                     onSectionChange = { viewModel.setSettingsSection(it) },
                     onUpdatePreferences = { viewModel.updatePreferences(it) },
@@ -1023,6 +1174,8 @@ fun BrowserRootScreen(
                     onOpenDownloads = { viewModel.openDownloads() },
                     onOpenPasswordVault = { viewModel.openPasswordVault() },
                     onOpenFeedback = { viewModel.openFeedbackSheet() },
+                    onOpenCrashReports = { viewModel.openCrashReports() },
+                    onReplayOnboarding = { viewModel.replayOnboarding() },
                     onClearCacheOnly = { viewModel.clearCacheOnly() },
                     onClearAllBrowsingData = { viewModel.clearBrowsingData(true, true, true, 0L) },
                     onResetAllSitePermissions = { viewModel.resetAllSitePermissions() },
@@ -1048,6 +1201,58 @@ fun BrowserRootScreen(
                     onDeleteSiteStats = { viewModel.deleteSiteTrackerStats(it) },
                     onClearAllSiteStats = { viewModel.clearAllSiteTrackerStats() },
                     onClearAllSiteExceptions = { viewModel.clearAllSiteTrackerExceptions() },
+                    onClose = { viewModel.setOverlay(ActiveOverlay.NONE) }
+                )
+            }
+            ActiveOverlay.CRASH_REPORTS -> {
+                CrashReportsScreen(
+                    reports = state.crashReports,
+                    sendingReportIds = state.sendingCrashReportIds,
+                    preferences = state.preferences,
+                    onToggleCrashReporting = { enabled ->
+                        viewModel.updatePreferences { it.copy(crashReportingEnabled = enabled) }
+                    },
+                    onToggleAutoSend = { enabled ->
+                        viewModel.updatePreferences { it.copy(autoSendCrashReports = enabled) }
+                    },
+                    onCreateDiagnosticSnapshot = { viewModel.createDiagnosticReport() },
+                    onSendReport = { id, note -> viewModel.sendCrashReport(id, note) },
+                    onSendAllPending = { viewModel.sendAllPendingCrashReports() },
+                    onCopyReport = { report ->
+                        clipboard.setText(AnnotatedString(viewModel.formatCrashReportText(report)))
+                        viewModel.showMessage("Crash report copied to clipboard")
+                    },
+                    onShareReport = { report ->
+                        val exportedFile = viewModel.writeShareableCrashReportFile(report)
+                        val launchedFileShare = if (exportedFile != null) {
+                            runCatching {
+                                val uri = FileProvider.getUriForFile(
+                                    context,
+                                    "${context.packageName}.fileprovider",
+                                    exportedFile
+                                )
+                                val intent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_SUBJECT, "Fevro Crash Report (${report.kind.label})")
+                                    putExtra(Intent.EXTRA_TEXT, viewModel.formatCrashReportText(report).take(2500))
+                                    putExtra(Intent.EXTRA_STREAM, uri)
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                context.startActivity(Intent.createChooser(intent, "Share Crash Report"))
+                                true
+                            }.getOrDefault(false)
+                        } else {
+                            false
+                        }
+                        if (!launchedFileShare) {
+                            shareUrl(
+                                url = viewModel.formatCrashReportText(report),
+                                title = "Fevro Crash Report (${report.kind.label})"
+                            )
+                        }
+                    },
+                    onDeleteReport = { viewModel.deleteCrashReport(it) },
+                    onClearAllReports = { viewModel.clearAllCrashReports() },
                     onClose = { viewModel.setOverlay(ActiveOverlay.NONE) }
                 )
             }
@@ -1117,7 +1322,10 @@ fun BrowserRootScreen(
                     onOpenPasswords = { viewModel.openPasswordVault() },
                     onOpenFeedback = { viewModel.openFeedbackSheet() },
                     onOpenCustomization = { viewModel.openCustomization() },
-                    onOpenSettings = { viewModel.openSettings(it) }
+                    onOpenSettings = { viewModel.openSettings(it) },
+                    isWebVideoPlaying = state.isWebVideoPlaying && state.activeMediaTabId == activeTab.id,
+                    onEnterPictureInPicture = onEnterPictureInPicture,
+                    onToggleBackgroundAudio = { viewModel.toggleBackgroundAudio() }
                 )
             }
             ActiveBottomSheet.SHIELD_PANEL -> {
@@ -1172,6 +1380,7 @@ fun BrowserRootScreen(
                         tab = activeTab,
                         permission = sitePermission,
                         isShieldActive = isSiteProtected,
+                        globalDefaultZoomPercent = state.preferences.defaultTextZoomPercent,
                         onDismiss = { viewModel.setBottomSheet(ActiveBottomSheet.NONE) },
                         onUpdatePermission = { transform, reloadAfter ->
                             viewModel.updateSitePermissionForActiveHost(transform, reloadAfter)
@@ -1356,6 +1565,24 @@ fun BrowserRootScreen(
             )
         }
 
+        // Post-Crash Recovery Prompt (shown cleanly on next launch after an unexpected fatal crash)
+        if (!isInPictureInPictureMode && state.activeOverlay != ActiveOverlay.CRASH_REPORTS) {
+            state.pendingCrashRecoveryReport?.let { crashReport ->
+                CrashRecoveryDialog(
+                    report = crashReport,
+                    onSendReport = { note ->
+                        viewModel.resolveCrashRecoveryPrompt(sendReport = true, userNote = note)
+                    },
+                    onViewDetails = {
+                        viewModel.resolveCrashRecoveryPrompt(sendReport = false, openDetails = true)
+                    },
+                    onDismiss = {
+                        viewModel.resolveCrashRecoveryPrompt(sendReport = false)
+                    }
+                )
+            }
+        }
+
         // Fullscreen Video Overlay
         fullscreenPair?.let { (customView, _) ->
             Box(
@@ -1392,6 +1619,28 @@ fun BrowserRootScreen(
                     modifier = Modifier.fillMaxSize()
                 )
             }
+        }
+
+        // First-Run 3-Step Onboarding (Default browser, Search engine, One-handed layout)
+        AnimatedVisibility(
+            visible = state.hasLoadedPreferences &&
+                !state.preferences.hasCompletedOnboarding &&
+                !isInPictureInPictureMode,
+            enter = fadeIn(tween(200)),
+            exit = fadeOut(tween(200, easing = FastOutSlowInEasing))
+        ) {
+            OnboardingScreen(
+                isDefaultBrowser = state.isDefaultBrowser,
+                searchEngines = state.searchEngines,
+                selectedEngineId = state.preferences.defaultSearchEngineId,
+                selectedOmniboxPosition = state.preferences.omniboxPosition,
+                onRequestSetDefaultBrowser = { requestSetDefaultBrowser() },
+                onSelectSearchEngine = { viewModel.selectDefaultSearchEngine(it) },
+                onSelectOmniboxPosition = { pos ->
+                    viewModel.updatePreferences { it.copy(omniboxPosition = pos) }
+                },
+                onFinish = { viewModel.completeOnboarding() }
+            )
         }
     }
 }

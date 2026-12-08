@@ -50,6 +50,7 @@ import androidx.compose.material.icons.filled.Feedback
 import androidx.compose.material.icons.filled.FindInPage
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOff
+import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Key
@@ -58,6 +59,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.PushPin
@@ -163,7 +165,10 @@ fun BrowserToolsSheet(
     onOpenPasswords: () -> Unit,
     onOpenFeedback: () -> Unit,
     onOpenCustomization: () -> Unit = {},
-    onOpenSettings: (SettingsSection) -> Unit
+    onOpenSettings: (SettingsSection) -> Unit,
+    isWebVideoPlaying: Boolean = false,
+    onEnterPictureInPicture: () -> Unit = {},
+    onToggleBackgroundAudio: () -> Unit = {}
 ) {
     var showBurnConfirm by remember { mutableStateOf(false) }
     var showCategoryPicker by remember { mutableStateOf(false) }
@@ -516,6 +521,24 @@ fun BrowserToolsSheet(
                         label = strings.pinToSpeedDial,
                         tag = "menu_pin_speed_dial",
                         onClick = { onPinToSpeedDial(); onDismiss() }
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                    if (isWebVideoPlaying) {
+                        SheetMenuRow(
+                            icon = Icons.Filled.PictureInPictureAlt,
+                            label = "Picture-in-Picture",
+                            subtitle = "Float current video in a mini window",
+                            tag = "menu_enter_pip",
+                            onClick = { onDismiss(); onEnterPictureInPicture() }
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                    }
+                    SheetMenuRow(
+                        icon = Icons.Filled.Headphones,
+                        label = "Background Audio",
+                        subtitle = if (preferences.backgroundAudioEnabled) "On • Keep video/audio playing when minimized" else "Off • Pause media in background",
+                        tag = "menu_toggle_background_audio",
+                        onClick = onToggleBackgroundAudio
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
                 }

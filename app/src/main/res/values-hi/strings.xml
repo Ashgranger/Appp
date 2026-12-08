@@ -29,4 +29,22 @@
     <string name="shortcut_incognito_long">एक निजी टैब खोलें</string>
     <string name="shortcut_reading_list_short">रीडिंग लिस्ट</string>
     <string name="shortcut_reading_list_long">ऑफ़लाइन रीडिंग लिस्ट खोलें</string>
+    <string name="offline_title">आप ऑफ़लाइन हैं</string>
+    <string name="offline_subtitle">अपना वाई-फ़ाई या मोबाइल डेटा जांचें। ऑनलाइन आते ही Fevro इस पेज को अपने आप लोड कर देगा।</string>
+    <string name="offline_status_waiting">ऑफ़लाइन \u2022 कनेक्ट होते ही स्वतः लोड होगा</string>
+    <string name="offline_status_checking">कनेक्शन की जांच की जा रही है\u2026</string>
+    <string name="offline_status_reconnected">फिर से ऑनलाइन \u2022 ब्राउज़ करने के लिए तैयार</string>
+    <string name="offline_network_settings">नेटवर्क सेटिंग्स</string>
+    <string name="offline_try_again">फिर से प्रयास करें</string>
+    <string name="offline_load_page_now">अभी पेज लोड करें</string>
+    <string name="offline_banner_message">कोई इंटरनेट कनेक्शन नहीं</string>
+    <string name="offline_banner_reconnected">फिर से ऑनलाइन</string>
+    <string name="offline_read_saved_title">ऑफ़लाइन पढ़ें</string>
+    <string name="offline_game_title">Fevro Hop</string>
+    <string name="offline_game_subtitle">प्रतीक्षा करते समय बाधाओं पर कूदने के लिए टैप करें</string>
+    <string name="feedback_title">प्रतिक्रिया भेजें</string>
+    <string name="feedback_subtitle_cloud">साइन-इन की आवश्यकता नहीं \u2022 सीधे Fevro टीम को भेजी जाएगी</string>
+    <string name="feedback_submit_cta">प्रतिक्रिया भेजें</string>
+    <string name="feedback_sending">भेजा जा रहा है\u2026</string>
+    <string name="feedback_recent_title">आपकी हाल की प्रतिक्रिया</string>
 </resources>

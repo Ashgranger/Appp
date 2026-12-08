@@ -29,4 +29,22 @@
     <string name="shortcut_incognito_long">プライベートタブを開く</string>
     <string name="shortcut_reading_list_short">リーディングリスト</string>
     <string name="shortcut_reading_list_long">オフラインのリーディングリストを開く</string>
+    <string name="offline_title">オフラインです</string>
+    <string name="offline_subtitle">Wi-Fiまたはモバイルデータ通信をご確認ください。オンラインに戻ると自動で再読み込みします。</string>
+    <string name="offline_status_waiting">オフライン \u2022 接続時に自動再読み込み</string>
+    <string name="offline_status_checking">接続を確認中\u2026</string>
+    <string name="offline_status_reconnected">オンライン復帰 \u2022 閲覧可能</string>
+    <string name="offline_network_settings">ネットワーク設定</string>
+    <string name="offline_try_again">再試行</string>
+    <string name="offline_load_page_now">今すぐ読み込む</string>
+    <string name="offline_banner_message">インターネット接続がありません</string>
+    <string name="offline_banner_reconnected">オンラインに戻りました</string>
+    <string name="offline_read_saved_title">オフラインで読む</string>
+    <string name="offline_game_title">Fevro Hop</string>
+    <string name="offline_game_subtitle">タップして障害物を飛び越えましょう</string>
+    <string name="feedback_title">フィードバックを送信</string>
+    <string name="feedback_subtitle_cloud">ログイン不要 \u2022 Fevroチームに直接送信されます</string>
+    <string name="feedback_submit_cta">フィードバックを送信</string>
+    <string name="feedback_sending">送信中\u2026</string>
+    <string name="feedback_recent_title">最近のフィードバック</string>
 </resources>

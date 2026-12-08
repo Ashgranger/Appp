@@ -826,7 +826,18 @@ class SwiftDownloadEngine(
                     )
                     clearSpeed(id)
                     val completedLabel = if (transfer.isIncognito) "Private download" else activeFileName
-                    SwiftDownloadForegroundService.notifyDownloadCompleted(context, completedLabel)
+                    val finalMime = response.header("Content-Type")
+                        ?.substringBefore(';')
+                        ?.trim()
+                        ?.takeIf { it.isNotBlank() }
+                        ?: downloadDao.getById(id)?.mimeType
+                    SwiftDownloadForegroundService.notifyDownloadCompleted(
+                        context = context,
+                        fileName = completedLabel,
+                        localPath = activeFile.absolutePath,
+                        mimeType = finalMime,
+                        isIncognito = transfer.isIncognito
+                    )
                 }
             } catch (ce: CancellationException) {
                 val nextStatus = when {

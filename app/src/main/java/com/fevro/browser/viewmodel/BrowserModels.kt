@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import androidx.compose.ui.graphics.Color
 import com.fevro.browser.data.BookmarkEntity
 import com.fevro.browser.data.BrowserPreferencesState
+import com.fevro.browser.data.CrashReport
 import com.fevro.browser.data.DownloadEntity
 import com.fevro.browser.data.FeedbackEntry
 import com.fevro.browser.data.FilterRuleEntity
@@ -91,7 +92,9 @@ data class TabSession(
     val isReaderEligible: Boolean = false,
     val parentTabId: String? = null,
     val isPopupReturnDismissed: Boolean = false,
-    val thumbnail: Bitmap? = null
+    val thumbnail: Bitmap? = null,
+    val lastActiveAt: Long = System.currentTimeMillis(),
+    val isArchived: Boolean = false
 ) {
     val isStartPage: Boolean
         get() = url.isBlank()
@@ -117,6 +120,7 @@ data class ClosedTabRecord(
 )
 
 enum class SuggestionKind {
+    OPEN_TAB,
     MOST_SEARCHED,
     BOOKMARK,
     HISTORY,
@@ -127,7 +131,9 @@ data class OmniboxSuggestion(
     val title: String,
     val url: String,
     val kind: SuggestionKind = SuggestionKind.HISTORY,
-    val engineName: String = ""
+    val engineName: String = "",
+    val tabId: String? = null,
+    val score: Int = 0
 ) {
     val isBookmark: Boolean
         get() = kind == SuggestionKind.BOOKMARK
@@ -258,7 +264,8 @@ enum class ActiveOverlay {
     PASSWORDS,
     CUSTOMIZATION,
     SETTINGS,
-    SITE_TRACKER_INSPECTOR
+    SITE_TRACKER_INSPECTOR,
+    CRASH_REPORTS
 }
 
 enum class ActiveBottomSheet {
@@ -280,7 +287,7 @@ enum class LibraryTab {
 enum class CustomizationSection(val label: String) {
     THEME("Theme & Colors"),
     START_PAGE("Start Page"),
-    NAVIGATION("Bars & Gestures"),
+    NAVIGATION("Tabs & Gestures"),
     READER("Reader Style")
 }
 
@@ -296,6 +303,7 @@ data class BrowserUiState(
     val tabs: List<TabSession> = emptyList(),
     val tabGroups: List<TabGroup> = emptyList(),
     val activeTabId: String = "",
+    val hasLoadedPreferences: Boolean = false,
     val preferences: BrowserPreferencesState = BrowserPreferencesState(),
     val bookmarks: List<BookmarkEntity> = emptyList(),
     val speedDials: List<BookmarkEntity> = emptyList(),
@@ -323,6 +331,10 @@ data class BrowserUiState(
     val feedbackEntries: List<FeedbackEntry> = emptyList(),
     val isSubmittingFeedback: Boolean = false,
     val feedbackErrorMessage: String? = null,
+    // Crash Reports & Post-Crash Recovery
+    val crashReports: List<CrashReport> = emptyList(),
+    val pendingCrashRecoveryReport: CrashReport? = null,
+    val sendingCrashReportIds: Set<String> = emptySet(),
     val activeOverlay: ActiveOverlay = ActiveOverlay.NONE,
     val activeSheet: ActiveBottomSheet = ActiveBottomSheet.NONE,
     val activeLibraryTab: LibraryTab = LibraryTab.BOOKMARKS,
@@ -340,10 +352,13 @@ data class BrowserUiState(
     val activeVideoHeight: Int = 0,
     val omniboxQuery: String = "",
     val omniboxSuggestions: List<OmniboxSuggestion> = emptyList(),
+    val omniboxInlineCompletion: String? = null,
     val mostSearchedQueries: List<SearchQueryHistoryEntity> = emptyList(),
     val isLoadingRemoteSuggestions: Boolean = false,
     val omniboxInstantAnswer: String? = null,
     val matchingOpenTabs: List<TabSession> = emptyList(),
+    val pendingShareText: String? = null,
+    val dismissedMediaPillTabId: String? = null,
     val findInPage: FindInPageState = FindInPageState(),
     val readerArticle: ReaderArticle? = null,
     val isExtractingReader: Boolean = false,
@@ -404,7 +419,10 @@ data class BrowserUiState(
             ?: SearchEngine("google", "Google", "https://www.google.com/search?q={query}")
 
     val normalTabs: List<TabSession>
-        get() = tabs.filter { !it.isIncognito }.sortedBy { it.orderIndex }
+        get() = tabs.filter { !it.isIncognito && !it.isArchived }.sortedBy { it.orderIndex }
+
+    val archivedTabs: List<TabSession>
+        get() = tabs.filter { !it.isIncognito && it.isArchived }.sortedByDescending { it.lastActiveAt }
 
     val incognitoTabs: List<TabSession>
         get() = tabs.filter { it.isIncognito }.sortedBy { it.orderIndex }

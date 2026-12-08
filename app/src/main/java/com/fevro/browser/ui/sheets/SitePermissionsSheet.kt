@@ -18,16 +18,21 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Cookie
+import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.DesktopWindows
+import androidx.compose.material.icons.filled.FormatSize
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.VerifiedUser
@@ -37,9 +42,11 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -66,12 +73,14 @@ import com.fevro.browser.ui.theme.WarningAmber
 import com.fevro.browser.viewmodel.PendingSitePermissionPrompt
 import com.fevro.browser.viewmodel.SitePermissionKind
 import com.fevro.browser.viewmodel.TabSession
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SitePermissionsSheet(
     tab: TabSession,
     permission: SitePermissionEntity,
+    globalDefaultZoomPercent: Int = 100,
     isShieldActive: Boolean,
     onDismiss: () -> Unit,
     onUpdatePermission: ((SitePermissionEntity) -> SitePermissionEntity, Boolean) -> Unit,
@@ -164,6 +173,150 @@ fun SitePermissionsSheet(
                             )
                         }
                     }
+                }
+            }
+
+            // Per-Site Display & Reading Settings (Remembered per domain)
+            Text(
+                text = "DISPLAY & READING",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 4.dp, top = 2.dp)
+            )
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                val hasCustomZoom = permission.textZoomPercent in 50..200
+                val effectiveZoom = if (hasCustomZoom) permission.textZoomPercent else globalDefaultZoomPercent.coerceIn(50, 200)
+                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) {
+                    // Text Zoom Row
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.FormatSize,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(19.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Page Zoom",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                                )
+                                Text(
+                                    text = if (hasCustomZoom) "Remembered for ${tab.displayHost}" else "Using default ($effectiveZoom%)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (hasCustomZoom) {
+                                TextButton(
+                                    onClick = { onUpdatePermission({ it.copy(textZoomPercent = 0) }, false) },
+                                    modifier = Modifier.testTag("perm_zoom_reset")
+                                ) {
+                                    Text("Default", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                            ) {
+                                Text(
+                                    text = "$effectiveZoom%",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    val next = (effectiveZoom - 10).coerceIn(50, 200)
+                                    onUpdatePermission({ it.copy(textZoomPercent = next) }, false)
+                                },
+                                modifier = Modifier.testTag("perm_zoom_minus")
+                            ) {
+                                Icon(Icons.Filled.Remove, contentDescription = "Decrease zoom", modifier = Modifier.size(18.dp))
+                            }
+                            Slider(
+                                value = effectiveZoom.toFloat(),
+                                onValueChange = { raw ->
+                                    val snapped = ((raw / 5f).roundToInt() * 5).coerceIn(50, 200)
+                                    onUpdatePermission({ it.copy(textZoomPercent = snapped) }, false)
+                                },
+                                valueRange = 50f..200f,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("perm_zoom_slider")
+                            )
+                            IconButton(
+                                onClick = {
+                                    val next = (effectiveZoom + 10).coerceIn(50, 200)
+                                    onUpdatePermission({ it.copy(textZoomPercent = next) }, false)
+                                },
+                                modifier = Modifier.testTag("perm_zoom_plus")
+                            ) {
+                                Icon(Icons.Filled.Add, contentDescription = "Increase zoom", modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    SitePermissionTriRow(
+                        icon = Icons.Filled.DesktopWindows,
+                        title = "Desktop Site",
+                        subtitle = "Remember desktop or mobile layout for this site",
+                        selected = permission.desktopModePolicy,
+                        options = listOf(SitePermissionPolicy.DEFAULT, SitePermissionPolicy.ALLOW, SitePermissionPolicy.BLOCK),
+                        labelFor = { policy ->
+                            when (policy) {
+                                SitePermissionPolicy.DEFAULT -> "Default"
+                                SitePermissionPolicy.ALLOW -> "Desktop"
+                                SitePermissionPolicy.BLOCK -> "Mobile"
+                                else -> policy.label
+                            }
+                        },
+                        tagPrefix = "perm_desktop",
+                        onSelect = { policy ->
+                            onUpdatePermission({ it.copy(desktopMode = policy.name) }, true)
+                        }
+                    )
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    SitePermissionTriRow(
+                        icon = Icons.Filled.DarkMode,
+                        title = "Dark Mode",
+                        subtitle = "Override webpage dark theme on this site",
+                        selected = permission.darkModePolicy,
+                        options = listOf(SitePermissionPolicy.DEFAULT, SitePermissionPolicy.ALLOW, SitePermissionPolicy.BLOCK),
+                        labelFor = { policy ->
+                            when (policy) {
+                                SitePermissionPolicy.DEFAULT -> "Default"
+                                SitePermissionPolicy.ALLOW -> "Dark"
+                                SitePermissionPolicy.BLOCK -> "Light"
+                                else -> policy.label
+                            }
+                        },
+                        tagPrefix = "perm_dark_mode",
+                        onSelect = { policy ->
+                            onUpdatePermission({ it.copy(darkMode = policy.name) }, true)
+                        }
+                    )
                 }
             }
 
@@ -319,6 +472,7 @@ private fun SitePermissionTriRow(
     subtitle: String,
     selected: SitePermissionPolicy,
     options: List<SitePermissionPolicy>,
+    labelFor: (SitePermissionPolicy) -> String = { it.label },
     tagPrefix: String,
     onSelect: (SitePermissionPolicy) -> Unit
 ) {
@@ -379,7 +533,7 @@ private fun SitePermissionTriRow(
                         modifier = Modifier.padding(vertical = 7.dp)
                     ) {
                         Text(
-                            text = option.label,
+                            text = labelFor(option),
                             style = MaterialTheme.typography.labelMedium.copy(
                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
                             ),

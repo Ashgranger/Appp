@@ -132,7 +132,8 @@ fun StartPageView(
     onOpenSettings: () -> Unit,
     isOnline: Boolean = true,
     onOpenNetworkSettings: () -> Unit = {},
-    applyTopStatusBarPadding: Boolean = false
+    applyTopStatusBarPadding: Boolean = false,
+    showTopModeBar: Boolean = true
 ) {
     var showAddDialog by remember { mutableStateOf(false) }
     var editingBookmark by remember { mutableStateOf<BookmarkEntity?>(null) }
@@ -192,59 +193,67 @@ fun StartPageView(
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // 1. Minimalist Top Utility Bar: Mode Switcher + Settings
-            item(key = "top_mode_bar") {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(50),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (isDarkTheme) 0.55f else 0.72f),
-                        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+            // 1. Minimalist Top Utility Bar: Mode Switcher + Settings (shown only when using Bottom Bar)
+            if (showTopModeBar) {
+                item(key = "top_mode_bar") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            modifier = Modifier.padding(3.dp),
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (isDarkTheme) 0.55f else 0.72f),
+                            border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
                         ) {
-                            ModePillItem(
-                                icon = Icons.Rounded.Explore,
-                                label = strings.browseMode,
-                                selected = !isIncognito,
-                                onClick = { if (isIncognito) onSwitchMode(false) },
-                                tag = "start_mode_standard"
-                            )
-                            ModePillItem(
-                                icon = Icons.Rounded.VisibilityOff,
-                                label = strings.privateMode,
-                                selected = isIncognito,
-                                onClick = { if (!isIncognito) onSwitchMode(true) },
-                                tag = "start_mode_incognito"
+                            Row(
+                                modifier = Modifier.padding(3.dp),
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                ModePillItem(
+                                    icon = Icons.Rounded.Explore,
+                                    label = strings.browseMode,
+                                    selected = !isIncognito,
+                                    onClick = { if (isIncognito) onSwitchMode(false) },
+                                    tag = "start_mode_standard"
+                                )
+                                ModePillItem(
+                                    icon = Icons.Rounded.VisibilityOff,
+                                    label = strings.privateMode,
+                                    selected = isIncognito,
+                                    onClick = { if (!isIncognito) onSwitchMode(true) },
+                                    tag = "start_mode_incognito"
+                                )
+                            }
+                        }
+
+                        IconButton(
+                            onClick = onOpenSettings,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("start_settings_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Settings,
+                                contentDescription = "Browser settings",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(21.dp)
                             )
                         }
-                    }
-
-                    IconButton(
-                        onClick = onOpenSettings,
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("start_settings_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Settings,
-                            contentDescription = "Browser settings",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(21.dp)
-                        )
                     }
                 }
             }
 
             // Generous calm spacing above the search pill
             item(key = "top_breathing_space") {
-                Spacer(Modifier.height(if (isIncognito) 28.dp else 20.dp))
+                val topGap = when {
+                    showTopModeBar && isIncognito -> 28.dp
+                    showTopModeBar -> 20.dp
+                    isIncognito -> 18.dp
+                    else -> 12.dp
+                }
+                Spacer(Modifier.height(topGap))
             }
 
             // 2. Minimalist Search Pill

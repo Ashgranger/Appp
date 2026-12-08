@@ -6,6 +6,9 @@
     <files-path
         name="swiftweb_internal_downloads"
         path="downloads/" />
+    <files-path
+        name="fevro_crash_exports"
+        path="crash_reports/exports/" />
     <cache-path
         name="camera_captures"
         path="camera_captures/" />

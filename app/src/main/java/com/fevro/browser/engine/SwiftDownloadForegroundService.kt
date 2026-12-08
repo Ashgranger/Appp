@@ -13,8 +13,10 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import com.fevro.browser.MainActivity
 import com.fevro.browser.R
+import java.io.File
 
 data class DownloadForegroundState(
     val activeCount: Int = 0,
@@ -233,33 +235,75 @@ class SwiftDownloadForegroundService : Service() {
             }
         }
 
-        fun notifyDownloadCompleted(context: Context, fileName: String) {
+        fun notifyDownloadCompleted(
+            context: Context,
+            fileName: String,
+            localPath: String? = null,
+            mimeType: String? = null,
+            isIncognito: Boolean = false
+        ) {
             val appCtx = context.applicationContext
             ensureChannels(appCtx)
-            val openIntent = Intent(appCtx, MainActivity::class.java).apply {
+            val openDownloadsIntent = Intent(appCtx, MainActivity::class.java).apply {
                 action = MainActivity.ACTION_OPEN_DOWNLOADS
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             }
-            val pi = PendingIntent.getActivity(
+            val requestSeed = fileName.hashCode() and 0xFF
+            val downloadsPi = PendingIntent.getActivity(
                 appCtx,
-                210 + (fileName.hashCode() and 0xFF),
-                openIntent,
+                210 + requestSeed,
+                openDownloadsIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
+
+            val openFilePi: PendingIntent? = if (!isIncognito && !localPath.isNullOrBlank()) {
+                runCatching {
+                    val file = File(localPath)
+                    if (!file.exists()) return@runCatching null
+                    val uri = FileProvider.getUriForFile(
+                        appCtx,
+                        "${appCtx.packageName}.fileprovider",
+                        file
+                    )
+                    val resolvedMime = mimeType?.takeIf { it.isNotBlank() && it != "application/octet-stream" }
+                        ?: "*/*"
+                    val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(uri, resolvedMime)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    PendingIntent.getActivity(
+                        appCtx,
+                        510 + requestSeed,
+                        viewIntent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                    )
+                }.getOrNull()
+            } else {
+                null
+            }
+
             val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 Notification.Builder(appCtx, CHANNEL_ID_COMPLETE)
             } else {
                 @Suppress("DEPRECATION")
                 Notification.Builder(appCtx)
             }
-            val notification = builder
+            builder
                 .setSmallIcon(android.R.drawable.stat_sys_download_done)
                 .setContentTitle("Download complete")
                 .setContentText(fileName)
-                .setContentIntent(pi)
+                .setContentIntent(openFilePi ?: downloadsPi)
                 .setAutoCancel(true)
-                .build()
-            postNotificationIfAllowed(appCtx, 4400 + (fileName.hashCode() and 0x7F), notification)
+            if (openFilePi != null) {
+                builder.addAction(
+                    Notification.Action.Builder(
+                        android.R.drawable.ic_menu_view,
+                        "Open file",
+                        openFilePi
+                    ).build()
+                )
+            }
+            postNotificationIfAllowed(appCtx, 4400 + (fileName.hashCode() and 0x7F), builder.build())
         }
 
         private fun ensureChannels(context: Context) {

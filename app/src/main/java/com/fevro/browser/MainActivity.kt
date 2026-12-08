@@ -200,7 +200,8 @@ class MainActivity : ComponentActivity() {
                 ) {
                     BrowserRootScreen(
                         viewModel = viewModel,
-                        isInPictureInPictureMode = isInPipModeState
+                        isInPictureInPictureMode = isInPipModeState,
+                        onEnterPictureInPicture = { requestEnterPictureInPicture() }
                     )
                 }
             }
@@ -276,6 +277,32 @@ class MainActivity : ComponentActivity() {
                     )
                 )
             }
+        }
+    }
+
+    fun requestEnterPictureInPicture(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+            !packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+        ) {
+            viewModel.showMessage("Picture-in-Picture is not supported on this device")
+            return false
+        }
+        return runCatching {
+            val isPlaying = viewModel.uiState.value.isWebMediaPlaying ||
+                (BrowserMediaHub.currentState.source == com.fevro.browser.engine.BrowserMediaSource.WEB_MEDIA &&
+                    BrowserMediaHub.currentState.isPlaying)
+            val (w, h) = viewModel.getSafePipAspectRatio()
+            enterPictureInPictureMode(
+                buildPipParams(
+                    isPlaying = isPlaying,
+                    autoEnterEnabled = viewModel.shouldEnterPictureInPicture(),
+                    aspectRatio = Rational(w, h)
+                )
+            )
+            true
+        }.getOrElse {
+            viewModel.showMessage("Could not enter Picture-in-Picture")
+            false
         }
     }
 

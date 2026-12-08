@@ -9,6 +9,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -34,6 +35,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.CheckBox
@@ -41,6 +43,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.DragIndicator
@@ -52,6 +55,7 @@ import androidx.compose.material.icons.filled.FolderOff
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.ViewList
@@ -62,6 +66,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -70,8 +75,11 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -80,6 +88,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -87,6 +96,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -100,6 +110,7 @@ import com.fevro.browser.ui.theme.ShieldEmerald
 import com.fevro.browser.viewmodel.TabGroup
 import com.fevro.browser.viewmodel.TabGroupColor
 import com.fevro.browser.viewmodel.TabSession
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
@@ -114,6 +125,7 @@ import kotlin.math.roundToInt
 @Composable
 fun TabSwitcherScreen(
     tabs: List<TabSession>,
+    archivedTabs: List<TabSession> = emptyList(),
     tabGroups: List<TabGroup>,
     activeTabId: String,
     isIncognitoSegment: Boolean,
@@ -131,6 +143,11 @@ fun TabSwitcherScreen(
     onToggleLayoutMode: () -> Unit,
     onSelectTab: (String) -> Unit,
     onCloseTab: (String) -> Unit,
+    onCloseDuplicates: (isIncognito: Boolean) -> Unit = {},
+    onRestoreArchivedTab: (String) -> Unit = {},
+    onRestoreAllArchivedTabs: () -> Unit = {},
+    onCloseArchivedTab: (String) -> Unit = {},
+    onCloseAllArchivedTabs: () -> Unit = {},
     onCreateNewTab: (isIncognito: Boolean, groupId: String?) -> Unit,
     onReorderTab: (fromId: String, toId: String) -> Unit,
     onToggleMultiSelect: (Boolean) -> Unit,
@@ -150,7 +167,13 @@ fun TabSwitcherScreen(
 ) {
     val strings = LocalAppStrings.current
     val allSegmentTabs = remember(tabs, isIncognitoSegment) {
-        tabs.filter { it.isIncognito == isIncognitoSegment }.sortedBy { it.orderIndex }
+        tabs.filter { it.isIncognito == isIncognitoSegment && !it.isArchived }.sortedBy { it.orderIndex }
+    }
+    val duplicateCount = remember(allSegmentTabs) {
+        val urls = allSegmentTabs
+            .filter { !it.isStartPage }
+            .map { it.url.trim().lowercase().trimEnd('/') }
+        urls.size - urls.toSet().size
     }
     val segmentGroups = remember(tabGroups, isIncognitoSegment) {
         tabGroups.filter { it.isIncognito == isIncognitoSegment }
@@ -183,7 +206,7 @@ fun TabSwitcherScreen(
             segmentTabs.filter { it.groupId == null || it.groupId !in validGroupIds }
         }
     }
-    val normalCount = remember(tabs) { tabs.count { !it.isIncognito } }
+    val normalCount = remember(tabs) { tabs.count { !it.isIncognito && !it.isArchived } }
     val incognitoCount = remember(tabs) { tabs.count { it.isIncognito } }
 
     var showOverflowMenu by remember { mutableStateOf(false) }
@@ -192,6 +215,7 @@ fun TabSwitcherScreen(
     var editingGroup by remember { mutableStateOf<TabGroup?>(null) }
     var moveTabTarget by remember { mutableStateOf<TabSession?>(null) }
     var showConfirmCloseAllDialog by remember { mutableStateOf(false) }
+    var isArchivedSectionExpanded by remember { mutableStateOf(false) }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -284,6 +308,21 @@ fun TabSwitcherScreen(
                                             showOverflowMenu = false
                                             onAutoGroupBySite(isIncognitoSegment)
                                         }
+                                    )
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                if (duplicateCount > 0) "Close Duplicates ($duplicateCount)"
+                                                else "Close Duplicate Tabs"
+                                            )
+                                        },
+                                        enabled = duplicateCount > 0,
+                                        leadingIcon = { Icon(Icons.Filled.ContentCopy, contentDescription = null) },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            onCloseDuplicates(isIncognitoSegment)
+                                        },
+                                        modifier = Modifier.testTag("tab_menu_close_duplicates")
                                     )
                                     DropdownMenuItem(
                                         text = { Text("Close Other Tabs") },
@@ -482,6 +521,35 @@ fun TabSwitcherScreen(
                                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+                            }
+                        }
+
+                        // One-tap Close Duplicates chip when duplicate URLs exist
+                        if (duplicateCount > 0) {
+                            Surface(
+                                onClick = { onCloseDuplicates(isIncognitoSegment) },
+                                shape = RoundedCornerShape(50),
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                                border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                                modifier = Modifier.testTag("tab_close_duplicates_chip")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.ContentCopy,
+                                        contentDescription = "Close duplicate tabs",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = "Close duplicates ($duplicateCount)",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
                             }
                         }
                     }
@@ -818,6 +886,150 @@ fun TabSwitcherScreen(
                             onMoveToGroup = { moveTabTarget = tab },
                             onReorderTab = onReorderTab
                         )
+                    }
+                }
+
+                // 3. Collapsible Auto-Archived Inactive Tabs Section (Normal segment only)
+                if (!isIncognitoSegment && archivedTabs.isNotEmpty() && normalizedQuery.isEmpty()) {
+                    item(key = "archived_tabs_header") {
+                        Spacer(Modifier.height(6.dp))
+                        Surface(
+                            onClick = { isArchivedSectionExpanded = !isArchivedSectionExpanded },
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                            border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("tab_archived_section_header")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Archive,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Archived Tabs (${archivedTabs.size})",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                                    )
+                                    Text(
+                                        text = "Inactive tabs tucked away to keep your tab bar tidy",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Icon(
+                                    imageVector = if (isArchivedSectionExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                                    contentDescription = if (isArchivedSectionExpanded) "Collapse archived tabs" else "Expand archived tabs",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+
+                    if (isArchivedSectionExpanded) {
+                        item(key = "archived_tabs_actions") {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = onRestoreAllArchivedTabs,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("tab_archived_restore_all")
+                                ) {
+                                    Icon(Icons.Filled.Restore, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Restore All")
+                                }
+                                OutlinedButton(
+                                    onClick = onCloseAllArchivedTabs,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("tab_archived_clear_all")
+                                ) {
+                                    Icon(
+                                        Icons.Filled.DeleteSweep,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Close All", color = MaterialTheme.colorScheme.error)
+                                }
+                            }
+                        }
+                        items(archivedTabs, key = { "archived_${it.id}" }) { archived ->
+                            Surface(
+                                onClick = { onRestoreArchivedTab(archived.id) },
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("archived_tab_row_${archived.id}")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Public,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = archived.title.ifBlank { archived.displayHost },
+                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = archived.displayHost,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    TextButton(
+                                        onClick = { onRestoreArchivedTab(archived.id) },
+                                        modifier = Modifier.testTag("restore_archived_${archived.id}")
+                                    ) {
+                                        Text("Restore")
+                                    }
+                                    IconButton(
+                                        onClick = { onCloseArchivedTab(archived.id) },
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .testTag("close_archived_${archived.id}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Close,
+                                            contentDescription = "Delete archived tab",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1191,12 +1403,16 @@ private fun TabGridCard(
     modifier: Modifier = Modifier
 ) {
     val haptic = LocalHapticFeedback.current
+    val swipeCloseThresholdPx = with(LocalDensity.current) { 92.dp.toPx() }
     var dragOffsetX by remember { mutableFloatStateOf(0f) }
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
+    var swipeOffsetX by remember(tab.id) { mutableFloatStateOf(0f) }
     var isDragging by remember { mutableStateOf(false) }
 
+    val swipeProgress = (abs(swipeOffsetX) / swipeCloseThresholdPx).coerceIn(0f, 1f)
     val groupAccent = group?.color?.color
     val borderColor = when {
+        swipeProgress > 0.25f -> MaterialTheme.colorScheme.error.copy(alpha = 0.7f)
         isSelected -> MaterialTheme.colorScheme.primary
         isActive -> groupAccent ?: MaterialTheme.colorScheme.primary
         groupAccent != null -> groupAccent.copy(alpha = 0.65f)
@@ -1209,17 +1425,37 @@ private fun TabGridCard(
         tonalElevation = if (isDragging) 8.dp else 0.dp,
         shadowElevation = if (isDragging) 12.dp else 0.dp,
         border = BorderStroke(
-            width = if (isActive || isSelected) 1.5.dp else 0.75.dp,
-            color = if (isActive || isSelected || groupAccent != null) borderColor else borderColor.copy(alpha = 0.6f)
+            width = if (isActive || isSelected || swipeProgress > 0.25f) 1.5.dp else 0.75.dp,
+            color = if (isActive || isSelected || groupAccent != null || swipeProgress > 0.25f) borderColor else borderColor.copy(alpha = 0.6f)
         ),
         modifier = modifier
             .height(216.dp)
             .zIndex(if (isDragging) 10f else 0f)
-            .offset { IntOffset(dragOffsetX.roundToInt(), dragOffsetY.roundToInt()) }
+            .offset { IntOffset((dragOffsetX + swipeOffsetX).roundToInt(), dragOffsetY.roundToInt()) }
+            .alpha((1f - swipeProgress * 0.45f).coerceIn(0.45f, 1f))
+            .pointerInput(tab.id, isMultiSelectMode, isDragging) {
+                if (isMultiSelectMode) return@pointerInput
+                detectHorizontalDragGestures(
+                    onDragEnd = {
+                        if (!isDragging && abs(swipeOffsetX) >= swipeCloseThresholdPx) {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onClose()
+                        }
+                        swipeOffsetX = 0f
+                    },
+                    onDragCancel = { swipeOffsetX = 0f },
+                    onHorizontalDrag = { _, dragAmount ->
+                        if (!isDragging) {
+                            swipeOffsetX += dragAmount
+                        }
+                    }
+                )
+            }
             .pointerInput(tab.id, allOrderedTabs) {
                 detectDragGesturesAfterLongPress(
                     onDragStart = {
                         isDragging = true
+                        swipeOffsetX = 0f
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     },
                     onDragEnd = {
@@ -1388,6 +1624,7 @@ private fun TabGridCard(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun TabListRowCard(
     tab: TabSession,
@@ -1404,25 +1641,72 @@ private fun TabListRowCard(
 ) {
     val idx = allOrderedTabs.indexOfFirst { it.id == tab.id }
     val groupAccent = group?.color?.color
-
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = if (isActive) (groupAccent ?: MaterialTheme.colorScheme.primary).copy(alpha = 0.12f)
-        else MaterialTheme.colorScheme.surface,
-        border = BorderStroke(
-            width = if (isActive || isSelected) 1.5.dp else 1.dp,
-            color = when {
-                isActive || isSelected -> groupAccent ?: MaterialTheme.colorScheme.primary
-                groupAccent != null -> groupAccent.copy(alpha = 0.45f)
-                else -> MaterialTheme.colorScheme.outlineVariant
+    val dismissState = rememberSwipeToDismissBoxState(
+        confirmValueChange = { value ->
+            if (!isMultiSelectMode && (value == SwipeToDismissBoxValue.StartToEnd || value == SwipeToDismissBoxValue.EndToStart)) {
+                onClose()
+                true
+            } else {
+                false
             }
-        ),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .clickable { if (isMultiSelectMode) onToggleSelect() else onSelect() }
-            .testTag("tab_list_row_${tab.id}")
+        }
+    )
+
+    SwipeToDismissBox(
+        state = dismissState,
+        enableDismissFromStartToEnd = !isMultiSelectMode,
+        enableDismissFromEndToStart = !isMultiSelectMode,
+        backgroundContent = {
+            val alignment = if (dismissState.dismissDirection == SwipeToDismissBoxValue.StartToEnd) {
+                Alignment.CenterStart
+            } else {
+                Alignment.CenterEnd
+            }
+            Box(
+                contentAlignment = alignment,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(MaterialTheme.colorScheme.errorContainer)
+                    .padding(horizontal = 20.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Close,
+                        contentDescription = "Swipe to close tab",
+                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = "Close",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onErrorContainer
+                    )
+                }
+            }
+        }
     ) {
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = if (isActive) (groupAccent ?: MaterialTheme.colorScheme.primary).copy(alpha = 0.12f)
+            else MaterialTheme.colorScheme.surface,
+            border = BorderStroke(
+                width = if (isActive || isSelected) 1.5.dp else 1.dp,
+                color = when {
+                    isActive || isSelected -> groupAccent ?: MaterialTheme.colorScheme.primary
+                    groupAccent != null -> groupAccent.copy(alpha = 0.45f)
+                    else -> MaterialTheme.colorScheme.outlineVariant
+                }
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .clickable { if (isMultiSelectMode) onToggleSelect() else onSelect() }
+                .testTag("tab_list_row_${tab.id}")
+        ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1500,6 +1784,7 @@ private fun TabListRowCard(
                     Icon(Icons.Filled.Close, contentDescription = "Close tab", modifier = Modifier.size(18.dp))
                 }
             }
+        }
         }
     }
 }

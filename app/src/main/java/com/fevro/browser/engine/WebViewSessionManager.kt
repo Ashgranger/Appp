@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.MutableContextWrapper
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Rect
 import android.net.Uri
 import android.net.http.SslError
 import android.os.Build
@@ -13,7 +14,10 @@ import android.os.Environment
 import android.os.SystemClock
 import android.print.PrintAttributes
 import android.print.PrintManager
+import android.view.ActionMode
 import android.view.ContextThemeWrapper
+import android.view.Menu
+import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -69,6 +73,13 @@ import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
+enum class WebTextSelectionAction {
+    SEARCH,
+    TRANSLATE,
+    SHARE,
+    OPEN_IN_NEW_TAB
+}
+
 interface WebViewSessionListener {
     fun onPageStarted(tabId: String, url: String)
     fun onPageFinished(tabId: String, url: String, title: String, loadTimeMs: Long?, canGoBack: Boolean, canGoForward: Boolean)
@@ -94,6 +105,8 @@ interface WebViewSessionListener {
     fun onReaderEligibilityDetected(tabId: String, eligible: Boolean)
     fun onFileChooserRequested(request: PendingFileChooserRequest)
     fun onWebDialogRequested(dialog: PendingWebDialog)
+    fun onTextSelectionAction(action: WebTextSelectionAction, selectedText: String) {}
+    fun onSiteDisplayOverrideApplied(tabId: String, host: String, isDesktopMode: Boolean, textZoomPercent: Int) {}
     fun onWebMediaStateChanged(
         tabId: String,
         isPlaying: Boolean,
@@ -124,6 +137,8 @@ class WebViewSessionManager(
     private val earlyInjectedUrlByTab = ConcurrentHashMap<String, String>()
     private val incognitoVisitedHosts = ConcurrentHashMap.newKeySet<String>()
     private val sitePermissionsByHost = ConcurrentHashMap<String, SitePermissionEntity>()
+    private val hostZoomOverrideTabs = ConcurrentHashMap.newKeySet<String>()
+    private val hostDesktopOverrideTabs = ConcurrentHashMap.newKeySet<String>()
     private val pendingSafeBrowsingResponses = ConcurrentHashMap<String, SafeBrowsingResponse>()
     private val bypassedSafeBrowsingUrls = ConcurrentHashMap.newKeySet<String>()
     private val pendingWebPermissionRequests = ConcurrentHashMap<String, Triple<String, PermissionRequest, Array<String>>>()
@@ -353,9 +368,69 @@ class WebViewSessionManager(
             isWebViewFeatureSupported(WebViewFeature.FORCE_DARK)
     }
 
-    private fun buildForceDarkInjectionScript(prefs: BrowserPreferencesState): String {
-        val enabled = isEffectiveDarkWebPage(prefs)
-        val overrideCss = isForceDarkOverride(prefs)
+    private fun isEffectiveDarkForHost(prefs: BrowserPreferencesState, host: String): Boolean {
+        val perm = if (host.isNotBlank()) sitePermissionsByHost[host] else null
+        return when (perm?.darkModePolicy) {
+            SitePermissionPolicy.ALLOW -> true
+            SitePermissionPolicy.BLOCK -> false
+            else -> isEffectiveDarkWebPage(prefs)
+        }
+    }
+
+    private fun isForceDarkOverrideForHost(prefs: BrowserPreferencesState, host: String): Boolean {
+        val perm = if (host.isNotBlank()) sitePermissionsByHost[host] else null
+        return when (perm?.darkModePolicy) {
+            SitePermissionPolicy.ALLOW -> true
+            SitePermissionPolicy.BLOCK -> false
+            else -> isForceDarkOverride(prefs)
+        }
+    }
+
+    private fun applyDarkModeForHost(webView: WebView, host: String, prefs: BrowserPreferencesState) {
+        val perm = if (host.isNotBlank()) sitePermissionsByHost[host] else null
+        val wantDarkContext = when (perm?.darkModePolicy) {
+            SitePermissionPolicy.ALLOW -> true
+            SitePermissionPolicy.BLOCK -> false
+            else -> shouldUseDarkWebContext(prefs)
+        }
+        val darkWebEnabled = isEffectiveDarkForHost(prefs, host)
+        val forceDarkOverride = isForceDarkOverrideForHost(prefs, host)
+        syncWebViewDarkContext(webView, wantDarkContext)
+        val s = webView.settings
+        if (isWebViewFeatureSupported(WebViewFeature.FORCE_DARK)) {
+            runCatching {
+                @Suppress("DEPRECATION")
+                val mode = if (forceDarkOverride || darkWebEnabled) {
+                    WebSettingsCompat.FORCE_DARK_ON
+                } else {
+                    WebSettingsCompat.FORCE_DARK_OFF
+                }
+                @Suppress("DEPRECATION")
+                WebSettingsCompat.setForceDark(s, mode)
+            }
+        }
+        if (isWebViewFeatureSupported(WebViewFeature.FORCE_DARK_STRATEGY)) {
+            runCatching {
+                @Suppress("DEPRECATION")
+                val strategy = if (forceDarkOverride) {
+                    WebSettingsCompat.DARK_STRATEGY_USER_AGENT_DARKENING_ONLY
+                } else {
+                    WebSettingsCompat.DARK_STRATEGY_PREFER_WEB_THEME_OVER_USER_AGENT_DARKENING
+                }
+                @Suppress("DEPRECATION")
+                WebSettingsCompat.setForceDarkStrategy(s, strategy)
+            }
+        }
+        if (isWebViewFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
+            runCatching {
+                WebSettingsCompat.setAlgorithmicDarkeningAllowed(s, darkWebEnabled)
+            }
+        }
+    }
+
+    private fun buildForceDarkInjectionScript(prefs: BrowserPreferencesState, host: String = ""): String {
+        val enabled = isEffectiveDarkForHost(prefs, host)
+        val overrideCss = isForceDarkOverrideForHost(prefs, host)
         val nativeActive = hasNativeWebViewDarkening()
         if (!enabled) {
             return RenderingOptimizerScripts.buildForceDarkScript(enabled = false)
@@ -450,8 +525,19 @@ class WebViewSessionManager(
             syncDocumentStartPrivacyScript(tabId, webView)
             val host = currentHostByTab[tabId] ?: SwiftShieldEngine.normalizeHost(webView.url.orEmpty())
             applyHostPermissionsToWebView(tabId, webView, host, isIncognito)
-            if (tabId !in sandboxedLocalTabIds && forceDarkJs.isNotEmpty()) {
-                webView.evaluateJavascript(forceDarkJs, null)
+            if (tabId in mediaActiveTabIds) {
+                val allowBg = prefs.backgroundAudioEnabled && !SwiftShieldEngine.isYouTubeHost(host)
+                (webView as? BackgroundAudioWebView)?.keepPlayingInBackground = allowBg
+            }
+            val effectiveForceDarkJs = if (host.isNotBlank() && sitePermissionsByHost[host]?.darkModePolicy != null &&
+                sitePermissionsByHost[host]?.darkModePolicy != SitePermissionPolicy.DEFAULT
+            ) {
+                runCatching { buildForceDarkInjectionScript(prefs, host) }.getOrDefault("")
+            } else {
+                forceDarkJs
+            }
+            if (tabId !in sandboxedLocalTabIds && effectiveForceDarkJs.isNotEmpty()) {
+                webView.evaluateJavascript(effectiveForceDarkJs, null)
             }
             val currentUrl = webView.url.orEmpty()
             if ((darkContextFlipped || prevDarkWebPage != newDarkWebPage || prevForceDarkOverride != newForceDarkOverride) &&
@@ -661,8 +747,42 @@ class WebViewSessionManager(
         scheduleStandbyPrewarm()
     }
 
+    private val isEmulatedGpu: Boolean by lazy {
+        val hardware = Build.HARDWARE.orEmpty().lowercase()
+        val product = Build.PRODUCT.orEmpty().lowercase()
+        val fingerprint = Build.FINGERPRINT.orEmpty().lowercase()
+        val model = Build.MODEL.orEmpty().lowercase()
+        val device = Build.DEVICE.orEmpty().lowercase()
+        val board = Build.BOARD.orEmpty().lowercase()
+        val brand = Build.BRAND.orEmpty().lowercase()
+        hardware.contains("goldfish") ||
+            hardware.contains("ranchu") ||
+            hardware.contains("cutf") ||
+            hardware.contains("virtio") ||
+            board.contains("cutf") ||
+            board.contains("goldfish") ||
+            board.contains("ranchu") ||
+            device.startsWith("vsoc") ||
+            device.startsWith("emu64") ||
+            device.startsWith("generic") ||
+            product.contains("sdk") ||
+            product.contains("emulator") ||
+            product.startsWith("aosp_cf") ||
+            product.startsWith("cf_") ||
+            model.contains("emulator") ||
+            model.contains("cuttlefish") ||
+            model.contains("android sdk built for") ||
+            brand.startsWith("generic") ||
+            fingerprint.startsWith("generic") ||
+            fingerprint.contains("emulator") ||
+            fingerprint.contains("cuttlefish")
+    }
+
     private fun scheduleStandbyPrewarm() {
-        if (prewarmedWebView != null || prewarmScheduled || pool.size >= 6) return
+        // Skip eager offscreen WebView pre-warming on virtualized/emulated GPUs where
+        // initializing Chromium before a tab actually navigates probes missing DRM render nodes
+        // ("Failed to open rendernode: No such file or directory") and wastes GPU memory.
+        if (isEmulatedGpu || prewarmedWebView != null || prewarmScheduled || pool.size >= 6) return
         prewarmScheduled = true
         runCatching {
             Looper.getMainLooper().queue.addIdleHandler {
@@ -676,19 +796,6 @@ class WebViewSessionManager(
         }.onFailure {
             prewarmScheduled = false
         }
-    }
-
-    private fun isEmulatedGpuEnvironment(): Boolean {
-        val hardware = Build.HARDWARE.orEmpty().lowercase()
-        val product = Build.PRODUCT.orEmpty().lowercase()
-        val fingerprint = Build.FINGERPRINT.orEmpty().lowercase()
-        return hardware.contains("goldfish") ||
-            hardware.contains("ranchu") ||
-            hardware.contains("cutf") ||
-            product.contains("sdk") ||
-            product.contains("emulator") ||
-            fingerprint.startsWith("generic") ||
-            fingerprint.contains("emulator")
     }
 
     fun getOrCreateWebView(
@@ -883,6 +990,72 @@ class WebViewSessionManager(
         }
         runCatching {
             cookieManagerFor(isIncognito).setAcceptThirdPartyCookies(webView, allowThirdParty)
+        }
+
+        // Per-site Display & Reading overrides (Zoom, Desktop Mode, Dark Mode)
+        var displayChanged = false
+        val currentDesktop = (webView.getTag(DESKTOP_TAG_KEY) as? Boolean) ?: currentPrefs.defaultDesktopMode
+        var effectiveDesktop = currentDesktop
+        when (perm?.desktopModePolicy) {
+            SitePermissionPolicy.ALLOW -> {
+                hostDesktopOverrideTabs.add(tabId)
+                if (!currentDesktop) {
+                    effectiveDesktop = true
+                    webView.setTag(DESKTOP_TAG_KEY, true)
+                    applyUserAgentAndViewport(webView, true)
+                    displayChanged = true
+                }
+            }
+            SitePermissionPolicy.BLOCK -> {
+                hostDesktopOverrideTabs.add(tabId)
+                if (currentDesktop) {
+                    effectiveDesktop = false
+                    webView.setTag(DESKTOP_TAG_KEY, false)
+                    applyUserAgentAndViewport(webView, false)
+                    displayChanged = true
+                }
+            }
+            else -> {
+                if (hostDesktopOverrideTabs.remove(tabId) && currentDesktop != currentPrefs.defaultDesktopMode) {
+                    effectiveDesktop = currentPrefs.defaultDesktopMode
+                    webView.setTag(DESKTOP_TAG_KEY, effectiveDesktop)
+                    applyUserAgentAndViewport(webView, effectiveDesktop)
+                    displayChanged = true
+                }
+            }
+        }
+
+        val currentZoom = (webView.getTag(ZOOM_TAG_KEY) as? Int) ?: currentPrefs.defaultTextZoomPercent
+        var effectiveZoom = currentZoom
+        val siteZoom = perm?.textZoomPercent ?: 0
+        if (siteZoom in 50..200) {
+            hostZoomOverrideTabs.add(tabId)
+            if (currentZoom != siteZoom) {
+                effectiveZoom = siteZoom
+                webView.setTag(ZOOM_TAG_KEY, siteZoom)
+                s.textZoom = siteZoom
+                displayChanged = true
+            }
+        } else if (hostZoomOverrideTabs.remove(tabId)) {
+            val defaultZoom = currentPrefs.defaultTextZoomPercent.coerceIn(50, 200)
+            if (currentZoom != defaultZoom) {
+                effectiveZoom = defaultZoom
+                webView.setTag(ZOOM_TAG_KEY, defaultZoom)
+                s.textZoom = defaultZoom
+                displayChanged = true
+            }
+        }
+
+        applyDarkModeForHost(webView, host, currentPrefs)
+        if (perm != null && perm.darkModePolicy != SitePermissionPolicy.DEFAULT && tabId !in sandboxedLocalTabIds) {
+            val siteDarkJs = runCatching { buildForceDarkInjectionScript(currentPrefs, host) }.getOrDefault("")
+            if (siteDarkJs.isNotEmpty()) {
+                webView.evaluateJavascript(siteDarkJs, null)
+            }
+        }
+
+        if (displayChanged && host.isNotBlank()) {
+            listener.onSiteDisplayOverrideApplied(tabId, host, effectiveDesktop, effectiveZoom)
         }
     }
 
@@ -1243,6 +1416,9 @@ class WebViewSessionManager(
             isFocusable = true
             isFocusableInTouchMode = true
             overScrollMode = View.OVER_SCROLL_NEVER
+            onTextSelectionAction = { action, selectedText ->
+                listener.onTextSelectionAction(action, selectedText)
+            }
         }
     }
 
@@ -1341,7 +1517,7 @@ class WebViewSessionManager(
                 WebSettingsCompat.setAlgorithmicDarkeningAllowed(s, darkWebEnabled)
             }
         }
-        val enableOffscreenPreRaster = prefs.hardwareAcceleration && !isEmulatedGpuEnvironment()
+        val enableOffscreenPreRaster = prefs.hardwareAcceleration && !isEmulatedGpu
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             runCatching { s.offscreenPreRaster = enableOffscreenPreRaster }
         }
@@ -1528,7 +1704,7 @@ class WebViewSessionManager(
                                 val isEnded = safeState == "ended"
                                 if (isPlaying) {
                                     mediaActiveTabIds.add(tabId)
-                                    val allowBgPlayback = !SwiftShieldEngine.isYouTubeHost(originHost)
+                                    val allowBgPlayback = currentPrefs.backgroundAudioEnabled && !SwiftShieldEngine.isYouTubeHost(originHost)
                                     (view as? BackgroundAudioWebView)?.keepPlayingInBackground = allowBgPlayback
                                 } else if (isEnded) {
                                     mediaActiveTabIds.remove(tabId)
@@ -2148,10 +2324,15 @@ class WebViewSessionManager(
                             append(cachedPerformanceJs)
                             append('\n')
                         }
-                        if (isEffectiveDarkWebPage(prefs)) {
-                            val forceDarkJs = cachedForceDarkJs.ifEmpty {
-                                runCatching { buildForceDarkInjectionScript(prefs) }.getOrDefault("").also {
-                                    cachedForceDarkJs = it
+                        val hostDarkOverride = sitePermissionsByHost[pageHost]?.darkModePolicy
+                        if (isEffectiveDarkForHost(prefs, pageHost) || hostDarkOverride == SitePermissionPolicy.BLOCK) {
+                            val forceDarkJs = if (hostDarkOverride != null && hostDarkOverride != SitePermissionPolicy.DEFAULT) {
+                                runCatching { buildForceDarkInjectionScript(prefs, pageHost) }.getOrDefault("")
+                            } else {
+                                cachedForceDarkJs.ifEmpty {
+                                    runCatching { buildForceDarkInjectionScript(prefs) }.getOrDefault("").also {
+                                        cachedForceDarkJs = it
+                                    }
                                 }
                             }
                             if (forceDarkJs.isNotEmpty()) {
@@ -2287,6 +2468,20 @@ class WebViewSessionManager(
                 view: WebView?,
                 detail: RenderProcessGoneDetail?
             ): Boolean {
+                val didCrash = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    detail?.didCrash() ?: true
+                } else {
+                    true
+                }
+                val priorityAtExit = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    detail?.rendererPriorityAtExit()
+                } else {
+                    null
+                }
+                com.fevro.browser.data.CrashReportManager.recordRendererCrash(
+                    didCrash = didCrash,
+                    rendererPriorityAtExit = priorityAtExit
+                )
                 destroyTab(tabId)
                 listener.onPageError(tabId, "Page renderer restarted. Tap reload to continue.")
                 return true
@@ -2503,10 +2698,136 @@ private class BackgroundAudioWebView(
     @Volatile
     var isDarkThemeContext: Boolean = initialDarkTheme
 
+    var onTextSelectionAction: ((WebTextSelectionAction, String) -> Unit)? = null
+
     override fun onWindowVisibilityChanged(visibility: Int) {
         if (visibility != View.VISIBLE && keepPlayingInBackground) {
             return
         }
         super.onWindowVisibilityChanged(visibility)
+    }
+
+    override fun startActionMode(callback: ActionMode.Callback?, type: Int): ActionMode? {
+        if (callback == null || onTextSelectionAction == null) {
+            return super.startActionMode(callback, type)
+        }
+        val wrapped = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && callback is ActionMode.Callback2) {
+            TextSelectionCallback2(callback)
+        } else {
+            TextSelectionCallback(callback)
+        }
+        return super.startActionMode(wrapped, type)
+    }
+
+    override fun startActionMode(callback: ActionMode.Callback?): ActionMode? {
+        if (callback == null || onTextSelectionAction == null) {
+            return super.startActionMode(callback)
+        }
+        return super.startActionMode(TextSelectionCallback(callback))
+    }
+
+    private fun addCustomTextActions(menu: Menu) {
+        if (menu.findItem(MENU_ID_SEARCH) == null) {
+            menu.add(Menu.NONE, MENU_ID_SEARCH, 10, "Search")
+                .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
+        }
+        if (menu.findItem(MENU_ID_TRANSLATE) == null) {
+            menu.add(Menu.NONE, MENU_ID_TRANSLATE, 11, "Translate")
+                .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
+        }
+        if (menu.findItem(MENU_ID_OPEN_NEW_TAB) == null) {
+            menu.add(Menu.NONE, MENU_ID_OPEN_NEW_TAB, 12, "Open in new tab")
+                .setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER)
+        }
+        if (menu.findItem(MENU_ID_SHARE) == null) {
+            menu.add(Menu.NONE, MENU_ID_SHARE, 13, "Share")
+                .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
+        }
+    }
+
+    private fun handleCustomActionItem(mode: ActionMode?, item: MenuItem?): Boolean {
+        val action = when (item?.itemId) {
+            MENU_ID_SEARCH -> WebTextSelectionAction.SEARCH
+            MENU_ID_TRANSLATE -> WebTextSelectionAction.TRANSLATE
+            MENU_ID_SHARE -> WebTextSelectionAction.SHARE
+            MENU_ID_OPEN_NEW_TAB -> WebTextSelectionAction.OPEN_IN_NEW_TAB
+            else -> return false
+        }
+        evaluateJavascript("(function(){return window.getSelection?window.getSelection().toString():'';})()") { raw ->
+            val selected = decodeJsString(raw).trim()
+            if (selected.isNotBlank()) {
+                onTextSelectionAction?.invoke(action, selected)
+            }
+        }
+        mode?.finish()
+        return true
+    }
+
+    private fun decodeJsString(raw: String?): String {
+        if (raw.isNullOrBlank() || raw == "null") return ""
+        return runCatching { JSONObject("{\"v\":$raw}").optString("v", "") }.getOrElse {
+            raw.trim().removeSurrounding("\"")
+        }
+    }
+
+    private inner class TextSelectionCallback(
+        private val delegate: ActionMode.Callback
+    ) : ActionMode.Callback {
+        override fun onCreateActionMode(mode: ActionMode?, menu: Menu?): Boolean {
+            val created = delegate.onCreateActionMode(mode, menu)
+            if (created && menu != null) addCustomTextActions(menu)
+            return created
+        }
+
+        override fun onPrepareActionMode(mode: ActionMode?, menu: Menu?): Boolean {
+            val prepared = delegate.onPrepareActionMode(mode, menu)
+            if (menu != null) addCustomTextActions(menu)
+            return prepared
+        }
+
+        override fun onActionItemClicked(mode: ActionMode?, item: MenuItem?): Boolean {
+            if (handleCustomActionItem(mode, item)) return true
+            return delegate.onActionItemClicked(mode, item)
+        }
+
+        override fun onDestroyActionMode(mode: ActionMode?) {
+            delegate.onDestroyActionMode(mode)
+        }
+    }
+
+    private inner class TextSelectionCallback2(
+        private val delegate: ActionMode.Callback2
+    ) : ActionMode.Callback2() {
+        override fun onCreateActionMode(mode: ActionMode?, menu: Menu?): Boolean {
+            val created = delegate.onCreateActionMode(mode, menu)
+            if (created && menu != null) addCustomTextActions(menu)
+            return created
+        }
+
+        override fun onPrepareActionMode(mode: ActionMode?, menu: Menu?): Boolean {
+            val prepared = delegate.onPrepareActionMode(mode, menu)
+            if (menu != null) addCustomTextActions(menu)
+            return prepared
+        }
+
+        override fun onActionItemClicked(mode: ActionMode?, item: MenuItem?): Boolean {
+            if (handleCustomActionItem(mode, item)) return true
+            return delegate.onActionItemClicked(mode, item)
+        }
+
+        override fun onDestroyActionMode(mode: ActionMode?) {
+            delegate.onDestroyActionMode(mode)
+        }
+
+        override fun onGetContentRect(mode: ActionMode?, view: View?, outRect: Rect?) {
+            delegate.onGetContentRect(mode, view, outRect)
+        }
+    }
+
+    companion object {
+        private const val MENU_ID_SEARCH = 0x7F0A1001
+        private const val MENU_ID_TRANSLATE = 0x7F0A1002
+        private const val MENU_ID_OPEN_NEW_TAB = 0x7F0A1003
+        private const val MENU_ID_SHARE = 0x7F0A1004
     }
 }

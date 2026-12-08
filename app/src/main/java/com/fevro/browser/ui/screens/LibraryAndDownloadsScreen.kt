@@ -1,6 +1,8 @@
 package com.fevro.browser.ui.screens
 
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -36,11 +38,16 @@ import androidx.compose.material.icons.rounded.Bookmarks
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.FileDownload
+import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -62,7 +69,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -111,14 +123,58 @@ fun LibraryAndDownloadsScreen(
     onDeleteBookmark: (Long) -> Unit,
     onDeleteHistoryItem: (Long) -> Unit,
     onClearBrowsingData: (clearHistory: Boolean, clearCache: Boolean, clearCookies: Boolean, sinceMillis: Long) -> Unit,
+    onImportBookmarksHtml: (String) -> Unit = {},
+    onExportBookmarksHtml: () -> String = { "" },
+    onShowMessage: (String) -> Unit = {},
     onClose: () -> Unit
 ) {
     val strings = LocalAppStrings.current
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     var searchQuery by remember { mutableStateOf("") }
     var showAddBookmarkDialog by remember { mutableStateOf(false) }
     var showClearDataDialog by remember { mutableStateOf(false) }
+    var showBookmarksMenu by remember { mutableStateOf(false) }
     var historyRangeFilter by remember { mutableStateOf(HistoryRangeFilter.ALL) }
     var selectedBookmarkFolder by remember { mutableStateOf("All") }
+
+    val importBookmarksLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            coroutineScope.launch {
+                val html = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                    }.getOrNull()
+                }
+                if (html != null) {
+                    onImportBookmarksHtml(html)
+                } else {
+                    onShowMessage("Could not read selected bookmarks file")
+                }
+            }
+        }
+    }
+
+    val exportBookmarksLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/html")
+    ) { uri ->
+        if (uri != null) {
+            coroutineScope.launch {
+                val content = onExportBookmarksHtml()
+                val ok = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(content.toByteArray(Charsets.UTF_8))
+                        }
+                        true
+                    }.getOrDefault(false)
+                }
+                onShowMessage(if (ok) "Exported ${bookmarks.size} bookmarks" else "Could not export bookmarks")
+            }
+        }
+    }
 
     val hasItemsInActiveTab = when (activeTab) {
         LibraryTab.BOOKMARKS -> bookmarks.isNotEmpty()
@@ -173,6 +229,40 @@ fun LibraryAndDownloadsScreen(
                                     .testTag("library_add_bookmark")
                             ) {
                                 Icon(Icons.Rounded.Add, contentDescription = "Add bookmark")
+                            }
+                            Box {
+                                IconButton(
+                                    onClick = { showBookmarksMenu = true },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("library_bookmarks_overflow")
+                                ) {
+                                    Icon(Icons.Rounded.MoreVert, contentDescription = "Import or export bookmarks")
+                                }
+                                DropdownMenu(
+                                    expanded = showBookmarksMenu,
+                                    onDismissRequest = { showBookmarksMenu = false }
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("Import Bookmarks (Chrome / Firefox HTML)") },
+                                        leadingIcon = { Icon(Icons.Rounded.FileUpload, contentDescription = null) },
+                                        onClick = {
+                                            showBookmarksMenu = false
+                                            importBookmarksLauncher.launch(arrayOf("text/html", "text/plain", "*/*"))
+                                        },
+                                        modifier = Modifier.testTag("library_import_bookmarks")
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Export Bookmarks (HTML)") },
+                                        leadingIcon = { Icon(Icons.Rounded.FileDownload, contentDescription = null) },
+                                        enabled = bookmarks.isNotEmpty(),
+                                        onClick = {
+                                            showBookmarksMenu = false
+                                            exportBookmarksLauncher.launch("fevro-bookmarks.html")
+                                        },
+                                        modifier = Modifier.testTag("library_export_bookmarks")
+                                    )
+                                }
                             }
                         }
                         LibraryTab.HISTORY -> {

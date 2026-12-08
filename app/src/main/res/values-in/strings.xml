@@ -28,5 +28,23 @@
     <string name="shortcut_incognito_short">Tab Privat</string>
     <string name="shortcut_incognito_long">Buka tab privat</string>
     <string name="shortcut_reading_list_short">Daftar Bacaan</string>
-    <string name="shortcut_reading_list_long">Buka Daftar Bacaan offline</string>
+    <string name="shortcut_reading_list_long">Buka Daftar Bacaan luring</string>
+    <string name="offline_title">Anda sedang luring</string>
+    <string name="offline_subtitle">Periksa Wi-Fi atau data seluler Anda. Fevro akan memuat halaman ini secara otomatis setelah terhubung kembali.</string>
+    <string name="offline_status_waiting">Luring \u2022 Muat otomatis saat terhubung</string>
+    <string name="offline_status_checking">Memeriksa koneksi\u2026</string>
+    <string name="offline_status_reconnected">Kembali daring \u2022 Siap menjelajah</string>
+    <string name="offline_network_settings">Pengaturan Jaringan</string>
+    <string name="offline_try_again">Coba Lagi</string>
+    <string name="offline_load_page_now">Muat Halaman Sekarang</string>
+    <string name="offline_banner_message">Tidak ada koneksi internet</string>
+    <string name="offline_banner_reconnected">Kembali terhubung</string>
+    <string name="offline_read_saved_title">Baca saat luring</string>
+    <string name="offline_game_title">Fevro Hop</string>
+    <string name="offline_game_subtitle">Ketuk untuk melompati menara sinyal sambil menunggu</string>
+    <string name="feedback_title">Kirim Masukan</string>
+    <string name="feedback_subtitle_cloud">Tanpa masuk akun \u2022 Langsung ke tim Fevro</string>
+    <string name="feedback_submit_cta">Kirim Masukan</string>
+    <string name="feedback_sending">Mengirim\u2026</string>
+    <string name="feedback_recent_title">Masukan terbaru Anda</string>
 </resources>

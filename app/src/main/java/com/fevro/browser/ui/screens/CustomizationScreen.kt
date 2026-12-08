@@ -94,6 +94,7 @@ import com.fevro.browser.data.ReaderFontChoice
 import com.fevro.browser.data.ReaderLineSpacing
 import com.fevro.browser.data.ReaderPaperTheme
 import com.fevro.browser.data.StartPageWallpaper
+import com.fevro.browser.data.TabAutoArchivePeriod
 import com.fevro.browser.data.TabLayoutMode
 import com.fevro.browser.data.ThemeMode
 import com.fevro.browser.data.ToolbarShortcutAction
@@ -859,6 +860,15 @@ fun CustomizationScreen(
                         }
                         item {
                             SettingSwitchRow(
+                                title = "Swipe Edge to Navigate Back / Forward",
+                                subtitle = "Swipe from left or right screen edges to step through page history",
+                                checked = preferences.swipeNavigateEnabled,
+                                onCheckedChange = { v -> onUpdatePreferences { it.copy(swipeNavigateEnabled = v) } },
+                                tag = "custom_swipe_navigate"
+                            )
+                        }
+                        item {
+                            SettingSwitchRow(
                                 title = "Pull-to-Refresh Web Pages",
                                 subtitle = "Swipe down from top of a page to reload (disable for web apps with pull gestures)",
                                 checked = preferences.pullToRefreshEnabled,
@@ -971,6 +981,68 @@ fun CustomizationScreen(
                                         modifier = Modifier
                                             .weight(1f)
                                             .testTag("tab_layout_${mode.name.lowercase()}")
+                                    )
+                                }
+                            }
+                        }
+
+                        item { SettingsSectionTitle("Auto-Archive Inactive Tabs") }
+                        item {
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Text(
+                                        text = "Automatically tuck away tabs you haven't visited recently into the Archived Tabs drawer in the Tab Switcher. Restore them anytime in one tap.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState())
+                                    ) {
+                                        TabAutoArchivePeriod.entries.forEach { period ->
+                                            FilterChip(
+                                                selected = preferences.tabAutoArchivePeriod == period,
+                                                onClick = { onUpdatePreferences { it.copy(tabAutoArchivePeriod = period) } },
+                                                label = { Text(period.label) },
+                                                modifier = Modifier.testTag("tab_auto_archive_${period.name.lowercase()}")
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        item { SettingsSectionTitle("Smart Tab Management") }
+                        item {
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = "Built into the Tab Switcher",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "• Swipe any tab card or row left/right to close it\n• Tap Auto-Group by Site to cluster tabs by domain\n• Tap Close Duplicates to remove identical open tabs",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                             }

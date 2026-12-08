@@ -156,6 +156,13 @@ enum class StartupBehavior(val label: String, val subtitle: String) {
     CUSTOM_HOME("Open Custom Homepage", "Load your configured homepage URL")
 }
 
+enum class TabAutoArchivePeriod(val label: String, val durationMillis: Long) {
+    NEVER("Off", Long.MAX_VALUE),
+    DAYS_7("After 7 days", 7L * 24L * 60L * 60L * 1000L),
+    DAYS_14("After 14 days", 14L * 24L * 60L * 60L * 1000L),
+    DAYS_30("After 30 days", 30L * 24L * 60L * 60L * 1000L)
+}
+
 data class BrowserPreferencesState(
     // Appearance & Customization
     val appLanguageTag: String = AppLanguage.SYSTEM.tag,
@@ -182,6 +189,7 @@ data class BrowserPreferencesState(
     val swipeNavigateEnabled: Boolean = true,
     val pullToRefreshEnabled: Boolean = true,
     val tabLayoutMode: TabLayoutMode = TabLayoutMode.GRID,
+    val tabAutoArchivePeriod: TabAutoArchivePeriod = TabAutoArchivePeriod.DAYS_14,
     val toolbarQuickAction1: ToolbarShortcutAction = ToolbarShortcutAction.NONE,
     val toolbarQuickAction2: ToolbarShortcutAction = ToolbarShortcutAction.NONE,
     // Speed & Rendering Engine
@@ -246,6 +254,10 @@ data class BrowserPreferencesState(
     val saveFormAutofill: Boolean = true,
     val hardwareAcceleration: Boolean = true,
     val analyticsEnabled: Boolean = true,
+    val crashReportingEnabled: Boolean = true,
+    val autoSendCrashReports: Boolean = false,
+    val backgroundAudioEnabled: Boolean = true,
+    val hasCompletedOnboarding: Boolean = false,
     // Reader Defaults
     val readerFontSizeSp: Int = 18,
     val readerPaperTheme: ReaderPaperTheme = ReaderPaperTheme.LIGHT,
@@ -282,6 +294,7 @@ class BrowserPreferencesStore(private val context: Context) {
         val SWIPE_NAVIGATE = booleanPreferencesKey("swipe_navigate")
         val PULL_TO_REFRESH = booleanPreferencesKey("pull_to_refresh")
         val TAB_LAYOUT_MODE = stringPreferencesKey("tab_layout_mode")
+        val TAB_AUTO_ARCHIVE_PERIOD = stringPreferencesKey("tab_auto_archive_period")
         val TOOLBAR_QUICK_ACTION_1 = stringPreferencesKey("toolbar_quick_action_1")
         val TOOLBAR_QUICK_ACTION_2 = stringPreferencesKey("toolbar_quick_action_2")
 
@@ -344,6 +357,10 @@ class BrowserPreferencesStore(private val context: Context) {
         val SAVE_FORM_AUTOFILL = booleanPreferencesKey("save_form_autofill")
         val HARDWARE_ACCEL = booleanPreferencesKey("hardware_accel")
         val ANALYTICS_ENABLED = booleanPreferencesKey("analytics_enabled")
+        val CRASH_REPORTING_ENABLED = booleanPreferencesKey("crash_reporting_enabled")
+        val AUTO_SEND_CRASH_REPORTS = booleanPreferencesKey("auto_send_crash_reports")
+        val BACKGROUND_AUDIO_ENABLED = booleanPreferencesKey("background_audio_enabled")
+        val HAS_COMPLETED_ONBOARDING = booleanPreferencesKey("has_completed_onboarding")
 
         val READER_FONT_SIZE = intPreferencesKey("reader_font_size")
         val READER_PAPER = stringPreferencesKey("reader_paper")
@@ -377,6 +394,7 @@ class BrowserPreferencesStore(private val context: Context) {
         swipeNavigateEnabled = p[Keys.SWIPE_NAVIGATE] ?: true,
         pullToRefreshEnabled = p[Keys.PULL_TO_REFRESH] ?: true,
         tabLayoutMode = p[Keys.TAB_LAYOUT_MODE]?.let { runCatching { TabLayoutMode.valueOf(it) }.getOrNull() } ?: TabLayoutMode.GRID,
+        tabAutoArchivePeriod = p[Keys.TAB_AUTO_ARCHIVE_PERIOD]?.let { runCatching { TabAutoArchivePeriod.valueOf(it) }.getOrNull() } ?: TabAutoArchivePeriod.DAYS_14,
         toolbarQuickAction1 = p[Keys.TOOLBAR_QUICK_ACTION_1]?.let { runCatching { ToolbarShortcutAction.valueOf(it) }.getOrNull() } ?: ToolbarShortcutAction.NONE,
         toolbarQuickAction2 = p[Keys.TOOLBAR_QUICK_ACTION_2]?.let { runCatching { ToolbarShortcutAction.valueOf(it) }.getOrNull() } ?: ToolbarShortcutAction.NONE,
         turboModeEnabled = p[Keys.TURBO_MODE] ?: true,
@@ -435,6 +453,10 @@ class BrowserPreferencesStore(private val context: Context) {
         saveFormAutofill = p[Keys.SAVE_FORM_AUTOFILL] ?: true,
         hardwareAcceleration = p[Keys.HARDWARE_ACCEL] ?: true,
         analyticsEnabled = p[Keys.ANALYTICS_ENABLED] ?: true,
+        crashReportingEnabled = p[Keys.CRASH_REPORTING_ENABLED] ?: true,
+        autoSendCrashReports = p[Keys.AUTO_SEND_CRASH_REPORTS] ?: false,
+        backgroundAudioEnabled = p[Keys.BACKGROUND_AUDIO_ENABLED] ?: true,
+        hasCompletedOnboarding = p[Keys.HAS_COMPLETED_ONBOARDING] ?: false,
         readerFontSizeSp = (p[Keys.READER_FONT_SIZE] ?: 18).coerceIn(14, 24),
         readerPaperTheme = p[Keys.READER_PAPER]?.let { runCatching { ReaderPaperTheme.valueOf(it) }.getOrNull() } ?: ReaderPaperTheme.LIGHT,
         readerFontChoice = p[Keys.READER_FONT_CHOICE]?.let { runCatching { ReaderFontChoice.valueOf(it) }.getOrNull() } ?: ReaderFontChoice.SERIF,
@@ -478,6 +500,7 @@ class BrowserPreferencesStore(private val context: Context) {
             p[Keys.SWIPE_NAVIGATE] = updated.swipeNavigateEnabled
             p[Keys.PULL_TO_REFRESH] = updated.pullToRefreshEnabled
             p[Keys.TAB_LAYOUT_MODE] = updated.tabLayoutMode.name
+            p[Keys.TAB_AUTO_ARCHIVE_PERIOD] = updated.tabAutoArchivePeriod.name
             p[Keys.TOOLBAR_QUICK_ACTION_1] = updated.toolbarQuickAction1.name
             p[Keys.TOOLBAR_QUICK_ACTION_2] = updated.toolbarQuickAction2.name
             p[Keys.TURBO_MODE] = updated.turboModeEnabled
@@ -534,6 +557,10 @@ class BrowserPreferencesStore(private val context: Context) {
             p[Keys.SAVE_FORM_AUTOFILL] = updated.saveFormAutofill
             p[Keys.HARDWARE_ACCEL] = updated.hardwareAcceleration
             p[Keys.ANALYTICS_ENABLED] = updated.analyticsEnabled
+            p[Keys.CRASH_REPORTING_ENABLED] = updated.crashReportingEnabled
+            p[Keys.AUTO_SEND_CRASH_REPORTS] = updated.autoSendCrashReports
+            p[Keys.BACKGROUND_AUDIO_ENABLED] = updated.backgroundAudioEnabled
+            p[Keys.HAS_COMPLETED_ONBOARDING] = updated.hasCompletedOnboarding
             p[Keys.READER_FONT_SIZE] = updated.readerFontSizeSp.coerceIn(14, 24)
             p[Keys.READER_PAPER] = updated.readerPaperTheme.name
             p[Keys.READER_FONT_CHOICE] = updated.readerFontChoice.name
@@ -545,8 +572,10 @@ class BrowserPreferencesStore(private val context: Context) {
     suspend fun resetToDefaults() {
         context.browserDataStore.edit { p ->
             val lifetimeBlocked = p[Keys.TOTAL_BLOCKED] ?: 0L
+            val completedOnboarding = p[Keys.HAS_COMPLETED_ONBOARDING] ?: false
             p.clear()
             p[Keys.TOTAL_BLOCKED] = lifetimeBlocked
+            p[Keys.HAS_COMPLETED_ONBOARDING] = completedOnboarding
         }
     }
 
