@@ -1040,6 +1040,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         sessionManager.refreshThemeForCurrentPreferences()
     }
 
+    fun onMemoryPressure(level: Int) {
+        sessionManager.trimInactiveWebViews(level)
+    }
+
     fun refreshDefaultBrowserStatus() {
         val isDefault = DefaultBrowserHelper.isDefaultBrowser(getApplication())
         _uiState.update { state ->

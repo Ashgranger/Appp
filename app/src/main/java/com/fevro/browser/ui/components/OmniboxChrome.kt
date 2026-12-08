@@ -2,7 +2,6 @@ package com.fevro.browser.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -192,38 +191,11 @@ fun BrowserOmniboxBar(
                 )
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
-                val showLoadProgress = !tab.isStartPage && tab.isLoading
-                val animatedProgress by animateFloatAsState(
-                    targetValue = when {
-                        !showLoadProgress -> 0f
-                        tab.progress <= 5 -> 0.08f
-                        else -> (tab.progress / 100f).coerceIn(0.08f, 0.99f)
-                    },
-                    animationSpec = tween(durationMillis = 150),
-                    label = "load_progress"
-                )
-
                 if (isBottom) {
-                    if (animatedProgress > 0.01f) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(2.dp)
-                                .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxHeight()
-                                    .fillMaxWidth(animatedProgress)
-                                    .background(MaterialTheme.colorScheme.primary)
-                            )
-                        }
-                    } else {
-                        HorizontalDivider(
-                            thickness = 0.5.dp,
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-                        )
-                    }
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                    )
                 }
 
                 if (findInPage.isActive) {
@@ -717,26 +689,10 @@ fun BrowserOmniboxBar(
                 }
 
                 if (!isBottom && !tab.isStartPage) {
-                    if (animatedProgress > 0.01f) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(2.dp)
-                                .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxHeight()
-                                    .fillMaxWidth(animatedProgress)
-                                    .background(MaterialTheme.colorScheme.primary)
-                            )
-                        }
-                    } else {
-                        HorizontalDivider(
-                            thickness = 0.5.dp,
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
-                        )
-                    }
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                    )
                 }
             }
         }

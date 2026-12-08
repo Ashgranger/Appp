@@ -130,7 +130,7 @@ object RenderingOptimizerScripts {
                   (document.head || document.documentElement).appendChild(style);
                 }
                 if (${turboMode}) {
-                  var frames = document.querySelectorAll('iframe[src*="ad"], iframe[id*="google_ads"], iframe[class*="ad-"]');
+                  var frames = document.querySelectorAll('iframe[src*="doubleclick.net"], iframe[src*="googlesyndication.com"], iframe[src*="adnxs.com"], iframe[src*="criteo.com"], iframe[id*="google_ads"], iframe[class*="ad-slot"], iframe[class*="ad-banner"]');
                   for (var j = 0; j < frames.length; j++) {
                     frames[j].remove();
                   }
@@ -290,11 +290,11 @@ object RenderingOptimizerScripts {
                   var guardedOpen = function(url) {
                     try {
                       var u = (url || '').toString().toLowerCase();
-                      if (!u || u === 'about:blank' ||
+                      if (u && u !== 'about:blank' && (
                           u.indexOf('popads') !== -1 || u.indexOf('popcash') !== -1 ||
                           u.indexOf('propeller') !== -1 || u.indexOf('adclick') !== -1 ||
                           u.indexOf('doubleclick') !== -1 || u.indexOf('popunder') !== -1 ||
-                          u.indexOf('clickadu') !== -1 || u.indexOf('exoclick') !== -1) {
+                          u.indexOf('clickadu') !== -1 || u.indexOf('exoclick') !== -1)) {
                         if (window === window.top && window.FevroNativeChannel) {
                           window.FevroNativeChannel.postMessage(JSON.stringify({ nonce: $safeNonce, type: 'ad_blocked', source: 'popup-window' }));
                         }
@@ -333,12 +333,18 @@ object RenderingOptimizerScripts {
                     if (hideAnnoyances) {
                       var body = document.body;
                       var docEl = document.documentElement;
-                      if (body && (body.style.overflow === 'hidden' || body.classList.contains('didomi-popup-open') || body.classList.contains('fc-dialog-open'))) {
-                        body.style.setProperty('overflow', 'auto', 'important');
-                        body.style.setProperty('position', 'static', 'important');
-                      }
-                      if (docEl && docEl.style.overflow === 'hidden') {
-                        docEl.style.setProperty('overflow', 'auto', 'important');
+                      var hasConsentOverlay = !!(
+                        document.querySelector('#onetrust-banner-sdk, #onetrust-consent-sdk, #CybotCookiebotDialog, #didomi-host, .qc-cmp2-container, .fc-consent-root, #usercentrics-root') ||
+                        (body && (body.classList.contains('didomi-popup-open') || body.classList.contains('fc-dialog-open')))
+                      );
+                      if (hasConsentOverlay) {
+                        if (body && (body.style.overflow === 'hidden' || body.classList.contains('didomi-popup-open') || body.classList.contains('fc-dialog-open'))) {
+                          body.style.setProperty('overflow', 'auto', 'important');
+                          body.style.setProperty('position', 'static', 'important');
+                        }
+                        if (docEl && docEl.style.overflow === 'hidden') {
+                          docEl.style.setProperty('overflow', 'auto', 'important');
+                        }
                       }
                     }
                   } catch (e) {}
@@ -488,10 +494,14 @@ object RenderingOptimizerScripts {
                 }
                 if ($antiFingerprint && !window.__fevroFpHardened) {
                   window.__fevroFpHardened = true;
-                  try {
-                    Object.defineProperty(navigator, 'deviceMemory', { get: function() { return 4; }, configurable: true });
-                    Object.defineProperty(navigator, 'hardwareConcurrency', { get: function() { return 4; }, configurable: true });
-                  } catch (e) {}
+                  var fpHost = (window.location && window.location.hostname ? window.location.hostname : '').toLowerCase();
+                  var isHeavyHost = /(github\.dev|vscode\.dev|codespaces\.new|gitpod\.io|replit\.com|stackblitz\.com|codesandbox\.io|figma\.com|polymarket\.com|hyperliquid\.xyz|dydx\.(exchange|trade)|gmx\.io|drift\.trade|jup\.ag|aevo\.xyz|lighter\.xyz|paradex\.trade|vertexprotocol\.com|tradingview\.com|dexscreener\.com)$/i.test(fpHost);
+                  if (!isHeavyHost) {
+                    try {
+                      Object.defineProperty(navigator, 'deviceMemory', { get: function() { return 4; }, configurable: true });
+                      Object.defineProperty(navigator, 'hardwareConcurrency', { get: function() { return 4; }, configurable: true });
+                    } catch (e) {}
+                  }
                 }
                 if ($sendDoNotTrack) {
                   try { Object.defineProperty(navigator, 'doNotTrack', { get: function() { return '1'; }, configurable: true }); } catch (e) {}

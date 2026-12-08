@@ -38,7 +38,24 @@ object BrowserEngineGuards {
         "smsto",
         "geo",
         "market",
-        "intent"
+        "intent",
+        // Web3 wallet & DEX deep links (strictly user-gesture gated in shouldOverrideUrlLoading)
+        "wc",
+        "metamask",
+        "phantom",
+        "cbwallet",
+        "trust",
+        "rainbow",
+        "rabby",
+        "okx",
+        "solflare",
+        "backpack",
+        "zerion",
+        "uniswap",
+        "bitkeep",
+        // Cloud IDE / developer deep links (GitHub Codespaces "Open in VS Code")
+        "vscode",
+        "vscode-insiders"
     )
 
     private val DANGEROUS_DOWNLOAD_EXTENSIONS = setOf(

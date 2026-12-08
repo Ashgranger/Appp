@@ -739,13 +739,19 @@ fun BrowserRootScreen(
                         }
                         else -> {
                             val activeWebView = viewModel.getWebViewForTab(activeTab)
+                            val isInteractiveWorkspace = remember(activeTab.displayHost, activeTab.url) {
+                                com.fevro.browser.engine.HeavyWebAppEngine.isInteractiveWorkspaceOrChartApp(
+                                    host = activeTab.displayHost,
+                                    url = activeTab.url
+                                )
+                            }
                             WebViewViewportWithRefreshAndProgress(
                                 webView = activeWebView,
                                 isLoading = activeTab.isLoading,
                                 loadProgress = activeTab.progress,
-                                pullToRefreshEnabled = state.preferences.pullToRefreshEnabled,
+                                pullToRefreshEnabled = state.preferences.pullToRefreshEnabled && !isInteractiveWorkspace,
                                 onRefresh = { viewModel.reloadActiveTab() },
-                                swipeNavigateEnabled = state.preferences.swipeNavigateEnabled,
+                                swipeNavigateEnabled = state.preferences.swipeNavigateEnabled && !isInteractiveWorkspace,
                                 onSwipeBack = { viewModel.goBack() },
                                 onSwipeForward = { viewModel.goForward() },
                                 modifier = Modifier.fillMaxSize()

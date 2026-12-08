@@ -68,6 +68,19 @@ object SafeBrowsingGuard {
         "bybit" to setOf("bybit.com"),
         "jupiter" to setOf("jup.ag"),
         "raydium" to setOf("raydium.io"),
+        "polymarket" to setOf("polymarket.com"),
+        "hyperliquid" to setOf("hyperliquid.xyz"),
+        "dydx" to setOf("dydx.exchange", "dydx.trade"),
+        "gmx" to setOf("gmx.io"),
+        "drift" to setOf("drift.trade"),
+        "vertex" to setOf("vertexprotocol.com"),
+        "aevo" to setOf("aevo.xyz"),
+        "lighter" to setOf("lighter.xyz"),
+        "paradex" to setOf("paradex.trade"),
+        "kalshi" to setOf("kalshi.com"),
+        "tradingview" to setOf("tradingview.com"),
+        "dexscreener" to setOf("dexscreener.com"),
+        "github" to setOf("github.com", "github.dev", "vscode.dev", "codespaces.new"),
         "revoke" to setOf("revoke.cash"),
         "paypal" to setOf("paypal.com", "paypal.me", "paypal.co.uk", "paypal.de", "paypal.fr", "paypal.ca", "paypal.com.au"),
         "google" to setOf(
@@ -176,9 +189,10 @@ object SafeBrowsingGuard {
                 )
             }
 
-            // Crypto brand impersonation combined with claim/airdrop/connect/mint or risky TLD
+            // Crypto brand impersonation on unofficial hosts (only inspect host so legitimate
+            // trading pairs like /trade/AAVE or prediction markets about Coinbase/Binance never false-trigger)
             val matchedCryptoBrand = CRYPTO_BRAND_TOKENS.firstOrNull { brand ->
-                host.contains(brand) || fullLower.contains(brand)
+                host.contains(brand)
             }
             if (matchedCryptoBrand != null) {
                 val hasRiskyTld = SUSPICIOUS_SCAM_TLDS.any { host.endsWith(it) }

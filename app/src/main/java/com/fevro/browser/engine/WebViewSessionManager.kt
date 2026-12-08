@@ -28,6 +28,7 @@ import android.webkit.JsResult
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.SafeBrowsingResponse
+import android.webkit.ServiceWorkerController
 import android.webkit.SslErrorHandler
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
@@ -40,6 +41,7 @@ import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.webkit.WebViewDatabase
+import android.content.ComponentCallbacks2
 import android.content.Intent
 import android.content.res.Configuration
 import android.os.Handler
@@ -156,10 +158,15 @@ class WebViewSessionManager(
     private val appliedHostPolicyKeyByTab = ConcurrentHashMap<String, String>()
     private val desktopRewriteCountByTab = ConcurrentHashMap<String, Pair<String, Int>>()
     private val pendingReaderChecks = ConcurrentHashMap<String, Runnable>()
+    private val tabLastActiveAt = ConcurrentHashMap<String, Long>()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val secureRandom = SecureRandom()
     private var prewarmedWebView: WebView? = null
     private var prewarmScheduled: Boolean = false
+    @Volatile
+    private var activeTabIdRef: String? = null
+    @Volatile
+    private var serviceWorkerConfigured: Boolean = false
     @Volatile
     private var cleanedStaleIncognitoProfile: Boolean = false
 
@@ -755,10 +762,14 @@ class WebViewSessionManager(
         val device = Build.DEVICE.orEmpty().lowercase()
         val board = Build.BOARD.orEmpty().lowercase()
         val brand = Build.BRAND.orEmpty().lowercase()
+        val manufacturer = Build.MANUFACTURER.orEmpty().lowercase()
+        val host = Build.HOST.orEmpty().lowercase()
         hardware.contains("goldfish") ||
             hardware.contains("ranchu") ||
             hardware.contains("cutf") ||
             hardware.contains("virtio") ||
+            hardware.contains("qemu") ||
+            hardware.contains("vbox") ||
             board.contains("cutf") ||
             board.contains("goldfish") ||
             board.contains("ranchu") ||
@@ -767,15 +778,22 @@ class WebViewSessionManager(
             device.startsWith("generic") ||
             product.contains("sdk") ||
             product.contains("emulator") ||
+            product.contains("google_sdk") ||
+            product.contains("vbox") ||
             product.startsWith("aosp_cf") ||
             product.startsWith("cf_") ||
             model.contains("emulator") ||
             model.contains("cuttlefish") ||
-            model.contains("android sdk built for") ||
+            model.contains("google_sdk") ||
+            model.contains("android sdk") ||
             brand.startsWith("generic") ||
+            manufacturer.contains("genymotion") ||
             fingerprint.startsWith("generic") ||
+            fingerprint.startsWith("unknown") ||
             fingerprint.contains("emulator") ||
-            fingerprint.contains("cuttlefish")
+            fingerprint.contains("cuttlefish") ||
+            fingerprint.contains("vbox") ||
+            host.contains("qemu")
     }
 
     private fun scheduleStandbyPrewarm() {
@@ -804,6 +822,7 @@ class WebViewSessionManager(
         isDesktopMode: Boolean,
         textZoomPercent: Int
     ): WebView {
+        tabLastActiveAt[tabId] = SystemClock.elapsedRealtime()
         pool[tabId]?.let { existing ->
             val currentDesktop = (existing.getTag(DESKTOP_TAG_KEY) as? Boolean) ?: false
             if (currentDesktop != isDesktopMode) {
@@ -818,6 +837,9 @@ class WebViewSessionManager(
             }
             return existing
         }
+
+        evictOverflowBackgroundWebViews(protectedTabId = tabId, maxResident = MAX_RESIDENT_WEBVIEWS - 1)
+        ensureServiceWorkerConfigured()
 
         if (isIncognito) {
             purgeStaleIncognitoProfileIfNeeded()
@@ -854,6 +876,56 @@ class WebViewSessionManager(
         attachClients(webView, tabId, isIncognito)
         pool[tabId] = webView
         return webView
+    }
+
+    private fun ensureServiceWorkerConfigured() {
+        if (serviceWorkerConfigured || Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return
+        serviceWorkerConfigured = true
+        runCatching {
+            val swSettings = ServiceWorkerController.getInstance().serviceWorkerWebSettings
+            swSettings.allowFileAccess = false
+            swSettings.allowContentAccess = false
+            swSettings.blockNetworkLoads = false
+            swSettings.cacheMode = WebSettings.LOAD_DEFAULT
+        }
+    }
+
+    private fun evictOverflowBackgroundWebViews(protectedTabId: String?, maxResident: Int) {
+        if (pool.size <= maxResident) return
+        val candidates = pool.keys
+            .filter { id ->
+                id != protectedTabId &&
+                    id != activeTabIdRef &&
+                    id !in mediaActiveTabIds
+            }
+            .sortedBy { tabLastActiveAt[it] ?: 0L }
+        var excess = pool.size - maxResident
+        for (evictId in candidates) {
+            if (excess <= 0) break
+            destroyTab(evictId)
+            excess--
+        }
+    }
+
+    /**
+     * Responds to Android system memory pressure so foreground heavy web apps
+     * (Polymarket, Perp DEXs, GitHub Codespaces) retain enough renderer RAM instead of OOMing.
+     */
+    fun trimInactiveWebViews(level: Int) {
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            prewarmedWebView?.let { standby ->
+                runCatching { standby.destroy() }
+                prewarmedWebView = null
+            }
+        }
+        val targetMaxResident = when {
+            level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE -> 1
+            level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE -> 2
+            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL -> 2
+            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> 3
+            else -> return
+        }
+        evictOverflowBackgroundWebViews(protectedTabId = activeTabIdRef, maxResident = targetMaxResident)
     }
 
     fun getWebView(tabId: String): WebView? = pool[tabId]
@@ -932,6 +1004,7 @@ class WebViewSessionManager(
     }
 
     fun syncCookiePolicyForActiveTab(isIncognito: Boolean, host: String? = null) {
+        if (pool.isEmpty()) return
         runCatching {
             val cookieOverride = host?.let { sitePermissionsByHost[it]?.cookiesPolicy }
             val isolated = isIncognito && isMultiProfileIsolationSupported
@@ -964,6 +1037,9 @@ class WebViewSessionManager(
         appliedHostPolicyKeyByTab[tabId] = policyKey
 
         val perm = if (host.isNotBlank()) sitePermissionsByHost[host] else null
+        val pageUrl = currentPageUrlByTab[tabId].orEmpty()
+        val isHeavyApp = HeavyWebAppEngine.isHeavyWebApp(host, pageUrl)
+        val needsCrossOriginAuth = HeavyWebAppEngine.needsCrossOriginAuthCookies(host, pageUrl)
         val s = webView.settings
         s.javaScriptEnabled = when (perm?.javascriptPolicy) {
             SitePermissionPolicy.ALLOW -> true
@@ -971,9 +1047,13 @@ class WebViewSessionManager(
             else -> currentPrefs.javaScriptEnabled
         }
         val isolated = isIncognito && isMultiProfileIsolationSupported
-        s.domStorageEnabled = (!isIncognito || isolated) && currentPrefs.domStorageEnabled
+        val allowStorage = (!isIncognito || isolated) && (currentPrefs.domStorageEnabled || isHeavyApp)
+        s.domStorageEnabled = allowStorage
         @Suppress("DEPRECATION")
-        s.databaseEnabled = (!isIncognito || isolated) && currentPrefs.domStorageEnabled
+        s.databaseEnabled = allowStorage
+        if (isHeavyApp && !isIncognito && currentPrefs.webCacheMode != WebCacheMode.NO_CACHE) {
+            s.cacheMode = WebSettings.LOAD_DEFAULT
+        }
         s.mediaPlaybackRequiresUserGesture = when (perm?.autoplayPolicy) {
             SitePermissionPolicy.ALLOW -> false
             SitePermissionPolicy.BLOCK -> true
@@ -986,6 +1066,7 @@ class WebViewSessionManager(
             isIncognito && !isolated -> false
             perm?.cookiesPolicy == SitePermissionPolicy.BLOCK -> false
             perm?.cookiesPolicy == SitePermissionPolicy.ALLOW -> true
+            needsCrossOriginAuth -> true
             else -> !currentPrefs.blockThirdPartyCookies
         }
         runCatching {
@@ -1249,11 +1330,19 @@ class WebViewSessionManager(
     }
 
     fun pauseInactiveTabs(activeTabId: String) {
+        activeTabIdRef = activeTabId
+        tabLastActiveAt[activeTabId] = SystemClock.elapsedRealtime()
         pool.forEach { (id, wv) ->
             if (id == activeTabId || id in mediaActiveTabIds) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    runCatching { wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, isEmulatedGpu) }
+                }
                 wv.onResume()
                 wv.resumeTimers()
             } else {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    runCatching { wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_BOUND, true) }
+                }
                 wv.onPause()
             }
         }
@@ -1261,6 +1350,7 @@ class WebViewSessionManager(
 
     fun destroyTab(tabId: String) {
         cancelPendingCallbacksForTab(tabId)
+        tabLastActiveAt.remove(tabId)
         currentHostByTab.remove(tabId)
         currentPageUrlByTab.remove(tabId)
         sandboxedLocalTabIds.remove(tabId)
@@ -1409,9 +1499,14 @@ class WebViewSessionManager(
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
             setBackgroundColor(if (useDark) 0xFF0B101B.toInt() else 0xFFFFFFFF.toInt())
-            // Rely on activity hardware acceleration (LAYER_TYPE_NONE) so Android cleanly falls back on virtualized GPUs
+            // On virtualized/emulated GPUs without a DRM render node, use software layer compositing
+            // to avoid EGL/Mesa rendernode failures; real devices retain full hardware acceleration.
+            setLayerType(
+                if (currentPrefs.hardwareAcceleration && !isEmulatedGpu) View.LAYER_TYPE_NONE else View.LAYER_TYPE_SOFTWARE,
+                null
+            )
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+                setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, isEmulatedGpu)
             }
             isFocusable = true
             isFocusableInTouchMode = true
@@ -1524,10 +1619,10 @@ class WebViewSessionManager(
         if (isWebViewFeatureSupported(WebViewFeature.OFF_SCREEN_PRERASTER)) {
             runCatching { WebSettingsCompat.setOffscreenPreRaster(s, enableOffscreenPreRaster) }
         }
-        // Use LAYER_TYPE_NONE when hardware acceleration is enabled so Activity's GPU pipeline
-        // composites WebView tiles and HTML5 video surfaces directly without an extra FBO copy.
+        // Use LAYER_TYPE_NONE on real hardware GPUs so Activity's GPU pipeline composites WebView
+        // tiles directly; fall back to LAYER_TYPE_SOFTWARE on virtualized/emulated GPUs lacking DRM render nodes.
         webView.setLayerType(
-            if (prefs.hardwareAcceleration) View.LAYER_TYPE_NONE else View.LAYER_TYPE_SOFTWARE,
+            if (prefs.hardwareAcceleration && !isEmulatedGpu) View.LAYER_TYPE_NONE else View.LAYER_TYPE_SOFTWARE,
             null
         )
 
@@ -1819,6 +1914,9 @@ class WebViewSessionManager(
                 val transport = resultMsg?.obj as? WebView.WebViewTransport
                 if (isUserGesture && transport != null) {
                     val tempWebView = WebView(context).apply {
+                        if (isEmulatedGpu) {
+                            setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+                        }
                         settings.javaScriptEnabled = false
                         settings.allowFileAccess = false
                         settings.allowContentAccess = false
@@ -1836,19 +1934,35 @@ class WebViewSessionManager(
                     }
                     tempWebView.webViewClient = object : WebViewClient() {
                         override fun shouldOverrideUrlLoading(v: WebView?, req: WebResourceRequest?): Boolean {
-                            val destUrl = req?.url?.toString().orEmpty()
+                            val destUri = req?.url
+                            val destUrl = destUri?.toString().orEmpty()
+                            val destScheme = destUri?.scheme?.lowercase().orEmpty()
+                            if (destUrl.isBlank() || destUrl.equals("about:blank", ignoreCase = true)) {
+                                return false
+                            }
                             if (!consumed) {
                                 consumed = true
                                 mainHandler.removeCallbacks(cleanup)
-                                if (destUrl.startsWith("http://", true) || destUrl.startsWith("https://", true)) {
+                                if (destScheme == "http" || destScheme == "https") {
                                     handleNewWindowUrl(tabId, destUrl, pageHost, blockPopups, isIncognito)
+                                } else if (currentPrefs.openLinksInExternalApps &&
+                                    BrowserEngineGuards.isAllowedExternalAppScheme(destScheme)
+                                ) {
+                                    runCatching {
+                                        val externalIntent = Intent(Intent.ACTION_VIEW, destUri).apply {
+                                            addCategory(Intent.CATEGORY_BROWSABLE)
+                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            clipData = null
+                                        }
+                                        context.startActivity(externalIntent)
+                                    }
                                 }
                                 mainHandler.post { runCatching { v?.destroy() } }
                             }
                             return true
                         }
                     }
-                    mainHandler.postDelayed(cleanup, 3000L)
+                    mainHandler.postDelayed(cleanup, 6000L)
                     transport.webView = tempWebView
                     resultMsg.sendToTarget()
                     return true
@@ -2306,6 +2420,7 @@ class WebViewSessionManager(
                     val isDesktopMode = (view.getTag(DESKTOP_TAG_KEY) as? Boolean) ?: false
                     val alreadyInjectedEarly = earlyInjectedUrlByTab[tabId] == finalUrl
                     val pageHost = currentHostByTab[tabId] ?: SwiftShieldEngine.normalizeHost(finalUrl)
+                    val isHeavyWebApp = HeavyWebAppEngine.isHeavyWebApp(pageHost, finalUrl)
                     val siteProtected = prefs.shieldEnabledGlobally && shieldEngine.isSiteProtected(pageHost)
                     val nonce = currentOrNewBridgeNonce(tabId)
 
@@ -2314,13 +2429,15 @@ class WebViewSessionManager(
                             append(RenderingOptimizerScripts.DESKTOP_MODE_JS)
                             append('\n')
                         }
-                        if (!alreadyInjectedEarly && siteProtected && !SwiftShieldEngine.isYouTubeHost(pageHost)) {
+                        // Skip cosmetic DOM MutationObservers and performance DOM scans on heavy real-time web apps
+                        // (Polymarket, Perp DEXs, GitHub Codespaces) to preserve 60fps orderbooks/editors/WebGL charts.
+                        if (!isHeavyWebApp && !alreadyInjectedEarly && siteProtected && !SwiftShieldEngine.isYouTubeHost(pageHost)) {
                             if (cachedCosmeticShieldTemplateJs.isNotEmpty()) {
                                 append(cachedCosmeticShieldTemplateJs.replace(NONCE_PLACEHOLDER, nonce))
                                 append('\n')
                             }
                         }
-                        if (cachedPerformanceJs.isNotEmpty()) {
+                        if (!isHeavyWebApp && cachedPerformanceJs.isNotEmpty()) {
                             append(cachedPerformanceJs)
                             append('\n')
                         }
@@ -2340,17 +2457,21 @@ class WebViewSessionManager(
                                 append('\n')
                             }
                         }
-                        append(buildMediaObserverScript(nonce))
-                        append('\n')
+                        if (!isHeavyWebApp) {
+                            append(buildMediaObserverScript(nonce))
+                            append('\n')
+                        }
                         if (!isWebViewFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT) && cachedPrivacyHardeningJs.isNotEmpty()) {
                             append(cachedPrivacyHardeningJs)
                             append('\n')
                         }
-                        if (prefs.forceEnableZoom && !isDesktopMode) {
+                        if (prefs.forceEnableZoom && !isDesktopMode && !isHeavyWebApp) {
                             append(FORCE_ENABLE_ZOOM_JS)
                             append('\n')
                         }
-                        if (prefs.passwordManagerEnabled && !isIncognito && finalUrl.startsWith("https://", ignoreCase = true)) {
+                        if (prefs.passwordManagerEnabled && !isIncognito && finalUrl.startsWith("https://", ignoreCase = true) &&
+                            !HeavyWebAppEngine.isInteractiveWorkspaceOrChartApp(pageHost, finalUrl)
+                        ) {
                             append(RenderingOptimizerScripts.buildPasswordFormObserverScript(nonce))
                             append('\n')
                         }
@@ -2359,18 +2480,22 @@ class WebViewSessionManager(
                         view.evaluateJavascript(batchedJs, null)
                     }
 
-                    // Defer Reader Mode probe until after initial paint settles so page rendering stays silky-smooth
+                    // Defer Reader Mode probe until after initial paint settles (skip on heavy web apps)
                     pendingReaderChecks.remove(tabId)?.let { view.removeCallbacks(it) }
-                    val readerProbe = Runnable {
-                        pendingReaderChecks.remove(tabId)
-                        if (pool[tabId] === view && currentPageUrlByTab[tabId] == finalUrl) {
-                            view.evaluateJavascript(RenderingOptimizerScripts.READER_ARTICLE_DETECT_JS) { raw ->
-                                listener.onReaderEligibilityDetected(tabId, raw == "true")
+                    if (isHeavyWebApp) {
+                        listener.onReaderEligibilityDetected(tabId, false)
+                    } else {
+                        val readerProbe = Runnable {
+                            pendingReaderChecks.remove(tabId)
+                            if (pool[tabId] === view && currentPageUrlByTab[tabId] == finalUrl) {
+                                view.evaluateJavascript(RenderingOptimizerScripts.READER_ARTICLE_DETECT_JS) { raw ->
+                                    listener.onReaderEligibilityDetected(tabId, raw == "true")
+                                }
                             }
                         }
+                        pendingReaderChecks[tabId] = readerProbe
+                        view.postDelayed(readerProbe, 220L)
                     }
-                    pendingReaderChecks[tabId] = readerProbe
-                    view.postDelayed(readerProbe, 220L)
                 }
 
                 listener.onPageFinished(
@@ -2520,6 +2645,7 @@ class WebViewSessionManager(
         val prefs = currentPrefs
         val isDesktopMode = (view.getTag(DESKTOP_TAG_KEY) as? Boolean) ?: false
         val pageHost = currentHostByTab[tabId] ?: SwiftShieldEngine.normalizeHost(pageUrl)
+        val isHeavyWebApp = HeavyWebAppEngine.isHeavyWebApp(pageHost, pageUrl)
         val siteProtected = prefs.shieldEnabledGlobally && shieldEngine.isSiteProtected(pageHost)
         val nonce = currentOrNewBridgeNonce(tabId)
 
@@ -2528,7 +2654,7 @@ class WebViewSessionManager(
                 append(RenderingOptimizerScripts.DESKTOP_MODE_JS)
                 append('\n')
             }
-            if (siteProtected && !SwiftShieldEngine.isYouTubeHost(pageHost)) {
+            if (!isHeavyWebApp && siteProtected && !SwiftShieldEngine.isYouTubeHost(pageHost)) {
                 if (cachedCosmeticShieldTemplateJs.isNotEmpty()) {
                     append(cachedCosmeticShieldTemplateJs.replace(NONCE_PLACEHOLDER, nonce))
                     append('\n')
@@ -2552,6 +2678,7 @@ class WebViewSessionManager(
     }
 
     companion object {
+        private const val MAX_RESIDENT_WEBVIEWS = 6
         private const val NATIVE_MESSAGE_CHANNEL = "FevroNativeChannel"
         private const val NORMAL_TAG = "normal"
         private const val INCOGNITO_TAG = "incognito"

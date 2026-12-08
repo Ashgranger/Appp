@@ -6,6 +6,7 @@ import android.app.RemoteAction
 import android.app.SearchManager
 import android.app.UiModeManager
 import android.content.BroadcastReceiver
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -230,6 +231,13 @@ class MainActivity : ComponentActivity() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         viewModel.onSystemUiModeChanged()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            viewModel.onMemoryPressure(level)
+        }
     }
 
     override fun onPictureInPictureModeChanged(
