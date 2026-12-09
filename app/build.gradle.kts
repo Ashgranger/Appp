@@ -19,6 +19,13 @@ android {
     versionCode = 4
     versionName = "1.3"
 
+    val disableFirebaseAnalytics =
+      providers.gradleProperty("disableFirebaseAnalytics").orNull.equals("true", ignoreCase = true)
+    val firebaseAnalyticsEnabled = !disableFirebaseAnalytics
+    buildConfigField("boolean", "FIREBASE_ANALYTICS_ENABLED", firebaseAnalyticsEnabled.toString())
+    manifestPlaceholders["firebaseAnalyticsCollectionEnabled"] = firebaseAnalyticsEnabled.toString()
+    manifestPlaceholders["firebaseAnalyticsCollectionDeactivated"] = disableFirebaseAnalytics.toString()
+
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 

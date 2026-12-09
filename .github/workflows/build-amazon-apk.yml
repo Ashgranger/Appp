@@ -132,6 +132,13 @@ jobs:
           cp app/build/outputs/apk/release/app-release.apk release-output/fevro-browser-release.apk
           ls -lh release-output/
 
+      - name: Build Test APK (No Firebase Analytics)
+        shell: bash
+        run: |
+          gradle :app:assembleRelease -PdisableFirebaseAnalytics=true --no-daemon --stacktrace
+          cp app/build/outputs/apk/release/app-release.apk release-output/fevro-browser-test-no-analytics.apk
+          ls -lh release-output/
+
       - name: Upload Release AAB Artifact
         uses: actions/upload-artifact@v4
         with:
@@ -146,21 +153,32 @@ jobs:
           path: release-output/fevro-browser-release.apk
           if-no-files-found: error
 
-      - name: Publish Direct Download AAB and APK to GitHub Releases
+      - name: Upload Test APK (No Firebase Analytics) Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fevro-browser-test-no-analytics-apk
+          path: release-output/fevro-browser-test-no-analytics.apk
+          if-no-files-found: error
+
+      - name: Publish Direct Download AAB, Release APK, and Test APK to GitHub Releases
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="latest-apk"
+          RELEASE_NOTES="Download fevro-browser-release.aab (Android App Bundle), fevro-browser-release.apk (production APK), or fevro-browser-test-no-analytics.apk (testing APK with Firebase Analytics completely disabled) below."
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" \
               release-output/fevro-browser-release.aab \
               release-output/fevro-browser-release.apk \
+              release-output/fevro-browser-test-no-analytics.apk \
               --clobber
+            gh release edit "$TAG" --notes "$RELEASE_NOTES"
           else
             gh release create "$TAG" \
               release-output/fevro-browser-release.aab \
               release-output/fevro-browser-release.apk \
+              release-output/fevro-browser-test-no-analytics.apk \
               --title "Fevro Browser Release AAB & APK" \
-              --notes "Download fevro-browser-release.aab (Android App Bundle) or fevro-browser-release.apk below."
+              --notes "$RELEASE_NOTES"
           fi
