@@ -164,7 +164,7 @@ class SwiftDownloadEngine(
                 networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
             if (unmetered && currentPrefs.downloadWifiOnly) {
                 resumeWifiWaitingDownloads()
-            } else if (!unmetered && currentPrefs.downloadWifiOnly) {
+            } else if (!unmetered && currentPrefs.downloadWifiOnly && !isOnUnmeteredOrWifi()) {
                 pauseActiveDownloadsForWifi()
             }
         }
@@ -657,6 +657,7 @@ class SwiftDownloadEngine(
                 return@launch
             }
             val existingBytes = if (file.exists()) file.length() else 0L
+            var currentActiveFile = file
 
             try {
                 downloadDao.updateStatus(id, DownloadStatus.DOWNLOADING.name, "")
@@ -684,13 +685,15 @@ class SwiftDownloadEngine(
                 }
 
                 executeWithSafeRedirects(reqBuilder.build()).use { response ->
-                    if (response.code == 416 && existingBytes > 0L) {
-                        // Range no longer valid on remote server: cleanly restart from byte 0
-                        runCatching { file.delete() }
-                        clearSpeed(id)
-                        activeJobs.remove(id)
-                        launchTransfer(transfer, attempt = attempt + 1)
-                        return@launch
+                    if (response.code == 416 && existingBytes > 0L && attempt < 1) {
+                        // Range no longer valid on remote server: cleanly restart from byte 0 once
+                        val removed = runCatching { !file.exists() || file.delete() }.getOrDefault(false)
+                        if (removed) {
+                            clearSpeed(id)
+                            activeJobs.remove(id)
+                            launchTransfer(transfer, attempt = attempt + 1)
+                            return@launch
+                        }
                     }
                     if (!response.isSuccessful && response.code != 206) {
                         downloadDao.updateStatus(id, DownloadStatus.FAILED.name, "HTTP ${response.code}")
@@ -728,7 +731,11 @@ class SwiftDownloadEngine(
                                 )
                             }.getOrNull()
                             if (refinedTarget != null) {
+                                if (refinedTarget.absolutePath != activeFile.absolutePath && activeFile.exists() && activeFile.length() == 0L) {
+                                    runCatching { activeFile.delete() }
+                                }
                                 activeFile = refinedTarget
+                                currentActiveFile = refinedTarget
                                 activeFileName = refinedTarget.name
                                 downloadDao.updateFileMetadata(
                                     id = id,
@@ -845,7 +852,7 @@ class SwiftDownloadEngine(
                     pausedByUser.remove(id) -> DownloadStatus.PAUSED.name
                     else -> DownloadStatus.PAUSED.name
                 }
-                val currentLen = if (file.exists()) file.length() else existingBytes
+                val currentLen = if (currentActiveFile.exists()) currentActiveFile.length() else existingBytes
                 downloadDao.updateProgress(
                     id = id,
                     bytesDownloaded = if (nextStatus == DownloadStatus.CANCELLED.name) 0L else currentLen,

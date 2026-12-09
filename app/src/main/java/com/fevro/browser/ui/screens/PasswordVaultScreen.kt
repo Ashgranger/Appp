@@ -77,6 +77,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -84,6 +85,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.fevro.browser.util.ImportExportHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -208,9 +213,21 @@ fun PasswordVaultScreen(
             if (confirmIntent != null) {
                 legacyConfirmLauncher.launch(confirmIntent)
             } else {
-                isUserAuthenticated = true
+                authFailureMessage = "Unable to launch device authentication."
             }
         }
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, deviceLockConfigured) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP && deviceLockConfigured) {
+                isUserAuthenticated = false
+                authFailureMessage = null
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     LaunchedEffect(deviceLockConfigured) {
@@ -226,11 +243,13 @@ fun PasswordVaultScreen(
                 Surface(
                     color = MaterialTheme.colorScheme.background,
                     tonalElevation = 0.dp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .statusBarsPadding()
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .statusBarsPadding()
+                    ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -335,13 +354,15 @@ fun PasswordVaultScreen(
             coroutineScope.launch {
                 val csv = withContext(Dispatchers.IO) {
                     runCatching {
-                        context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                        context.contentResolver.openInputStream(uri)?.use { stream ->
+                            ImportExportHelper.readUtf8Bounded(stream)
+                        }
                     }.getOrNull()
                 }
                 if (csv != null) {
                     onImportPasswordsCsv(csv)
                 } else {
-                    onCopiedMessage("Could not read selected CSV file")
+                    onCopiedMessage("Could not read CSV file (or file exceeds 5 MB limit)")
                 }
             }
         }
@@ -382,11 +403,13 @@ fun PasswordVaultScreen(
             Surface(
                 color = MaterialTheme.colorScheme.background,
                 tonalElevation = 0.dp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1120,12 +1143,14 @@ private fun AddOrEditCredentialDialog(
     )
 }
 
+private const val SENSITIVE_PASSWORD_CLIP_LABEL = "Fevro Sensitive Password"
 private val sensitiveClipboardHandler = Handler(Looper.getMainLooper())
 private var pendingClipboardClearRunnable: Runnable? = null
 
 private fun copySensitivePasswordToClipboard(context: Context, password: String) {
-    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-    val clip = ClipData.newPlainText("Password", password).apply {
+    val appCtx = context.applicationContext
+    val cm = appCtx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+    val clip = ClipData.newPlainText(SENSITIVE_PASSWORD_CLIP_LABEL, password).apply {
         val extras = PersistableBundle().apply {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
@@ -1140,8 +1165,12 @@ private fun copySensitivePasswordToClipboard(context: Context, password: String)
     pendingClipboardClearRunnable?.let { sensitiveClipboardHandler.removeCallbacks(it) }
     val clearTask = Runnable {
         runCatching {
-            val currentText = cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
-            if (currentText == password) {
+            val desc = cm.primaryClipDescription
+            // On Android 10+, reading primaryClip text while backgrounded returns null and triggers
+            // clipboard-access notifications; check the clip description label instead so passwords
+            // still clear reliably after 45s without wiping unrelated clips copied by the user.
+            val isStillOurPasswordClip = desc == null || desc.label?.toString() == SENSITIVE_PASSWORD_CLIP_LABEL
+            if (isStillOurPasswordClip) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                     cm.clearPrimaryClip()
                 } else {

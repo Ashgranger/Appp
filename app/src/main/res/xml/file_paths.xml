@@ -12,4 +12,10 @@
     <cache-path
         name="camera_captures"
         path="camera_captures/" />
+    <files-path
+        name="fevro_web_archives"
+        path="web_archives/" />
+    <cache-path
+        name="fevro_snapshots"
+        path="snapshots/" />
 </paths>

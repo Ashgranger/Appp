@@ -103,7 +103,33 @@ enum class ToolbarShortcutAction(val label: String) {
     BOOKMARK("Bookmark"),
     DOWNLOADS("Downloads"),
     FIND_IN_PAGE("Find in Page"),
-    INCOGNITO("Incognito")
+    INCOGNITO("Incognito"),
+    EYE_CARE("Eye-Care Filter"),
+    DEV_TOOLS("DevTools"),
+    QR_SHARE("QR Share"),
+    SCREENSHOT("Page Snapshot"),
+    ELEMENT_ZAPPER("Block Element"),
+    PAGE_MEDIA("Page Media"),
+    SAVE_ARCHIVE("Save Offline"),
+    COMMAND_PALETTE("Command Palette"),
+    SPLIT_SCREEN("Split Screen"),
+    SITE_NOTES("Site Notes"),
+    AUTO_SCROLL("Auto-Scroll")
+}
+
+enum class UserAgentProfile(val label: String, val subtitle: String) {
+    AUTO("Auto (Recommended)", "Use native Android Chrome on mobile and Linux Chrome in Desktop mode"),
+    CHROME_ANDROID("Chrome Android", "Standard Android Pixel Chrome mobile User-Agent"),
+    DESKTOP_LINUX("Chrome Linux Desktop", "Desktop Chromium on Linux x86_64"),
+    DESKTOP_WINDOWS("Chrome Windows Desktop", "Desktop Chrome on Windows 11"),
+    DESKTOP_MACOS("Safari / Chrome macOS", "Desktop Chrome on macOS"),
+    SAFARI_IPHONE("Safari iPhone (iOS)", "Mobile Safari on iPhone for iOS-optimized layouts"),
+    CUSTOM("Custom User-Agent", "Use your own custom User-Agent string")
+}
+
+enum class TabOpenPosition(val label: String, val subtitle: String) {
+    END_OF_LIST("At End of Tab List", "Place new tabs at the end of your open tabs"),
+    NEXT_TO_CURRENT("Next to Current Tab", "Open new tabs immediately beside the active tab")
 }
 
 enum class PrivacyLevel(
@@ -163,6 +189,13 @@ enum class TabAutoArchivePeriod(val label: String, val durationMillis: Long) {
     DAYS_30("After 30 days", 30L * 24L * 60L * 60L * 1000L)
 }
 
+enum class TabSleepTimeout(val label: String, val durationMillis: Long) {
+    OFF("Off", Long.MAX_VALUE),
+    MIN_15("15 min", 15L * 60L * 1000L),
+    MIN_30("30 min", 30L * 60L * 1000L),
+    HOUR_1("1 hour", 60L * 60L * 1000L)
+}
+
 enum class NewsCardStyle(val label: String, val subtitle: String) {
     COMPACT("Compact", "Clean headlines with side thumbnails"),
     MAGAZINE("Magazine", "Featured hero lead story + headlines")
@@ -198,7 +231,14 @@ data class BrowserPreferencesState(
     val swipeUpUrlBarForTabs: Boolean = true,
     val swipeNavigateEnabled: Boolean = true,
     val pullToRefreshEnabled: Boolean = true,
+    val quickScrollButtonsEnabled: Boolean = false,
+    val volumeKeyScrollEnabled: Boolean = false,
+    val blockIncognitoScreenshots: Boolean = true,
+    val lockIncognitoTabs: Boolean = false,
+    val memorySaverEnabled: Boolean = true,
+    val tabSleepTimeout: TabSleepTimeout = TabSleepTimeout.MIN_30,
     val tabLayoutMode: TabLayoutMode = TabLayoutMode.GRID,
+    val tabOpenPosition: TabOpenPosition = TabOpenPosition.END_OF_LIST,
     val tabAutoArchivePeriod: TabAutoArchivePeriod = TabAutoArchivePeriod.DAYS_14,
     val toolbarQuickAction1: ToolbarShortcutAction = ToolbarShortcutAction.NONE,
     val toolbarQuickAction2: ToolbarShortcutAction = ToolbarShortcutAction.NONE,
@@ -211,6 +251,11 @@ data class BrowserPreferencesState(
     val defaultTextZoomPercent: Int = 100,
     val forceDarkWebPages: Boolean = false,
     val defaultDesktopMode: Boolean = false,
+    val userAgentProfile: UserAgentProfile = UserAgentProfile.AUTO,
+    val customUserAgent: String = "",
+    // Eye-Care Warmth Filter
+    val eyeCareFilterEnabled: Boolean = false,
+    val eyeCareWarmthPercent: Int = 28,
     // SwiftShield & Filter Lists
     val shieldEnabledGlobally: Boolean = true,
     val cosmeticBlockingEnabled: Boolean = true,
@@ -234,6 +279,7 @@ data class BrowserPreferencesState(
     val clearCookiesOnExit: Boolean = false,
     val defaultSearchEngineId: String = "google",
     val searchSuggestionsEnabled: Boolean = true,
+    val searchBangsEnabled: Boolean = true,
     // Local Encrypted Password Manager
     val passwordManagerEnabled: Boolean = true,
     val autoPromptSavePasswords: Boolean = true,
@@ -273,6 +319,8 @@ data class BrowserPreferencesState(
     val readerPaperTheme: ReaderPaperTheme = ReaderPaperTheme.LIGHT,
     val readerFontChoice: ReaderFontChoice = ReaderFontChoice.SERIF,
     val readerLineSpacing: ReaderLineSpacing = ReaderLineSpacing.BALANCED,
+    val readerBionicReadingEnabled: Boolean = false,
+    val keepScreenOnInReader: Boolean = true,
     // Lifetime Telemetry
     val totalTrackersBlocked: Long = 0L
 )
@@ -381,6 +429,20 @@ class BrowserPreferencesStore(private val context: Context) {
         val READER_PAPER = stringPreferencesKey("reader_paper")
         val READER_FONT_CHOICE = stringPreferencesKey("reader_font_choice")
         val READER_LINE_SPACING = stringPreferencesKey("reader_line_spacing")
+        val READER_BIONIC_READING = booleanPreferencesKey("reader_bionic_reading")
+        val KEEP_SCREEN_ON_READER = booleanPreferencesKey("keep_screen_on_reader")
+        val TAB_OPEN_POSITION = stringPreferencesKey("tab_open_position")
+        val USER_AGENT_PROFILE = stringPreferencesKey("user_agent_profile")
+        val CUSTOM_USER_AGENT = stringPreferencesKey("custom_user_agent")
+        val EYE_CARE_ENABLED = booleanPreferencesKey("eye_care_enabled")
+        val EYE_CARE_WARMTH = intPreferencesKey("eye_care_warmth")
+        val SEARCH_BANGS_ENABLED = booleanPreferencesKey("search_bangs_enabled")
+        val QUICK_SCROLL_BUTTONS = booleanPreferencesKey("quick_scroll_buttons")
+        val VOLUME_KEY_SCROLL = booleanPreferencesKey("volume_key_scroll")
+        val BLOCK_INCOGNITO_SCREENSHOTS = booleanPreferencesKey("block_incognito_screenshots")
+        val LOCK_INCOGNITO_TABS = booleanPreferencesKey("lock_incognito_tabs")
+        val MEMORY_SAVER_ENABLED = booleanPreferencesKey("memory_saver_enabled")
+        val TAB_SLEEP_TIMEOUT = stringPreferencesKey("tab_sleep_timeout")
         val TOTAL_BLOCKED = longPreferencesKey("total_blocked")
     }
 
@@ -413,7 +475,14 @@ class BrowserPreferencesStore(private val context: Context) {
         swipeUpUrlBarForTabs = p[Keys.SWIPE_UP_URL_TABS] ?: true,
         swipeNavigateEnabled = p[Keys.SWIPE_NAVIGATE] ?: true,
         pullToRefreshEnabled = p[Keys.PULL_TO_REFRESH] ?: true,
+        quickScrollButtonsEnabled = p[Keys.QUICK_SCROLL_BUTTONS] ?: false,
+        volumeKeyScrollEnabled = p[Keys.VOLUME_KEY_SCROLL] ?: false,
+        blockIncognitoScreenshots = p[Keys.BLOCK_INCOGNITO_SCREENSHOTS] ?: true,
+        lockIncognitoTabs = p[Keys.LOCK_INCOGNITO_TABS] ?: false,
+        memorySaverEnabled = p[Keys.MEMORY_SAVER_ENABLED] ?: true,
+        tabSleepTimeout = p[Keys.TAB_SLEEP_TIMEOUT]?.let { runCatching { TabSleepTimeout.valueOf(it) }.getOrNull() } ?: TabSleepTimeout.MIN_30,
         tabLayoutMode = p[Keys.TAB_LAYOUT_MODE]?.let { runCatching { TabLayoutMode.valueOf(it) }.getOrNull() } ?: TabLayoutMode.GRID,
+        tabOpenPosition = p[Keys.TAB_OPEN_POSITION]?.let { runCatching { TabOpenPosition.valueOf(it) }.getOrNull() } ?: TabOpenPosition.END_OF_LIST,
         tabAutoArchivePeriod = p[Keys.TAB_AUTO_ARCHIVE_PERIOD]?.let { runCatching { TabAutoArchivePeriod.valueOf(it) }.getOrNull() } ?: TabAutoArchivePeriod.DAYS_14,
         toolbarQuickAction1 = p[Keys.TOOLBAR_QUICK_ACTION_1]?.let { runCatching { ToolbarShortcutAction.valueOf(it) }.getOrNull() } ?: ToolbarShortcutAction.NONE,
         toolbarQuickAction2 = p[Keys.TOOLBAR_QUICK_ACTION_2]?.let { runCatching { ToolbarShortcutAction.valueOf(it) }.getOrNull() } ?: ToolbarShortcutAction.NONE,
@@ -425,6 +494,10 @@ class BrowserPreferencesStore(private val context: Context) {
         defaultTextZoomPercent = (p[Keys.TEXT_ZOOM] ?: 100).coerceIn(50, 200),
         forceDarkWebPages = p[Keys.FORCE_DARK] ?: false,
         defaultDesktopMode = p[Keys.DEFAULT_DESKTOP] ?: false,
+        userAgentProfile = p[Keys.USER_AGENT_PROFILE]?.let { runCatching { UserAgentProfile.valueOf(it) }.getOrNull() } ?: UserAgentProfile.AUTO,
+        customUserAgent = p[Keys.CUSTOM_USER_AGENT] ?: "",
+        eyeCareFilterEnabled = p[Keys.EYE_CARE_ENABLED] ?: false,
+        eyeCareWarmthPercent = (p[Keys.EYE_CARE_WARMTH] ?: 28).coerceIn(10, 60),
         shieldEnabledGlobally = p[Keys.SHIELD_GLOBAL] ?: true,
         cosmeticBlockingEnabled = p[Keys.COSMETIC_BLOCK] ?: true,
         stripTrackingParamsEnabled = p[Keys.STRIP_TRACKING_PARAMS] ?: true,
@@ -446,6 +519,7 @@ class BrowserPreferencesStore(private val context: Context) {
         clearCookiesOnExit = p[Keys.CLEAR_COOKIES_EXIT] ?: false,
         defaultSearchEngineId = p[Keys.DEFAULT_SEARCH_ENGINE] ?: "google",
         searchSuggestionsEnabled = p[Keys.SEARCH_SUGGESTIONS_ENABLED] ?: true,
+        searchBangsEnabled = p[Keys.SEARCH_BANGS_ENABLED] ?: true,
         passwordManagerEnabled = p[Keys.PASSWORD_MANAGER_ENABLED] ?: true,
         autoPromptSavePasswords = p[Keys.AUTO_PROMPT_SAVE_PASSWORDS] ?: true,
         downloadWifiOnly = p[Keys.DOWNLOAD_WIFI_ONLY] ?: false,
@@ -481,6 +555,8 @@ class BrowserPreferencesStore(private val context: Context) {
         readerPaperTheme = p[Keys.READER_PAPER]?.let { runCatching { ReaderPaperTheme.valueOf(it) }.getOrNull() } ?: ReaderPaperTheme.LIGHT,
         readerFontChoice = p[Keys.READER_FONT_CHOICE]?.let { runCatching { ReaderFontChoice.valueOf(it) }.getOrNull() } ?: ReaderFontChoice.SERIF,
         readerLineSpacing = p[Keys.READER_LINE_SPACING]?.let { runCatching { ReaderLineSpacing.valueOf(it) }.getOrNull() } ?: ReaderLineSpacing.BALANCED,
+        readerBionicReadingEnabled = p[Keys.READER_BIONIC_READING] ?: false,
+        keepScreenOnInReader = p[Keys.KEEP_SCREEN_ON_READER] ?: true,
         totalTrackersBlocked = p[Keys.TOTAL_BLOCKED] ?: 0L
     )
 
@@ -590,6 +666,20 @@ class BrowserPreferencesStore(private val context: Context) {
             p[Keys.READER_PAPER] = updated.readerPaperTheme.name
             p[Keys.READER_FONT_CHOICE] = updated.readerFontChoice.name
             p[Keys.READER_LINE_SPACING] = updated.readerLineSpacing.name
+            p[Keys.READER_BIONIC_READING] = updated.readerBionicReadingEnabled
+            p[Keys.KEEP_SCREEN_ON_READER] = updated.keepScreenOnInReader
+            p[Keys.TAB_OPEN_POSITION] = updated.tabOpenPosition.name
+            p[Keys.USER_AGENT_PROFILE] = updated.userAgentProfile.name
+            p[Keys.CUSTOM_USER_AGENT] = updated.customUserAgent.trim().take(512)
+            p[Keys.EYE_CARE_ENABLED] = updated.eyeCareFilterEnabled
+            p[Keys.EYE_CARE_WARMTH] = updated.eyeCareWarmthPercent.coerceIn(10, 60)
+            p[Keys.SEARCH_BANGS_ENABLED] = updated.searchBangsEnabled
+            p[Keys.QUICK_SCROLL_BUTTONS] = updated.quickScrollButtonsEnabled
+            p[Keys.VOLUME_KEY_SCROLL] = updated.volumeKeyScrollEnabled
+            p[Keys.BLOCK_INCOGNITO_SCREENSHOTS] = updated.blockIncognitoScreenshots
+            p[Keys.LOCK_INCOGNITO_TABS] = updated.lockIncognitoTabs
+            p[Keys.MEMORY_SAVER_ENABLED] = updated.memorySaverEnabled
+            p[Keys.TAB_SLEEP_TIMEOUT] = updated.tabSleepTimeout.name
             p[Keys.TOTAL_BLOCKED] = updated.totalTrackersBlocked
         }
     }

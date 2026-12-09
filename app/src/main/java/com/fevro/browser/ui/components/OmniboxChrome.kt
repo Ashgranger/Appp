@@ -46,6 +46,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.filled.Article
+import androidx.compose.material.icons.filled.Autorenew
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.Close
@@ -63,16 +64,28 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Tab
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.Block
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.PermMedia
+import androidx.compose.material.icons.rounded.PhotoCamera
+import androidx.compose.material.icons.rounded.QrCode2
+import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.UnfoldMore
+import androidx.compose.material.icons.rounded.ViewAgenda
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -119,6 +132,7 @@ import com.fevro.browser.R
 import com.fevro.browser.data.OmniboxPosition
 import com.fevro.browser.data.SearchQueryHistoryEntity
 import com.fevro.browser.data.ToolbarShortcutAction
+import com.fevro.browser.engine.OmniboxBangsEngine
 import com.fevro.browser.engine.OmniboxSuggestionRanker
 import com.fevro.browser.localization.LocalAppStrings
 import com.fevro.browser.ui.theme.LocalIsDarkTheme
@@ -163,7 +177,8 @@ fun BrowserOmniboxBar(
     swipeUpUrlBarForTabs: Boolean = true,
     quickAction1: ToolbarShortcutAction = ToolbarShortcutAction.NONE,
     quickAction2: ToolbarShortcutAction = ToolbarShortcutAction.NONE,
-    onQuickActionClick: (ToolbarShortcutAction) -> Unit = {}
+    onQuickActionClick: (ToolbarShortcutAction) -> Unit = {},
+    isTransparentBackground: Boolean = false
 ) {
     val isBottom = position == OmniboxPosition.BOTTOM
     val swipeThresholdPx = with(LocalDensity.current) { 48.dp.toPx() }
@@ -180,21 +195,23 @@ fun BrowserOmniboxBar(
         exit = shrinkVertically(tween(150)) + fadeOut(tween(120))
     ) {
         Surface(
-            color = if (tab.isStartPage && !findInPage.isActive) {
-                MaterialTheme.colorScheme.background
-            } else {
-                MaterialTheme.colorScheme.surface
+            color = when {
+                isTransparentBackground -> Color.Transparent
+                tab.isStartPage && !findInPage.isActive -> MaterialTheme.colorScheme.background
+                else -> MaterialTheme.colorScheme.surface
             },
             tonalElevation = 0.dp,
             shadowElevation = 0.dp,
-            modifier = Modifier
-                .fillMaxWidth()
-                .then(
-                    if (isBottom) Modifier.navigationBarsPadding().imePadding()
-                    else Modifier.statusBarsPadding()
-                )
+            modifier = Modifier.fillMaxWidth()
         ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(
+                        if (isBottom) Modifier.navigationBarsPadding().imePadding()
+                        else Modifier.statusBarsPadding()
+                    )
+            ) {
                 if (isBottom) {
                     HorizontalDivider(
                         thickness = 0.5.dp,
@@ -439,6 +456,15 @@ fun BrowserOmniboxBar(
                                     )
                                 }
 
+                                if (tab.isMuted) {
+                                    Icon(
+                                        imageVector = Icons.Filled.VolumeOff,
+                                        contentDescription = "Tab muted",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                }
+
                                 // Show 1-tap Reader icon only when article content is detected
                                 if (!tab.isLoading && tab.isReaderEligible) {
                                     IconButton(
@@ -453,6 +479,38 @@ fun BrowserOmniboxBar(
                                             tint = MaterialTheme.colorScheme.primary,
                                             modifier = Modifier.size(15.dp)
                                         )
+                                    }
+                                }
+
+                                if (tab.autoRefreshIntervalSec > 0) {
+                                    val refreshLabel = if (tab.autoRefreshIntervalSec >= 60 && tab.autoRefreshIntervalSec % 60 == 0) {
+                                        "${tab.autoRefreshIntervalSec / 60}m"
+                                    } else {
+                                        "${tab.autoRefreshIntervalSec}s"
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                        modifier = Modifier.testTag("omnibox_auto_refresh_badge")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Autorenew,
+                                                contentDescription = "Auto-refresh active",
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(11.dp)
+                                            )
+                                            Text(
+                                                text = refreshLabel,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = MaterialTheme.colorScheme.primary,
+                                                maxLines = 1
+                                            )
+                                        }
                                     }
                                 }
 
@@ -486,11 +544,23 @@ fun BrowserOmniboxBar(
                                 ToolbarShortcutAction.DOWNLOADS -> Icons.Rounded.Download
                                 ToolbarShortcutAction.FIND_IN_PAGE -> Icons.Rounded.Search
                                 ToolbarShortcutAction.INCOGNITO -> Icons.Rounded.VisibilityOff
+                                ToolbarShortcutAction.EYE_CARE -> Icons.Rounded.Bedtime
+                                ToolbarShortcutAction.DEV_TOOLS -> Icons.Rounded.Terminal
+                                ToolbarShortcutAction.QR_SHARE -> Icons.Rounded.QrCode2
+                                ToolbarShortcutAction.SCREENSHOT -> Icons.Rounded.PhotoCamera
+                                ToolbarShortcutAction.ELEMENT_ZAPPER -> Icons.Rounded.Block
+                                ToolbarShortcutAction.PAGE_MEDIA -> Icons.Rounded.PermMedia
+                                ToolbarShortcutAction.SAVE_ARCHIVE -> Icons.Rounded.SaveAlt
+                                ToolbarShortcutAction.COMMAND_PALETTE -> Icons.Rounded.Bolt
+                                ToolbarShortcutAction.SPLIT_SCREEN -> Icons.Rounded.ViewAgenda
+                                ToolbarShortcutAction.SITE_NOTES -> Icons.Rounded.EditNote
+                                ToolbarShortcutAction.AUTO_SCROLL -> Icons.Rounded.UnfoldMore
                                 ToolbarShortcutAction.NONE -> Icons.Rounded.Add
                             }
                             val tint = when (action) {
                                 ToolbarShortcutAction.BURN_SESSION -> MaterialTheme.colorScheme.error
                                 ToolbarShortcutAction.READER_MODE -> if (tab.isReaderEligible) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                ToolbarShortcutAction.EYE_CARE -> WarningAmber
                                 else -> MaterialTheme.colorScheme.onSurface
                             }
                             IconButton(
@@ -827,7 +897,7 @@ private fun StartPageTopHeaderBar(
                         }
                     )
                 }
-                .padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 6.dp),
+                .padding(start = 16.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -1088,6 +1158,7 @@ fun OmniboxSearchOverlay(
     inlineCompletion: String? = null,
     isLoadingRemoteSuggestions: Boolean,
     liveSuggestionsEnabled: Boolean,
+    searchBangsEnabled: Boolean = true,
     instantAnswer: String?,
     matchingOpenTabs: List<TabSession>,
     searchEngines: List<SearchEngine>,
@@ -1121,6 +1192,12 @@ fun OmniboxSearchOverlay(
     var textFieldValue by remember {
         mutableStateOf(TextFieldValue(text = query, selection = TextRange(0, query.length)))
     }
+    val bangMatch = remember(textFieldValue.text, searchBangsEnabled) {
+        if (searchBangsEnabled) OmniboxBangsEngine.parseBangQuery(textFieldValue.text) else null
+    }
+    val bangSuggestions = remember(textFieldValue.text, searchBangsEnabled) {
+        if (searchBangsEnabled) OmniboxBangsEngine.suggestBangs(textFieldValue.text, limit = 8) else emptyList()
+    }
 
     LaunchedEffect(query) {
         if (query != textFieldValue.text) {
@@ -1134,13 +1211,15 @@ fun OmniboxSearchOverlay(
 
     Surface(
         color = MaterialTheme.colorScheme.background,
-        modifier = Modifier
-            .fillMaxSize()
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .imePadding()
+        modifier = Modifier.fillMaxSize()
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding()
+        ) {
             val inputCard: @Composable () -> Unit = {
                 Surface(
                     color = MaterialTheme.colorScheme.background,
@@ -1398,6 +1477,108 @@ fun OmniboxSearchOverlay(
                 reverseLayout = isBottomBar,
                 contentPadding = PaddingValues(vertical = 8.dp)
             ) {
+                // Live Omnibox Quick Search Bang Detection (!g, !gh, !w, !yt, !rd, !mdn)
+                if (bangMatch != null) {
+                    item(key = "omnibox_bang_match") {
+                        Surface(
+                            onClick = { onSuggestionClick(bangMatch.resolvedUrl) },
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 6.dp)
+                                .testTag("omnibox_bang_match_card")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.primary
+                                ) {
+                                    Text(
+                                        text = "!${bangMatch.bang.trigger}",
+                                        style = MonoCodeStyle.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (bangMatch.cleanQuery.isBlank()) {
+                                            "Open ${bangMatch.bang.name}"
+                                        } else {
+                                            "Search ${bangMatch.bang.name}"
+                                        },
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    Text(
+                                        text = bangMatch.cleanQuery.ifBlank { bangMatch.bang.homeUrl },
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.Rounded.Bolt,
+                                    contentDescription = "Quick Search Bang",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (bangSuggestions.isNotEmpty()) {
+                    item(key = "omnibox_bang_suggestions") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 14.dp, vertical = 4.dp)
+                                .testTag("omnibox_bang_suggestions_row"),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            bangSuggestions.forEach { bang ->
+                                Surface(
+                                    onClick = {
+                                        val next = "!${bang.trigger} "
+                                        textFieldValue = TextFieldValue(next, TextRange(next.length))
+                                        onQueryChange(next, selectedEngineId)
+                                    },
+                                    shape = RoundedCornerShape(50),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                    border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier.testTag("omnibox_bang_chip_${bang.trigger}")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Text(
+                                            text = "!${bang.trigger}",
+                                            style = MonoCodeStyle.copy(fontWeight = FontWeight.Bold),
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                        Text(
+                                            text = bang.shortLabel,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // Chrome / Arc-inspired Instant Math Calculator Card
                 if (instantAnswer != null) {
                     item(key = "instant_calculator_answer") {

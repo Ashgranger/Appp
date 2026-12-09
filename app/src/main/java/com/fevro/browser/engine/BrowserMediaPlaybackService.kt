@@ -39,7 +39,8 @@ data class BrowserMediaState(
     val title: String = "Playing media",
     val subtitle: String = "Fevro Browser",
     val isPlaying: Boolean = false,
-    val supportsSkip: Boolean = true
+    val supportsSkip: Boolean = true,
+    val isIncognito: Boolean = false
 )
 
 /**
@@ -70,15 +71,19 @@ object BrowserMediaHub {
         title: String,
         subtitle: String,
         isPlaying: Boolean,
-        supportsSkip: Boolean = true
+        supportsSkip: Boolean = true,
+        isIncognito: Boolean = false
     ) {
+        val safeTitle = if (isIncognito) "Private media" else title.ifBlank { "Playing media" }
+        val safeSubtitle = if (isIncognito) "Incognito tab" else subtitle.ifBlank { "Fevro Browser" }
         val next = BrowserMediaState(
             source = source,
             tabId = tabId,
-            title = title.ifBlank { "Playing media" },
-            subtitle = subtitle.ifBlank { "Fevro Browser" },
+            title = safeTitle,
+            subtitle = safeSubtitle,
             isPlaying = isPlaying,
-            supportsSkip = supportsSkip
+            supportsSkip = supportsSkip,
+            isIncognito = isIncognito
         )
         currentState = next
         _stateFlow.value = next
@@ -214,12 +219,20 @@ class BrowserMediaPlaybackService : Service() {
 
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.fevro_browser_icon)
-            .setContentTitle(state.title)
-            .setContentText(if (state.isPlaying) "${state.subtitle} • Playing" else "${state.subtitle} • Paused")
+            .setContentTitle(if (state.isIncognito) "Private media" else state.title)
+            .setContentText(
+                if (state.isIncognito) {
+                    if (state.isPlaying) "Incognito tab • Playing" else "Incognito tab • Paused"
+                } else {
+                    if (state.isPlaying) "${state.subtitle} • Playing" else "${state.subtitle} • Paused"
+                }
+            )
             .setContentIntent(openPending)
             .setOngoing(state.isPlaying)
             .setOnlyAlertOnce(true)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setVisibility(
+                if (state.isIncognito) NotificationCompat.VISIBILITY_SECRET else NotificationCompat.VISIBILITY_PUBLIC
+            )
             .setPriority(NotificationCompat.PRIORITY_LOW)
 
         if (state.supportsSkip) {

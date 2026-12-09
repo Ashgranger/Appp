@@ -61,6 +61,10 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Forward10
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -107,29 +111,42 @@ import com.fevro.browser.data.DownloadStatus
 import com.fevro.browser.data.ImageLoadingPolicy
 import com.fevro.browser.data.OmniboxPosition
 import com.fevro.browser.data.SitePermissionEntity
+import com.fevro.browser.data.StartPageWallpaper
 import com.fevro.browser.data.ToolbarShortcutAction
 import com.fevro.browser.engine.SwiftShieldEngine
 import com.fevro.browser.localization.LocalAppStrings
+import com.fevro.browser.ui.components.AutoScrollFloatingBar
 import com.fevro.browser.ui.components.BrowserOmniboxBar
+import com.fevro.browser.ui.components.ElementZapperBar
+import com.fevro.browser.ui.components.EyeCareWarmthOverlay
+import com.fevro.browser.ui.components.IncognitoLockVeil
 import com.fevro.browser.ui.components.NetworkStatusBanner
 import com.fevro.browser.ui.components.OmniboxSearchOverlay
+import com.fevro.browser.ui.components.QrShareDialog
+import com.fevro.browser.ui.components.SplitScreenViewport
 import com.fevro.browser.ui.components.WebViewViewportWithRefreshAndProgress
+import com.fevro.browser.ui.screens.CommandPaletteOverlay
 import com.fevro.browser.ui.screens.CrashRecoveryDialog
 import com.fevro.browser.ui.screens.CrashReportsScreen
 import com.fevro.browser.ui.screens.CustomizationScreen
+import com.fevro.browser.ui.screens.DevToolsOverlay
 import com.fevro.browser.ui.screens.DownloadsScreen
 import com.fevro.browser.ui.screens.EngineDiagnosticsInfo
 import com.fevro.browser.ui.screens.LibraryAndDownloadsScreen
 import com.fevro.browser.ui.screens.NewsFeedManagerScreen
 import com.fevro.browser.ui.screens.OfflineBrowsingScreen
 import com.fevro.browser.ui.screens.OnboardingScreen
+import com.fevro.browser.ui.screens.PageMediaScreen
+import com.fevro.browser.ui.screens.SiteNotesScreen
 import com.fevro.browser.ui.screens.PasswordVaultScreen
 import com.fevro.browser.ui.screens.ReaderViewOverlay
 import com.fevro.browser.ui.screens.ReadingListScreen
 import com.fevro.browser.ui.screens.SettingsAndFiltersScreen
 import com.fevro.browser.ui.screens.SiteTrackerInspectorScreen
 import com.fevro.browser.ui.screens.StartPageView
+import com.fevro.browser.ui.screens.StartPageWallpaperBackdrop
 import com.fevro.browser.ui.screens.TabSwitcherScreen
+import com.fevro.browser.ui.screens.UserScriptsScreen
 import com.fevro.browser.ui.screens.ViewSourceOverlay
 import com.fevro.browser.ui.sheets.AutofillFloatingBar
 import com.fevro.browser.ui.sheets.BrowserToolsSheet
@@ -141,6 +158,7 @@ import com.fevro.browser.ui.sheets.SitePermissionsSheet
 import com.fevro.browser.ui.sheets.SwiftShieldPanelSheet
 import com.fevro.browser.ui.sheets.TabHistoryBottomSheet
 import com.fevro.browser.ui.sheets.WebInteractionDialogHost
+import com.fevro.browser.ui.theme.LocalIsDarkTheme
 import com.fevro.browser.ui.theme.MonoCodeStyle
 import com.fevro.browser.util.DefaultBrowserHelper
 import com.fevro.browser.viewmodel.ActiveBottomSheet
@@ -451,6 +469,7 @@ fun BrowserRootScreen(
         ActiveOverlay.READER_VIEW -> "reader_view"
         ActiveOverlay.READING_LIST -> "reading_list"
         ActiveOverlay.VIEW_SOURCE -> "view_source"
+        ActiveOverlay.DEV_TOOLS -> "dev_tools"
         ActiveOverlay.LIBRARY -> "library"
         ActiveOverlay.DOWNLOADS -> "downloads"
         ActiveOverlay.PASSWORDS -> "password_vault"
@@ -459,6 +478,10 @@ fun BrowserRootScreen(
         ActiveOverlay.SITE_TRACKER_INSPECTOR -> "site_tracker_inspector"
         ActiveOverlay.CRASH_REPORTS -> "crash_reports"
         ActiveOverlay.NEWS_FEED_MANAGER -> "news_feed_manager"
+        ActiveOverlay.USERSCRIPTS -> "userscripts"
+        ActiveOverlay.PAGE_MEDIA -> "page_media"
+        ActiveOverlay.COMMAND_PALETTE -> "command_palette"
+        ActiveOverlay.SITE_NOTES -> "site_notes"
     }
     LaunchedEffect(currentScreenName) {
         viewModel.recordScreenView(currentScreenName)
@@ -484,10 +507,12 @@ fun BrowserRootScreen(
         }
     }
 
-    // Predictive Back Handler hierarchy: Fullscreen -> Sheets -> Overlays -> Find -> WebView Back / Return to Parent Tab
+    // Predictive Back Handler hierarchy: Fullscreen -> Sheets -> Overlays -> Zapper -> Find -> WebView Back / Return to Parent Tab
     val shouldInterceptBack = fullscreenPair != null ||
         state.activeSheet != ActiveBottomSheet.NONE ||
         state.activeOverlay != ActiveOverlay.NONE ||
+        state.elementZapper.isActive ||
+        state.autoScroll.isActive ||
         state.findInPage.isActive ||
         !activeTab.isStartPage ||
         state.activeParentTab != null
@@ -497,6 +522,8 @@ fun BrowserRootScreen(
             fullscreenPair != null -> viewModel.dismissFullscreenVideo()
             state.activeSheet != ActiveBottomSheet.NONE -> viewModel.setBottomSheet(ActiveBottomSheet.NONE)
             state.activeOverlay != ActiveOverlay.NONE -> viewModel.setOverlay(ActiveOverlay.NONE)
+            state.elementZapper.isActive -> viewModel.exitElementZapper()
+            state.autoScroll.isActive -> viewModel.stopAutoScroll()
             state.findInPage.isActive -> viewModel.closeFindInPage()
             else -> viewModel.goBack()
         }
@@ -542,6 +569,11 @@ fun BrowserRootScreen(
         viewModel.consumePendingShareText()
     }
 
+    val isDarkTheme = LocalIsDarkTheme.current
+    val hasStartPageWallpaper = activeTab.isStartPage &&
+        !activeTab.isIncognito &&
+        state.preferences.startPageWallpaper != StartPageWallpaper.NONE
+
     val omniboxBarContent: @Composable () -> Unit = {
         BrowserOmniboxBar(
             tab = activeTab,
@@ -586,15 +618,36 @@ fun BrowserRootScreen(
                     ToolbarShortcutAction.DOWNLOADS -> viewModel.openDownloads()
                     ToolbarShortcutAction.FIND_IN_PAGE -> viewModel.openFindInPage()
                     ToolbarShortcutAction.INCOGNITO -> viewModel.createNewTab(isIncognito = true)
+                    ToolbarShortcutAction.EYE_CARE -> viewModel.toggleEyeCareFilter()
+                    ToolbarShortcutAction.DEV_TOOLS -> viewModel.openDevTools()
+                    ToolbarShortcutAction.QR_SHARE -> viewModel.openQrShareForActiveTab()
+                    ToolbarShortcutAction.SCREENSHOT -> viewModel.captureAndShareActivePageSnapshot(context)
+                    ToolbarShortcutAction.ELEMENT_ZAPPER -> viewModel.startElementZapperForActiveTab()
+                    ToolbarShortcutAction.PAGE_MEDIA -> viewModel.openPageMediaExtractor()
+                    ToolbarShortcutAction.SAVE_ARCHIVE -> viewModel.saveActivePageWebArchive()
+                    ToolbarShortcutAction.COMMAND_PALETTE -> viewModel.openCommandPalette()
+                    ToolbarShortcutAction.SPLIT_SCREEN -> viewModel.toggleSplitScreen()
+                    ToolbarShortcutAction.SITE_NOTES -> viewModel.openSiteNotes()
+                    ToolbarShortcutAction.AUTO_SCROLL -> viewModel.toggleAutoScroll()
                     ToolbarShortcutAction.NONE -> Unit
                 }
-            }
+            },
+            isTransparentBackground = hasStartPageWallpaper && !state.findInPage.isActive
         )
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
+        if (hasStartPageWallpaper) {
+            StartPageWallpaperBackdrop(
+                wallpaper = state.preferences.startPageWallpaper,
+                customUri = state.preferences.customWallpaperUri,
+                dimAlpha = (state.preferences.wallpaperDimAmount / 100f).coerceIn(0f, 0.85f),
+                isDarkTheme = isDarkTheme,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
         Scaffold(
-            containerColor = MaterialTheme.colorScheme.background,
+            containerColor = if (hasStartPageWallpaper) Color.Transparent else MaterialTheme.colorScheme.background,
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             snackbarHost = {
                 if (!isInPictureInPictureMode) {
@@ -625,7 +678,7 @@ fun BrowserRootScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
-                    .then(if (topSafeInset && !activeTab.isStartPage) Modifier.statusBarsPadding() else Modifier)
+                    .then(if (topSafeInset && activeTab.hasError) Modifier.statusBarsPadding() else Modifier)
                     .then(if (bottomSafeInset) Modifier.navigationBarsPadding() else Modifier)
             ) {
                 val slidePx = with(LocalDensity.current) { 28.dp.toPx() }
@@ -640,7 +693,39 @@ fun BrowserRootScreen(
                             }
                         }
                 ) {
+                    val splitPrimary = if (state.splitScreen.isActive) {
+                        state.tabs.firstOrNull { it.id == state.splitScreen.primaryTabId }
+                    } else null
+                    val splitSecondary = if (state.splitScreen.isActive) {
+                        state.tabs.firstOrNull { it.id == state.splitScreen.secondaryTabId }
+                    } else null
+
                     when {
+                        state.splitScreen.isActive && splitPrimary != null && splitSecondary != null && !isInPictureInPictureMode -> {
+                            SplitScreenViewport(
+                                primaryTab = splitPrimary,
+                                secondaryTab = splitSecondary,
+                                activeTabId = state.activeTabId,
+                                splitRatio = state.splitScreen.splitRatio,
+                                availableTabs = state.tabs,
+                                getWebView = { tab -> viewModel.getWebViewForTab(tab) },
+                                onSplitRatioChange = { viewModel.updateSplitRatio(it) },
+                                onFocusTab = { viewModel.focusSplitPaneTab(it) },
+                                onSwapPanes = { viewModel.swapSplitPanes() },
+                                onPickSecondaryTab = { viewModel.pickSecondarySplitTab(it) },
+                                onOpenNewSecondaryTab = { viewModel.openNewSecondarySplitTab() },
+                                onNavigateTabBack = { viewModel.goBackInTab(it) },
+                                onReloadTab = { viewModel.reloadTab(it) },
+                                onOpenOmniboxForTab = { tabId ->
+                                    viewModel.focusSplitPaneTab(tabId)
+                                    viewModel.openOmnibox()
+                                },
+                                onCloseSplit = { viewModel.exitSplitScreen() },
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .then(if (topSafeInset) Modifier.statusBarsPadding() else Modifier)
+                            )
+                        }
                         activeTab.isStartPage -> {
                             StartPageView(
                                 isIncognito = activeTab.isIncognito,
@@ -697,7 +782,8 @@ fun BrowserRootScreen(
                                 isOnline = state.isOnline,
                                 onOpenNetworkSettings = { openDeviceNetworkSettings(context) },
                                 applyTopStatusBarPadding = topSafeInset,
-                                showTopModeBar = isBottomBar
+                                showTopModeBar = isBottomBar,
+                                renderWallpaperBackdrop = false
                             )
                         }
                         activeTab.hasError && activeTab.isSafeBrowsingWarning -> {
@@ -787,7 +873,7 @@ fun BrowserRootScreen(
                     onDismiss = { viewModel.dismissOfflineBanner() },
                     modifier = Modifier
                         .align(Alignment.TopCenter)
-                        .then(if (topSafeInset && activeTab.isStartPage) Modifier.statusBarsPadding() else Modifier)
+                        .then(if (topSafeInset && !activeTab.hasError) Modifier.statusBarsPadding() else Modifier)
                         .padding(horizontal = 16.dp, vertical = 10.dp)
                 )
 
@@ -875,7 +961,7 @@ fun BrowserRootScreen(
                                         modifier = Modifier.size(16.dp)
                                     )
                                     Text(
-                                        text = if (state.preferences.backgroundAudioEnabled) "Bg Audio On" else "Bg Audio Off",
+                                        text = if (state.preferences.backgroundAudioEnabled) "Bg On" else "Bg Off",
                                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                         color = if (state.preferences.backgroundAudioEnabled) {
                                             MaterialTheme.colorScheme.onSecondaryContainer
@@ -886,9 +972,56 @@ fun BrowserRootScreen(
                                 }
                             }
                             IconButton(
+                                onClick = { viewModel.seekActiveWebMedia(-10) },
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .testTag("media_pill_rewind_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Replay10,
+                                    contentDescription = "Rewind 10 seconds",
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Surface(
+                                onClick = { viewModel.cycleActiveMediaPlaybackRate() },
+                                shape = RoundedCornerShape(50),
+                                color = if (activeTab.mediaPlaybackRate != 1.0f) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant
+                                },
+                                modifier = Modifier.testTag("media_pill_speed_button")
+                            ) {
+                                Text(
+                                    text = com.fevro.browser.engine.ElementZapperScripts.formatSpeedLabel(activeTab.mediaPlaybackRate),
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = if (activeTab.mediaPlaybackRate != 1.0f) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = { viewModel.seekActiveWebMedia(10) },
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .testTag("media_pill_forward_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Forward10,
+                                    contentDescription = "Forward 10 seconds",
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            IconButton(
                                 onClick = { viewModel.dismissMediaPillForActiveTab() },
                                 modifier = Modifier
-                                    .size(32.dp)
+                                    .size(30.dp)
                                     .testTag("media_pill_dismiss_button")
                             ) {
                                 Icon(
@@ -920,6 +1053,119 @@ fun BrowserRootScreen(
                         )
                     }
                 }
+
+                // Optional floating Quick-Scroll Top/Bottom edge buttons
+                AnimatedVisibility(
+                    visible = state.preferences.quickScrollButtonsEnabled &&
+                        !isInPictureInPictureMode &&
+                        !activeTab.isStartPage &&
+                        !activeTab.hasError &&
+                        state.activeOverlay == ActiveOverlay.NONE,
+                    enter = fadeIn(tween(150)),
+                    exit = fadeOut(tween(120)),
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .padding(end = 8.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.84f),
+                        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+                        shadowElevation = 3.dp
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                            modifier = Modifier.padding(vertical = 4.dp, horizontal = 2.dp)
+                        ) {
+                            IconButton(
+                                onClick = { viewModel.scrollActivePageToEdge(toBottom = false) },
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .testTag("quick_scroll_top_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.KeyboardArrowUp,
+                                    contentDescription = "Scroll to top",
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = { viewModel.scrollActivePageToEdge(toBottom = true) },
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .testTag("quick_scroll_bottom_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                                    contentDescription = "Scroll to bottom",
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Interactive Element Zapper floating bar
+                AnimatedVisibility(
+                    visible = state.elementZapper.isActive &&
+                        state.elementZapper.tabId == activeTab.id &&
+                        !isInPictureInPictureMode &&
+                        state.activeOverlay == ActiveOverlay.NONE,
+                    enter = fadeIn(tween(140)),
+                    exit = fadeOut(tween(110)),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .then(if (!isBottomBar) Modifier.navigationBarsPadding() else Modifier)
+                        .padding(horizontal = 12.dp, vertical = 12.dp)
+                ) {
+                    ElementZapperBar(
+                        selectedSelector = state.elementZapper.selectedSelector,
+                        matchCount = state.elementZapper.matchCount,
+                        hiddenCount = state.elementZapper.hiddenCount,
+                        onSelectParent = { viewModel.zapperSelectParent() },
+                        onHideOnce = { viewModel.zapperHideSelected() },
+                        onBlockPermanently = { viewModel.zapperBlockSelectedPermanently() },
+                        onUndo = { viewModel.zapperUndoHide() },
+                        onDone = { viewModel.exitElementZapper() }
+                    )
+                }
+
+                // Hands-Free Auto-Scroll floating pill
+                AnimatedVisibility(
+                    visible = state.autoScroll.isActive &&
+                        state.autoScroll.tabId == activeTab.id &&
+                        !state.elementZapper.isActive &&
+                        !isInPictureInPictureMode &&
+                        state.activeOverlay == ActiveOverlay.NONE,
+                    enter = fadeIn(tween(140)),
+                    exit = fadeOut(tween(110)),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .then(if (!isBottomBar) Modifier.navigationBarsPadding() else Modifier)
+                        .padding(horizontal = 12.dp, vertical = 14.dp)
+                ) {
+                    AutoScrollFloatingBar(
+                        state = state.autoScroll,
+                        onTogglePause = { viewModel.toggleAutoScrollPause() },
+                        onSlower = { viewModel.autoScrollSlower() },
+                        onFaster = { viewModel.autoScrollFaster() },
+                        onToggleDirection = { viewModel.toggleAutoScrollDirection() },
+                        onStop = { viewModel.stopAutoScroll() }
+                    )
+                }
+
+                // Incognito Biometric Lock veil over live private tab
+                if (activeTab.isIncognito && state.isIncognitoLocked && state.activeOverlay == ActiveOverlay.NONE) {
+                    IncognitoLockVeil(
+                        privateTabCount = state.tabs.count { it.isIncognito && !it.isArchived },
+                        onUnlocked = { viewModel.unlockIncognitoSession() },
+                        onClosePrivateTabs = { viewModel.closeAllIncognitoTabsFromLock() },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
             }
         }
 
@@ -941,6 +1187,7 @@ fun BrowserRootScreen(
                     inlineCompletion = state.omniboxInlineCompletion,
                     isLoadingRemoteSuggestions = state.isLoadingRemoteSuggestions,
                     liveSuggestionsEnabled = state.preferences.searchSuggestionsEnabled,
+                    searchBangsEnabled = state.preferences.searchBangsEnabled,
                     instantAnswer = state.omniboxInstantAnswer,
                     matchingOpenTabs = state.matchingOpenTabs,
                     searchEngines = state.searchEngines,
@@ -1006,6 +1253,19 @@ fun BrowserRootScreen(
                     onToggleGroupCollapsed = { viewModel.toggleGroupCollapsed(it) },
                     onUngroupCategory = { viewModel.ungroupCategory(it) },
                     onCloseGroup = { viewModel.closeTabGroup(it) },
+                    onTogglePinTab = { viewModel.togglePinTab(it) },
+                    onDuplicateTab = { viewModel.duplicateTab(it) },
+                    onToggleMuteTab = { viewModel.toggleMuteTab(it) },
+                    workspaces = state.workspaces,
+                    activeWorkspaceId = state.activeWorkspaceId,
+                    onSelectWorkspace = { viewModel.selectWorkspace(it) },
+                    onCreateWorkspace = { name, color -> viewModel.createWorkspace(name, color) },
+                    onDeleteWorkspace = { viewModel.deleteWorkspace(it) },
+                    activeWebViewPoolCount = state.activeWebViewPoolCount,
+                    onHibernateIdleTabs = { viewModel.hibernateBackgroundTabsNow() },
+                    isIncognitoLocked = state.isIncognitoLocked,
+                    onUnlockIncognito = { viewModel.unlockIncognitoSession() },
+                    onCloseAllIncognitoFromLock = { viewModel.closeAllIncognitoTabsFromLock() },
                     onDismiss = { viewModel.setOverlay(ActiveOverlay.NONE) }
                 )
             }
@@ -1023,10 +1283,16 @@ fun BrowserRootScreen(
                     paperTheme = state.preferences.readerPaperTheme,
                     fontChoice = state.preferences.readerFontChoice,
                     lineSpacing = state.preferences.readerLineSpacing,
+                    bionicReadingEnabled = state.preferences.readerBionicReadingEnabled,
+                    keepScreenOn = state.preferences.keepScreenOnInReader,
+                    eyeCareFilterEnabled = state.preferences.eyeCareFilterEnabled,
                     onFontSizeChange = { size -> viewModel.updatePreferences { it.copy(readerFontSizeSp = size) } },
                     onPaperThemeChange = { theme -> viewModel.updatePreferences { it.copy(readerPaperTheme = theme) } },
                     onFontChoiceChange = { choice -> viewModel.updatePreferences { it.copy(readerFontChoice = choice) } },
                     onLineSpacingChange = { spacing -> viewModel.updatePreferences { it.copy(readerLineSpacing = spacing) } },
+                    onBionicReadingChange = { enabled -> viewModel.updatePreferences { it.copy(readerBionicReadingEnabled = enabled) } },
+                    onKeepScreenOnChange = { enabled -> viewModel.updatePreferences { it.copy(keepScreenOnInReader = enabled) } },
+                    onEyeCareToggle = { viewModel.toggleEyeCareFilter() },
                     onSaveToReadingList = { viewModel.saveCurrentReaderArticleToReadingList() },
                     onToggleTtsBar = { viewModel.toggleReaderTtsBar() },
                     onTtsTogglePlayPause = { viewModel.ttsTogglePlayPause() },
@@ -1042,9 +1308,14 @@ fun BrowserRootScreen(
             ActiveOverlay.READING_LIST -> {
                 ReadingListScreen(
                     items = state.readingList,
+                    webArchives = state.webArchives,
                     canSaveActivePage = !activeTab.isStartPage && !activeTab.hasError,
                     onSaveActivePage = { viewModel.saveActivePageToReadingList() },
+                    onSaveWebArchive = { viewModel.saveActivePageWebArchive() },
                     onOpenOffline = { viewModel.openOfflineReadingListItem(it) },
+                    onOpenWebArchive = { viewModel.openWebArchive(it) },
+                    onShareWebArchive = { viewModel.shareWebArchive(context, it) },
+                    onDeleteWebArchive = { viewModel.deleteWebArchive(it) },
                     onOpenLiveUrl = { url -> viewModel.navigateActiveTab(url) },
                     onToggleRead = { viewModel.toggleReadingListRead(it) },
                     onDeleteItem = { viewModel.deleteReadingListItem(it) },
@@ -1059,6 +1330,26 @@ fun BrowserRootScreen(
                     isLoading = state.isExtractingSource,
                     onClose = { viewModel.setOverlay(ActiveOverlay.NONE) },
                     onCopied = { viewModel.showMessage("Copied HTML source") }
+                )
+            }
+            ActiveOverlay.DEV_TOOLS -> {
+                DevToolsOverlay(
+                    url = activeTab.url,
+                    consoleEntries = state.activeTabConsoleEntries,
+                    networkEntries = state.activeTabNetworkEntries,
+                    diagnostics = state.devPageDiagnostics,
+                    isLoadingDiagnostics = state.isLoadingDevDiagnostics,
+                    onEvaluateJs = { viewModel.evaluateDevToolsJs(it) },
+                    onClearConsole = { viewModel.clearDevConsoleForActiveTab() },
+                    onClearNetwork = { viewModel.clearDevNetworkForActiveTab() },
+                    onBlockNetworkHost = { viewModel.blockNetworkHostFromDevTools(it) },
+                    onSetLocalStorageItem = { k, v -> viewModel.setDevLocalStorageItem(k, v) },
+                    onRemoveStorageItem = { area, k -> viewModel.removeDevStorageItem(area, k) },
+                    onClearOriginWebStorage = { viewModel.clearDevOriginWebStorage() },
+                    onRefreshDiagnostics = { viewModel.refreshDevPageDiagnostics() },
+                    onOpenViewSource = { viewModel.openViewSource() },
+                    onCopiedMessage = { viewModel.showMessage(it) },
+                    onClose = { viewModel.setOverlay(ActiveOverlay.NONE) }
                 )
             }
             ActiveOverlay.LIBRARY -> {
@@ -1187,11 +1478,16 @@ fun BrowserRootScreen(
                     onOpenPasswordVault = { viewModel.openPasswordVault() },
                     onOpenFeedback = { viewModel.openFeedbackSheet() },
                     onOpenCrashReports = { viewModel.openCrashReports() },
+                    onOpenUserScripts = { viewModel.openUserScripts() },
+                    activeUserScriptsCount = state.userScriptRules.count { it.enabled },
                     onReplayOnboarding = { viewModel.replayOnboarding() },
                     onClearCacheOnly = { viewModel.clearCacheOnly() },
                     onClearAllBrowsingData = { viewModel.clearBrowsingData(true, true, true, 0L) },
                     onResetAllSitePermissions = { viewModel.resetAllSitePermissions() },
                     onResetAllSettings = { viewModel.resetAllSettingsToDefaults() },
+                    onExportSettingsBackup = { viewModel.exportSettingsBackupJson() },
+                    onImportSettingsBackup = { viewModel.importSettingsBackupJson(it) },
+                    onShowMessage = { viewModel.showMessage(it) },
                     onClose = { viewModel.setOverlay(ActiveOverlay.NONE) }
                 )
             }
@@ -1300,6 +1596,73 @@ fun BrowserRootScreen(
                     onClose = { viewModel.setOverlay(ActiveOverlay.NONE) }
                 )
             }
+            ActiveOverlay.USERSCRIPTS -> {
+                UserScriptsScreen(
+                    rules = state.userScriptRules,
+                    activeHost = if (!activeTab.isStartPage) {
+                        SwiftShieldEngine.normalizeHost(activeTab.url).ifBlank { activeTab.displayHost }
+                    } else null,
+                    onToggleRule = { viewModel.toggleUserScriptRule(it) },
+                    onSaveRule = { id, name, host, type, code ->
+                        viewModel.saveUserScriptRule(id, name, host, type, code)
+                    },
+                    onDeleteRule = { viewModel.deleteUserScriptRule(it) },
+                    onClose = { viewModel.setOverlay(ActiveOverlay.NONE) }
+                )
+            }
+            ActiveOverlay.PAGE_MEDIA -> {
+                PageMediaScreen(
+                    items = state.extractedPageMedia,
+                    isLoading = state.isExtractingPageMedia,
+                    pageHost = activeTab.displayHost,
+                    onRefresh = { viewModel.refreshPageMediaExtractor() },
+                    onDownload = { viewModel.downloadExtractedMedia(it) },
+                    onOpenInNewTab = { url ->
+                        viewModel.setOverlay(ActiveOverlay.NONE)
+                        viewModel.createNewTab(url = url, isIncognito = activeTab.isIncognito, switchToTab = true)
+                    },
+                    onCopyUrl = { url ->
+                        clipboard.setText(AnnotatedString(url))
+                        viewModel.markClipboardUrlConsumed(url)
+                        viewModel.showMessage("Link copied")
+                    },
+                    onClose = { viewModel.setOverlay(ActiveOverlay.NONE) }
+                )
+            }
+            ActiveOverlay.COMMAND_PALETTE -> {
+                CommandPaletteOverlay(
+                    tabs = state.tabs,
+                    activeTabId = state.activeTabId,
+                    isLivePage = !activeTab.isStartPage && !activeTab.hasError,
+                    isSplitScreenActive = state.splitScreen.isActive,
+                    bookmarks = state.bookmarks,
+                    siteNotes = state.siteNotes,
+                    onSelectItem = { item ->
+                        viewModel.executeCommandPaletteItem(
+                            item = item,
+                            activityContext = context,
+                            onCopyText = { txt -> clipboard.setText(AnnotatedString(txt)) }
+                        )
+                    },
+                    onClose = { viewModel.setOverlay(ActiveOverlay.NONE) }
+                )
+            }
+            ActiveOverlay.SITE_NOTES -> {
+                SiteNotesScreen(
+                    initialHost = state.activeSiteNotesHost,
+                    activePageHost = if (!activeTab.isStartPage) activeTab.displayHost else null,
+                    isLivePage = !activeTab.isStartPage && !activeTab.hasError,
+                    notes = state.siteNotes,
+                    onSaveBody = { host, body -> viewModel.saveSiteNoteBody(host, body) },
+                    onClipPageSelection = { viewModel.clipActivePageSelectionToNotes() },
+                    onHighlightOnPage = { quote -> viewModel.highlightQuoteOnActivePage(quote) },
+                    onDeleteHighlight = { host, clipId -> viewModel.deleteSiteNoteHighlight(host, clipId) },
+                    onDeleteNote = { host -> viewModel.deleteSiteNote(host) },
+                    onShareText = { text -> shareUrl(text, "Site Notes") },
+                    onCopiedMessage = { viewModel.showMessage(it) },
+                    onClose = { viewModel.setOverlay(ActiveOverlay.NONE) }
+                )
+            }
             ActiveOverlay.NONE -> Unit
             }
         }
@@ -1361,6 +1724,11 @@ fun BrowserRootScreen(
                     },
                     onPrintPage = { viewModel.printActivePage(context) },
                     onViewSource = { viewModel.openViewSource() },
+                    onOpenDevTools = { viewModel.openDevTools() },
+                    onToggleEyeCareFilter = { viewModel.toggleEyeCareFilter() },
+                    onDuplicateTab = { viewModel.duplicateTab(activeTab.id) },
+                    onTogglePinTab = { viewModel.togglePinTab(activeTab.id) },
+                    onSetAutoRefreshInterval = { viewModel.setAutoRefreshForActiveTab(it) },
                     onOpenLibrary = { viewModel.openLibrary(it) },
                     onOpenDownloads = { viewModel.openDownloads() },
                     onOpenPasswords = { viewModel.openPasswordVault() },
@@ -1369,7 +1737,25 @@ fun BrowserRootScreen(
                     onOpenSettings = { viewModel.openSettings(it) },
                     isWebVideoPlaying = state.isWebVideoPlaying && state.activeMediaTabId == activeTab.id,
                     onEnterPictureInPicture = onEnterPictureInPicture,
-                    onToggleBackgroundAudio = { viewModel.toggleBackgroundAudio() }
+                    onToggleBackgroundAudio = { viewModel.toggleBackgroundAudio() },
+                    activeUserScriptsCount = state.userScriptRules.count { it.enabled },
+                    onOpenUserScripts = { viewModel.openUserScripts() },
+                    onOpenQrShare = { viewModel.openQrShareForActiveTab() },
+                    onCaptureSnapshot = { viewModel.captureAndShareActivePageSnapshot(context) },
+                    onToggleMuteTab = { viewModel.toggleMuteTab(activeTab.id) },
+                    onStartElementZapper = { viewModel.startElementZapperForActiveTab() },
+                    onOpenPageMedia = { viewModel.openPageMediaExtractor() },
+                    onSaveWebArchive = { viewModel.saveActivePageWebArchive() },
+                    isWebMediaPlaying = state.isWebMediaPlaying && state.activeMediaTabId == activeTab.id,
+                    onCycleMediaSpeed = { viewModel.cycleActiveMediaPlaybackRate() },
+                    isSplitScreenActive = state.splitScreen.isActive,
+                    onToggleSplitScreen = { viewModel.toggleSplitScreen() },
+                    onOpenCommandPalette = { viewModel.openCommandPalette() },
+                    activeSiteHasNote = state.activeSiteHasNote,
+                    onOpenSiteNotes = { viewModel.openSiteNotes() },
+                    isAutoScrollActive = state.autoScroll.isActive && state.autoScroll.tabId == activeTab.id,
+                    onToggleAutoScroll = { viewModel.toggleAutoScroll() },
+                    onHibernateIdleTabs = { viewModel.hibernateBackgroundTabsNow() }
                 )
             }
             ActiveBottomSheet.SHIELD_PANEL -> {
@@ -1409,6 +1795,7 @@ fun BrowserRootScreen(
                     onApplyPrivacyLevel = { viewModel.applyPrivacyLevel(it) },
                     onOpenSitePermissions = { viewModel.openSitePermissionsSheet() },
                     onOpenTrackerInspector = { viewModel.openSiteTrackerInspector() },
+                    onStartElementZapper = { viewModel.startElementZapperForActiveTab() },
                     onReloadSite = { viewModel.reloadActiveTab() },
                     onClearSiteData = { viewModel.clearDataForCurrentSite() },
                     onOpenFilterSettings = { viewModel.openSettings(SettingsSection.SHIELD) }
@@ -1627,6 +2014,20 @@ fun BrowserRootScreen(
             }
         }
 
+        // QR Code Share Dialog
+        state.qrSharePayload?.let { (qrUrl, qrTitle) ->
+            QrShareDialog(
+                url = qrUrl,
+                title = qrTitle,
+                onCopied = {
+                    viewModel.markClipboardUrlConsumed(qrUrl)
+                    viewModel.showMessage("Link copied")
+                },
+                onShowMessage = { viewModel.showMessage(it) },
+                onDismiss = { viewModel.dismissQrShare() }
+            )
+        }
+
         // Fullscreen Video Overlay
         fullscreenPair?.let { (customView, _) ->
             Box(
@@ -1686,6 +2087,12 @@ fun BrowserRootScreen(
                 onFinish = { viewModel.completeOnboarding() }
             )
         }
+
+        // Global non-touch-intercepting Eye-Care Night Warmth blue-light overlay
+        EyeCareWarmthOverlay(
+            enabled = state.preferences.eyeCareFilterEnabled,
+            warmthPercent = state.preferences.eyeCareWarmthPercent
+        )
     }
 }
 

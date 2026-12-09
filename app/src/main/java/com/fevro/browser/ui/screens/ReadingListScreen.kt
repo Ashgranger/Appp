@@ -34,7 +34,11 @@ import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.material.icons.filled.SaveAlt
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -60,6 +64,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.fevro.browser.data.ReadingListEntity
+import com.fevro.browser.data.WebArchiveItem
+import com.fevro.browser.data.WebArchiveStore
 import com.fevro.browser.localization.LocalAppStrings
 import com.fevro.browser.ui.theme.ShieldEmerald
 import java.text.SimpleDateFormat
@@ -69,15 +75,21 @@ import java.util.Locale
 private enum class ReadingListFilter(val label: String) {
     ALL("All"),
     UNREAD("Unread"),
-    READ("Read")
+    READ("Read"),
+    ARCHIVES("Saved Pages")
 }
 
 @Composable
 fun ReadingListScreen(
     items: List<ReadingListEntity>,
+    webArchives: List<WebArchiveItem> = emptyList(),
     canSaveActivePage: Boolean,
     onSaveActivePage: () -> Unit,
+    onSaveWebArchive: () -> Unit = {},
     onOpenOffline: (ReadingListEntity) -> Unit,
+    onOpenWebArchive: (WebArchiveItem) -> Unit = {},
+    onShareWebArchive: (WebArchiveItem) -> Unit = {},
+    onDeleteWebArchive: (String) -> Unit = {},
     onOpenLiveUrl: (String) -> Unit,
     onToggleRead: (ReadingListEntity) -> Unit,
     onDeleteItem: (ReadingListEntity) -> Unit,
@@ -98,6 +110,7 @@ fun ReadingListScreen(
                 ReadingListFilter.ALL -> true
                 ReadingListFilter.UNREAD -> !item.isRead
                 ReadingListFilter.READ -> item.isRead
+                ReadingListFilter.ARCHIVES -> false
             }
             val matchesQuery = q.isEmpty() ||
                 item.title.contains(q, ignoreCase = true) ||
@@ -108,17 +121,29 @@ fun ReadingListScreen(
         }
     }
 
+    val filteredArchives = remember(webArchives, searchQuery) {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) webArchives
+        else webArchives.filter { item ->
+            item.title.contains(q, ignoreCase = true) ||
+                item.host.contains(q, ignoreCase = true) ||
+                item.url.contains(q, ignoreCase = true)
+        }
+    }
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             Surface(
                 color = MaterialTheme.colorScheme.background,
                 tonalElevation = 0.dp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -227,6 +252,7 @@ fun ReadingListScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
                             .padding(horizontal = 16.dp)
                             .padding(bottom = 10.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -236,6 +262,7 @@ fun ReadingListScreen(
                                 ReadingListFilter.ALL -> items.size
                                 ReadingListFilter.UNREAD -> unreadCount
                                 ReadingListFilter.READ -> readCount
+                                ReadingListFilter.ARCHIVES -> webArchives.size
                             }
                             val selected = filter == tab
                             Surface(
@@ -275,7 +302,72 @@ fun ReadingListScreen(
             }
         }
     ) { innerPadding ->
-        if (filteredItems.isEmpty()) {
+        if (filter == ReadingListFilter.ARCHIVES) {
+            if (filteredArchives.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                        .navigationBarsPadding(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        modifier = Modifier.padding(32.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(64.dp)
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(ShieldEmerald.copy(alpha = 0.14f))
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.SaveAlt,
+                                contentDescription = null,
+                                tint = ShieldEmerald,
+                                modifier = Modifier.size(32.dp)
+                            )
+                        }
+                        Text(
+                            text = "No Saved Offline Pages",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            textAlign = TextAlign.Center
+                        )
+                        if (canSaveActivePage) {
+                            Button(
+                                onClick = onSaveWebArchive,
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier.testTag("reading_list_save_archive_cta")
+                            ) {
+                                Icon(Icons.Filled.SaveAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Save Current Page (.mht)")
+                            }
+                        }
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                        .navigationBarsPadding(),
+                    contentPadding = PaddingValues(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    items(filteredArchives, key = { it.id }) { archive ->
+                        WebArchiveCard(
+                            archive = archive,
+                            onOpen = { onOpenWebArchive(archive) },
+                            onShare = { onShareWebArchive(archive) },
+                            onDelete = { onDeleteWebArchive(archive.id) }
+                        )
+                    }
+                }
+            }
+        } else if (filteredItems.isEmpty()) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -303,18 +395,8 @@ fun ReadingListScreen(
                         )
                     }
                     Text(
-                        text = if (items.isEmpty()) "Your Offline Reading List Is Empty" else "No Matching Saved Pages",
-                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                        textAlign = TextAlign.Center
-                    )
-                    Text(
-                        text = if (items.isEmpty()) {
-                            "Save any article from the menu or Reader Mode to read cleanly offline—even without internet."
-                        } else {
-                            "Try clearing your search or switching filter tabs."
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        text = if (items.isEmpty()) "Your Reading List Is Empty" else "No Matching Items",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         textAlign = TextAlign.Center
                     )
                     if (items.isEmpty() && canSaveActivePage) {
@@ -325,7 +407,7 @@ fun ReadingListScreen(
                         ) {
                             Icon(Icons.Filled.BookmarkAdded, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
-                            Text("Save Current Page Offline")
+                            Text("Save Current Page")
                         }
                     }
                 }
@@ -347,6 +429,94 @@ fun ReadingListScreen(
                         onToggleRead = { onToggleRead(item) },
                         onDelete = { onDeleteItem(item) }
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WebArchiveCard(
+    archive: WebArchiveItem,
+    onOpen: () -> Unit,
+    onShare: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val dateLabel = remember(archive.savedAt) {
+        SimpleDateFormat("MMM d", Locale.getDefault()).format(Date(archive.savedAt))
+    }
+    Surface(
+        onClick = onOpen,
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("web_archive_card_${archive.id}")
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = archive.host.ifBlank { archive.url },
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = ShieldEmerald,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = ShieldEmerald.copy(alpha = 0.14f)
+                ) {
+                    Text(
+                        text = "${WebArchiveStore.formatArchiveSize(archive.sizeBytes)} • $dateLabel",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ShieldEmerald,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            }
+            Text(
+                text = archive.title,
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = ".mht",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onShare, modifier = Modifier.size(38.dp)) {
+                        Icon(
+                            imageVector = Icons.Filled.Share,
+                            contentDescription = "Share offline page",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                    IconButton(onClick = onDelete, modifier = Modifier.size(38.dp)) {
+                        Icon(
+                            imageVector = Icons.Filled.DeleteOutline,
+                            contentDescription = "Delete offline page",
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
                 }
             }
         }

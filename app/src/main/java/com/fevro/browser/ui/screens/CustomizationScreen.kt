@@ -39,19 +39,29 @@ import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoStories
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Navigation
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.PermMedia
 import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.PhotoCamera
+import androidx.compose.material.icons.rounded.QrCode2
+import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.UnfoldMore
+import androidx.compose.material.icons.rounded.ViewAgenda
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -96,6 +106,7 @@ import com.fevro.browser.data.ReaderPaperTheme
 import com.fevro.browser.data.StartPageWallpaper
 import com.fevro.browser.data.TabAutoArchivePeriod
 import com.fevro.browser.data.TabLayoutMode
+import com.fevro.browser.data.TabOpenPosition
 import com.fevro.browser.data.ThemeMode
 import com.fevro.browser.data.ToolbarShortcutAction
 import com.fevro.browser.localization.LocalAppStrings
@@ -147,11 +158,13 @@ fun CustomizationScreen(
             Surface(
                 color = MaterialTheme.colorScheme.background,
                 tonalElevation = 0.dp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Column {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -357,7 +370,6 @@ fun CustomizationScreen(
                             item {
                                 SettingSwitchRow(
                                     title = "Material You Dynamic Color",
-                                    subtitle = "Adapt browser chrome colors to your Android wallpaper",
                                     checked = preferences.useDynamicColor,
                                     onCheckedChange = { v -> onUpdatePreferences { it.copy(useDynamicColor = v) } },
                                     tag = "custom_dynamic_color"
@@ -655,11 +667,6 @@ fun CustomizationScreen(
                                 DarkWebpageMode.entries.forEach { mode ->
                                     SelectableOptionCard(
                                         title = if (mode == DarkWebpageMode.ALWAYS) "Force Dark (Always)" else mode.label,
-                                        subtitle = if (mode == DarkWebpageMode.ALWAYS) {
-                                            "Force all websites into dark theme regardless of their own CSS"
-                                        } else {
-                                            mode.subtitle
-                                        },
                                         selected = preferences.darkWebpageMode == mode,
                                         onClick = {
                                             onUpdatePreferences {
@@ -681,7 +688,6 @@ fun CustomizationScreen(
                         item {
                             SettingSwitchRow(
                                 title = "Show Most Visited Sites",
-                                subtitle = "Automatically displays your top visited sites (collapses when empty)",
                                 checked = preferences.startPageShowMostVisited,
                                 onCheckedChange = { v -> onUpdatePreferences { it.copy(startPageShowMostVisited = v) } },
                                 tag = "setting_show_most_visited"
@@ -690,7 +696,6 @@ fun CustomizationScreen(
                         item {
                             SettingSwitchRow(
                                 title = "Show Start Page News",
-                                subtitle = "Display live curated news headlines below Pinned Favorites",
                                 checked = preferences.startPageShowNews,
                                 onCheckedChange = { v -> onUpdatePreferences { it.copy(startPageShowNews = v) } },
                                 tag = "setting_show_start_news"
@@ -780,11 +785,6 @@ fun CustomizationScreen(
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     Text("Home Button URL (Optional)", style = MaterialTheme.typography.titleSmall)
-                                    Text(
-                                        text = "Leave blank to open Fevro Start Page when tapping Home.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -829,11 +829,6 @@ fun CustomizationScreen(
                                 OmniboxPosition.entries.forEach { pos ->
                                     SelectableOptionCard(
                                         title = pos.label,
-                                        subtitle = if (pos == OmniboxPosition.BOTTOM) {
-                                            "Thumb-friendly bottom reach bar for modern tall screens"
-                                        } else {
-                                            "Classic top-anchored address bar layout"
-                                        },
                                         selected = preferences.omniboxPosition == pos,
                                         onClick = { onUpdatePreferences { it.copy(omniboxPosition = pos) } },
                                         tag = "omnibox_pos_${pos.name.lowercase()}"
@@ -846,7 +841,6 @@ fun CustomizationScreen(
                         item {
                             SettingSwitchRow(
                                 title = "Auto-Hide Toolbar on Scroll",
-                                subtitle = "Maximize viewport while scrolling down webpages",
                                 checked = preferences.autoHideToolbarOnScroll,
                                 onCheckedChange = { v -> onUpdatePreferences { it.copy(autoHideToolbarOnScroll = v) } },
                                 tag = "custom_auto_hide_toolbar"
@@ -855,7 +849,6 @@ fun CustomizationScreen(
                         item {
                             SettingSwitchRow(
                                 title = "Swipe Address Bar to Switch Tabs",
-                                subtitle = "Slide horizontally on the address bar to jump between open tabs",
                                 checked = preferences.swipeTabsEnabled,
                                 onCheckedChange = { v -> onUpdatePreferences { it.copy(swipeTabsEnabled = v) } },
                                 tag = "custom_swipe_tabs"
@@ -864,7 +857,6 @@ fun CustomizationScreen(
                         item {
                             SettingSwitchRow(
                                 title = "Swipe Up on URL Bar for Tabs",
-                                subtitle = "Swipe up from the address bar to open the Tab Switcher",
                                 checked = preferences.swipeUpUrlBarForTabs,
                                 onCheckedChange = { v -> onUpdatePreferences { it.copy(swipeUpUrlBarForTabs = v) } },
                                 tag = "custom_swipe_up_url_tabs"
@@ -873,7 +865,6 @@ fun CustomizationScreen(
                         item {
                             SettingSwitchRow(
                                 title = "Swipe Edge to Navigate Back / Forward",
-                                subtitle = "Swipe from left or right screen edges to step through page history",
                                 checked = preferences.swipeNavigateEnabled,
                                 onCheckedChange = { v -> onUpdatePreferences { it.copy(swipeNavigateEnabled = v) } },
                                 tag = "custom_swipe_navigate"
@@ -882,10 +873,25 @@ fun CustomizationScreen(
                         item {
                             SettingSwitchRow(
                                 title = "Pull-to-Refresh Web Pages",
-                                subtitle = "Swipe down from top of a page to reload (disable for web apps with pull gestures)",
                                 checked = preferences.pullToRefreshEnabled,
                                 onCheckedChange = { v -> onUpdatePreferences { it.copy(pullToRefreshEnabled = v) } },
                                 tag = "custom_pull_to_refresh"
+                            )
+                        }
+                        item {
+                            SettingSwitchRow(
+                                title = "Quick-Scroll Buttons",
+                                checked = preferences.quickScrollButtonsEnabled,
+                                onCheckedChange = { v -> onUpdatePreferences { it.copy(quickScrollButtonsEnabled = v) } },
+                                tag = "custom_quick_scroll"
+                            )
+                        }
+                        item {
+                            SettingSwitchRow(
+                                title = "Volume-Key Page Scroll",
+                                checked = preferences.volumeKeyScrollEnabled,
+                                onCheckedChange = { v -> onUpdatePreferences { it.copy(volumeKeyScrollEnabled = v) } },
+                                tag = "custom_volume_scroll"
                             )
                         }
 
@@ -901,11 +907,6 @@ fun CustomizationScreen(
                                     modifier = Modifier.padding(14.dp),
                                     verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    Text(
-                                        text = "Pick up to 2 quick action buttons to display right next to the address bar.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
                                     val iconForAction: (ToolbarShortcutAction) -> ImageVector = { action ->
                                         when (action) {
                                             ToolbarShortcutAction.NONE -> Icons.Rounded.Block
@@ -919,6 +920,17 @@ fun CustomizationScreen(
                                             ToolbarShortcutAction.DOWNLOADS -> Icons.Rounded.Download
                                             ToolbarShortcutAction.FIND_IN_PAGE -> Icons.Rounded.Search
                                             ToolbarShortcutAction.INCOGNITO -> Icons.Rounded.VisibilityOff
+                                            ToolbarShortcutAction.EYE_CARE -> Icons.Rounded.Bedtime
+                                            ToolbarShortcutAction.DEV_TOOLS -> Icons.Rounded.Terminal
+                                            ToolbarShortcutAction.QR_SHARE -> Icons.Rounded.QrCode2
+                                            ToolbarShortcutAction.SCREENSHOT -> Icons.Rounded.PhotoCamera
+                                            ToolbarShortcutAction.ELEMENT_ZAPPER -> Icons.Rounded.Block
+                                            ToolbarShortcutAction.PAGE_MEDIA -> Icons.Rounded.PermMedia
+                                            ToolbarShortcutAction.SAVE_ARCHIVE -> Icons.Rounded.SaveAlt
+                                            ToolbarShortcutAction.COMMAND_PALETTE -> Icons.Rounded.Bolt
+                                            ToolbarShortcutAction.SPLIT_SCREEN -> Icons.Rounded.ViewAgenda
+                                            ToolbarShortcutAction.SITE_NOTES -> Icons.Rounded.EditNote
+                                            ToolbarShortcutAction.AUTO_SCROLL -> Icons.Rounded.UnfoldMore
                                         }
                                     }
                                     Text(
@@ -998,6 +1010,20 @@ fun CustomizationScreen(
                             }
                         }
 
+                        item { SettingsSectionTitle("New Tab Placement") }
+                        item {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                TabOpenPosition.entries.forEach { pos ->
+                                    SelectableOptionCard(
+                                        title = pos.label,
+                                        selected = preferences.tabOpenPosition == pos,
+                                        onClick = { onUpdatePreferences { it.copy(tabOpenPosition = pos) } },
+                                        tag = "custom_tab_open_pos_${pos.name.lowercase()}"
+                                    )
+                                }
+                            }
+                        }
+
                         item { SettingsSectionTitle("Auto-Archive Inactive Tabs") }
                         item {
                             Surface(
@@ -1006,56 +1032,21 @@ fun CustomizationScreen(
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Column(
-                                    modifier = Modifier.padding(14.dp),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState())
+                                        .padding(14.dp)
                                 ) {
-                                    Text(
-                                        text = "Automatically tuck away tabs you haven't visited recently into the Archived Tabs drawer in the Tab Switcher. Restore them anytime in one tap.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .horizontalScroll(rememberScrollState())
-                                    ) {
-                                        TabAutoArchivePeriod.entries.forEach { period ->
-                                            FilterChip(
-                                                selected = preferences.tabAutoArchivePeriod == period,
-                                                onClick = { onUpdatePreferences { it.copy(tabAutoArchivePeriod = period) } },
-                                                label = { Text(period.label) },
-                                                modifier = Modifier.testTag("tab_auto_archive_${period.name.lowercase()}")
-                                            )
-                                        }
+                                    TabAutoArchivePeriod.entries.forEach { period ->
+                                        FilterChip(
+                                            selected = preferences.tabAutoArchivePeriod == period,
+                                            onClick = { onUpdatePreferences { it.copy(tabAutoArchivePeriod = period) } },
+                                            label = { Text(period.label) },
+                                            modifier = Modifier.testTag("tab_auto_archive_${period.name.lowercase()}")
+                                        )
                                     }
-                                }
-                            }
-                        }
-
-                        item { SettingsSectionTitle("Smart Tab Management") }
-                        item {
-                            Surface(
-                                shape = RoundedCornerShape(18.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(14.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Text(
-                                        text = "Built into the Tab Switcher",
-                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Text(
-                                        text = "• Swipe any tab card or row left/right to close it\n• Tap Auto-Group by Site to cluster tabs by domain\n• Tap Close Duplicates to remove identical open tabs",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
                                 }
                             }
                         }
@@ -1165,10 +1156,70 @@ fun CustomizationScreen(
                                 }
                             }
                         }
+
+                        item { SettingsSectionTitle("Focus & Eye Comfort") }
+                        item {
+                            SettingSwitchRow(
+                                title = "Bionic Focus Reading",
+                                checked = preferences.readerBionicReadingEnabled,
+                                onCheckedChange = { v -> onUpdatePreferences { it.copy(readerBionicReadingEnabled = v) } },
+                                tag = "custom_reader_bionic"
+                            )
+                        }
+                        item {
+                            SettingSwitchRow(
+                                title = "Keep Screen On While Reading",
+                                checked = preferences.keepScreenOnInReader,
+                                onCheckedChange = { v -> onUpdatePreferences { it.copy(keepScreenOnInReader = v) } },
+                                tag = "custom_reader_keep_awake"
+                            )
+                        }
+                        item {
+                            SettingSwitchRow(
+                                title = "Eye-Care Night Warmth Filter",
+                                checked = preferences.eyeCareFilterEnabled,
+                                onCheckedChange = { v -> onUpdatePreferences { it.copy(eyeCareFilterEnabled = v) } },
+                                tag = "custom_eye_care_enabled"
+                            )
+                        }
+                        if (preferences.eyeCareFilterEnabled) {
+                            item {
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = MaterialTheme.colorScheme.surface,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text("Warmth Intensity", style = MaterialTheme.typography.titleSmall)
+                                            Text("${preferences.eyeCareWarmthPercent}%", style = MonoCodeStyle)
+                                        }
+                                        Slider(
+                                            value = preferences.eyeCareWarmthPercent.toFloat(),
+                                            onValueChange = { v ->
+                                                onUpdatePreferences { it.copy(eyeCareWarmthPercent = v.roundToInt().coerceIn(10, 60)) }
+                                            },
+                                            valueRange = 10f..60f,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("custom_eye_care_slider")
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 
-                // Helpful cross-link card to Browser Settings
+                // Cross-link to Browser Settings
                 item {
                     Surface(
                         onClick = onOpenSettings,
@@ -1189,17 +1240,11 @@ fun CustomizationScreen(
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary
                             )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Looking for Privacy, Search, or Advanced Controls?",
-                                    style = MaterialTheme.typography.titleSmall
-                                )
-                                Text(
-                                    text = "Open Browser Settings for Speed Engine, Shield, Downloads & Advanced tools",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
+                            Text(
+                                text = "Browser Settings",
+                                style = MaterialTheme.typography.titleSmall,
+                                modifier = Modifier.weight(1f)
+                            )
                         }
                     }
                 }
@@ -1427,7 +1472,7 @@ internal fun SettingsSectionTitle(title: String) {
 @Composable
 internal fun SettingSwitchRow(
     title: String,
-    subtitle: String,
+    subtitle: String = "",
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     tag: String? = null
@@ -1458,11 +1503,13 @@ internal fun SettingSwitchRow(
                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
                     color = MaterialTheme.colorScheme.onSurface
                 )
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                if (subtitle.isNotBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
             Spacer(Modifier.width(12.dp))
             Switch(
@@ -1477,7 +1524,7 @@ internal fun SettingSwitchRow(
 @Composable
 internal fun SelectableOptionCard(
     title: String,
-    subtitle: String,
+    subtitle: String = "",
     selected: Boolean,
     onClick: () -> Unit,
     tag: String? = null
@@ -1521,11 +1568,13 @@ internal fun SelectableOptionCard(
                     ),
                     color = MaterialTheme.colorScheme.onSurface
                 )
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                if (subtitle.isNotBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
             Box(
                 contentAlignment = Alignment.Center,

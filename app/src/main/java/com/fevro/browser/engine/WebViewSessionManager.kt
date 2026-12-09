@@ -62,9 +62,12 @@ import com.fevro.browser.data.MixedContentPolicy
 import com.fevro.browser.data.SitePermissionEntity
 import com.fevro.browser.data.SitePermissionPolicy
 import com.fevro.browser.data.ThemeMode
+import com.fevro.browser.data.UserAgentProfile
 import com.fevro.browser.data.WebCacheMode
 import com.fevro.browser.localization.AppLanguage
 import com.fevro.browser.viewmodel.ContextMenuPayload
+import com.fevro.browser.viewmodel.DevConsoleLevel
+import com.fevro.browser.viewmodel.DevPageDiagnostics
 import com.fevro.browser.viewmodel.PendingFileChooserRequest
 import com.fevro.browser.viewmodel.PendingSitePermissionPrompt
 import com.fevro.browser.viewmodel.PendingWebDialog
@@ -79,7 +82,8 @@ enum class WebTextSelectionAction {
     SEARCH,
     TRANSLATE,
     SHARE,
-    OPEN_IN_NEW_TAB
+    OPEN_IN_NEW_TAB,
+    CLIP_TO_NOTES
 }
 
 interface WebViewSessionListener {
@@ -109,6 +113,13 @@ interface WebViewSessionListener {
     fun onWebDialogRequested(dialog: PendingWebDialog)
     fun onTextSelectionAction(action: WebTextSelectionAction, selectedText: String) {}
     fun onSiteDisplayOverrideApplied(tabId: String, host: String, isDesktopMode: Boolean, textZoomPercent: Int) {}
+    fun onConsoleMessageLogged(
+        tabId: String,
+        level: DevConsoleLevel,
+        message: String,
+        source: String,
+        lineNumber: Int
+    ) {}
     fun onWebMediaStateChanged(
         tabId: String,
         isPlaying: Boolean,
@@ -119,6 +130,13 @@ interface WebViewSessionListener {
         videoWidth: Int = 0,
         videoHeight: Int = 0
     )
+    fun onElementZapperSelection(
+        tabId: String,
+        selector: String,
+        matchCount: Int,
+        hiddenCount: Int
+    ) {}
+    fun onNetworkRequestLogged(tabId: String, entry: DevNetworkEntry) {}
 }
 
 /**
@@ -754,47 +772,8 @@ class WebViewSessionManager(
         scheduleStandbyPrewarm()
     }
 
-    private val isEmulatedGpu: Boolean by lazy {
-        val hardware = Build.HARDWARE.orEmpty().lowercase()
-        val product = Build.PRODUCT.orEmpty().lowercase()
-        val fingerprint = Build.FINGERPRINT.orEmpty().lowercase()
-        val model = Build.MODEL.orEmpty().lowercase()
-        val device = Build.DEVICE.orEmpty().lowercase()
-        val board = Build.BOARD.orEmpty().lowercase()
-        val brand = Build.BRAND.orEmpty().lowercase()
-        val manufacturer = Build.MANUFACTURER.orEmpty().lowercase()
-        val host = Build.HOST.orEmpty().lowercase()
-        hardware.contains("goldfish") ||
-            hardware.contains("ranchu") ||
-            hardware.contains("cutf") ||
-            hardware.contains("virtio") ||
-            hardware.contains("qemu") ||
-            hardware.contains("vbox") ||
-            board.contains("cutf") ||
-            board.contains("goldfish") ||
-            board.contains("ranchu") ||
-            device.startsWith("vsoc") ||
-            device.startsWith("emu64") ||
-            device.startsWith("generic") ||
-            product.contains("sdk") ||
-            product.contains("emulator") ||
-            product.contains("google_sdk") ||
-            product.contains("vbox") ||
-            product.startsWith("aosp_cf") ||
-            product.startsWith("cf_") ||
-            model.contains("emulator") ||
-            model.contains("cuttlefish") ||
-            model.contains("google_sdk") ||
-            model.contains("android sdk") ||
-            brand.startsWith("generic") ||
-            manufacturer.contains("genymotion") ||
-            fingerprint.startsWith("generic") ||
-            fingerprint.startsWith("unknown") ||
-            fingerprint.contains("emulator") ||
-            fingerprint.contains("cuttlefish") ||
-            fingerprint.contains("vbox") ||
-            host.contains("qemu")
-    }
+    private val isEmulatedGpu: Boolean
+        get() = GpuEnvironment.isEmulatedGpu
 
     private fun scheduleStandbyPrewarm() {
         // Skip eager offscreen WebView pre-warming on virtualized/emulated GPUs where
@@ -959,6 +938,7 @@ class WebViewSessionManager(
         val normalizedHost = SwiftShieldEngine.normalizeHost(targetUrl)
         if (sandboxedLocalTabIds.remove(tabId)) {
             appliedHostPolicyKeyByTab.remove(tabId)
+            webView.settings.allowFileAccess = false
         }
         currentHostByTab[tabId] = normalizedHost
         desktopRewriteCountByTab.remove(tabId)
@@ -1302,6 +1282,319 @@ class WebViewSessionManager(
         }
     }
 
+    fun evaluateDevToolsJs(tabId: String, code: String, onResult: (String) -> Unit) {
+        val wv = pool[tabId]
+        if (wv == null) {
+            onResult("No active WebView for this tab.")
+            return
+        }
+        val wrapped = """
+            (function(){
+              try {
+                var r = (0, eval)(${JSONObject.quote(code)});
+                if (r === undefined) return 'undefined';
+                if (r === null) return 'null';
+                if (typeof r === 'object') {
+                  try { return JSON.stringify(r, null, 2); } catch(e) { return String(r); }
+                }
+                return String(r);
+              } catch(err) {
+                return 'Error: ' + (err && err.message ? err.message : String(err));
+              }
+            })();
+        """.trimIndent()
+        wv.evaluateJavascript(wrapped) { raw ->
+            val decoded = unquoteJsJson(raw) ?: raw ?: "undefined"
+            onResult(decoded.take(8_000))
+        }
+    }
+
+    @Volatile
+    private var userScriptRules: List<com.fevro.browser.data.UserScriptRule> = emptyList()
+    private val mutedTabIds = java.util.Collections.synchronizedSet(HashSet<String>())
+
+    fun updateUserScriptRules(rules: List<com.fevro.browser.data.UserScriptRule>) {
+        userScriptRules = rules
+    }
+
+    fun setTabMuted(tabId: String, muted: Boolean) {
+        if (muted) mutedTabIds.add(tabId) else mutedTabIds.remove(tabId)
+        val wv = pool[tabId] ?: return
+        wv.evaluateJavascript(buildTabMuteScript(muted), null)
+    }
+
+    fun isTabMuted(tabId: String): Boolean = tabId in mutedTabIds
+
+    private fun buildTabMuteScript(muted: Boolean): String = """
+        (function(){
+          try {
+            window.__fevroTabMuted = $muted;
+            var applyMute = function(root){
+              if (!root || !root.querySelectorAll) return;
+              root.querySelectorAll('audio,video').forEach(function(el){
+                try {
+                  el.muted = $muted;
+                  if ($muted) el.volume = 0;
+                  else if (el.volume === 0) el.volume = 1;
+                } catch(e){}
+              });
+            };
+            applyMute(document);
+            if ($muted && !window.__fevroMuteObs) {
+              window.__fevroMuteObs = new MutationObserver(function(){
+                if (window.__fevroTabMuted) applyMute(document);
+              });
+              if (document.documentElement) {
+                window.__fevroMuteObs.observe(document.documentElement, { childList: true, subtree: true });
+              }
+            } else if (!$muted && window.__fevroMuteObs) {
+              window.__fevroMuteObs.disconnect();
+              window.__fevroMuteObs = null;
+            }
+          } catch(e) {}
+        })();
+    """.trimIndent()
+
+    fun scrollWebViewToEdge(tabId: String, toBottom: Boolean) {
+        val wv = pool[tabId] ?: return
+        val script = if (toBottom) {
+            "window.scrollTo({top: Math.max(document.body.scrollHeight, document.documentElement.scrollHeight), behavior: 'smooth'});"
+        } else {
+            "window.scrollTo({top: 0, behavior: 'smooth'});"
+        }
+        wv.evaluateJavascript(script, null)
+    }
+
+    fun scrollWebViewByPage(tabId: String, scrollDown: Boolean) {
+        val wv = pool[tabId] ?: return
+        val delta = if (scrollDown) "Math.round(window.innerHeight * 0.82)" else "-Math.round(window.innerHeight * 0.82)"
+        wv.evaluateJavascript("window.scrollBy({top: $delta, behavior: 'smooth'});", null)
+    }
+
+    fun captureTabSnapshot(tabId: String): Bitmap? {
+        val wv = pool[tabId] ?: return null
+        val w = wv.width
+        val h = wv.height
+        if (w <= 0 || h <= 0) return null
+        return runCatching {
+            val maxDim = 1600
+            val scale = minOf(1f, maxDim.toFloat() / maxOf(w, h).toFloat())
+            val outW = (w * scale).toInt().coerceAtLeast(1)
+            val outH = (h * scale).toInt().coerceAtLeast(1)
+            val bmp = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bmp)
+            if (scale < 1f) canvas.scale(scale, scale)
+            canvas.translate(-wv.scrollX.toFloat(), -wv.scrollY.toFloat())
+            wv.draw(canvas)
+            bmp
+        }.getOrNull()
+    }
+
+    fun setElementZapperEnabled(tabId: String, enabled: Boolean) {
+        val wv = pool[tabId] ?: return
+        if (tabId in sandboxedLocalTabIds) return
+        if (enabled) {
+            val nonce = currentOrNewBridgeNonce(tabId)
+            wv.evaluateJavascript(ElementZapperScripts.buildEnableZapperJs(nonce), null)
+        } else {
+            wv.evaluateJavascript(ElementZapperScripts.DISABLE_ZAPPER_JS, null)
+        }
+    }
+
+    fun zapperSelectParent(tabId: String) {
+        val wv = pool[tabId] ?: return
+        wv.evaluateJavascript(ElementZapperScripts.ZAPPER_SELECT_PARENT_JS, null)
+    }
+
+    fun zapperHideSelected(tabId: String) {
+        val wv = pool[tabId] ?: return
+        wv.evaluateJavascript(ElementZapperScripts.ZAPPER_HIDE_SELECTED_JS, null)
+    }
+
+    fun zapperUndoHide(tabId: String) {
+        val wv = pool[tabId] ?: return
+        wv.evaluateJavascript(ElementZapperScripts.ZAPPER_UNDO_HIDE_JS, null)
+    }
+
+    fun setMediaPlaybackRate(tabId: String, rate: Float) {
+        val wv = pool[tabId] ?: return
+        if (tabId in sandboxedLocalTabIds) return
+        wv.evaluateJavascript(ElementZapperScripts.buildPlaybackRateJs(rate), null)
+    }
+
+    fun seekWebMedia(tabId: String, deltaSeconds: Int) {
+        val wv = pool[tabId] ?: return
+        if (tabId in sandboxedLocalTabIds) return
+        wv.evaluateJavascript(ElementZapperScripts.buildSeekDeltaJs(deltaSeconds), null)
+    }
+
+    fun extractPageMedia(tabId: String, onResult: (List<ExtractedPageMedia>) -> Unit) {
+        val wv = pool[tabId]
+        if (wv == null || tabId in sandboxedLocalTabIds) {
+            onResult(emptyList())
+            return
+        }
+        wv.evaluateJavascript(ElementZapperScripts.EXTRACT_PAGE_MEDIA_JS) { raw ->
+            onResult(ElementZapperScripts.parseExtractedMediaJson(raw))
+        }
+    }
+
+    fun saveWebArchive(tabId: String, targetFile: java.io.File, onResult: (java.io.File?) -> Unit) {
+        val wv = pool[tabId]
+        if (wv == null || tabId in sandboxedLocalTabIds) {
+            onResult(null)
+            return
+        }
+        runCatching {
+            targetFile.parentFile?.mkdirs()
+            wv.saveWebArchive(targetFile.absolutePath, false) { savedPath ->
+                val saved = savedPath?.let { java.io.File(it) }?.takeIf { it.exists() && it.length() > 0L }
+                onResult(saved)
+            }
+        }.onFailure {
+            onResult(null)
+        }
+    }
+
+    fun loadWebArchiveFile(
+        tabId: String,
+        isIncognito: Boolean,
+        isDesktopMode: Boolean,
+        textZoomPercent: Int,
+        archiveFile: java.io.File
+    ) {
+        val wv = getOrCreateWebView(tabId, isIncognito, isDesktopMode, textZoomPercent)
+        // Sandbox offline .mht archive: disable JS & storage, enable file access strictly for this archived tab
+        sandboxedLocalTabIds.add(tabId)
+        currentHostByTab.remove(tabId)
+        currentPageUrlByTab.remove(tabId)
+        bridgeNonceByTab.remove(tabId)
+        appliedHostPolicyKeyByTab.remove(tabId)
+        wv.settings.javaScriptEnabled = false
+        wv.settings.domStorageEnabled = false
+        @Suppress("DEPRECATION")
+        wv.settings.databaseEnabled = false
+        wv.settings.setGeolocationEnabled(false)
+        wv.settings.allowFileAccess = true
+        wv.loadUrl(Uri.fromFile(archiveFile).toString())
+    }
+
+    fun extractDevPageDiagnostics(tabId: String, onResult: (DevPageDiagnostics?) -> Unit) {
+        val wv = pool[tabId]
+        if (wv == null) {
+            onResult(null)
+            return
+        }
+        val script = """
+            (function(){
+              try {
+                var nav = (performance && performance.getEntriesByType) ? performance.getEntriesByType('navigation')[0] : null;
+                var dnsMs = nav ? Math.max(0, Math.round(nav.domainLookupEnd - nav.domainLookupStart)) : 0;
+                var tcpMs = nav ? Math.max(0, Math.round(nav.connectEnd - nav.connectStart)) : 0;
+                var ttfbMs = nav ? Math.max(0, Math.round(nav.responseStart - nav.requestStart)) : 0;
+                var domIntMs = nav ? Math.max(0, Math.round(nav.domInteractive)) : 0;
+                var loadMs = nav ? Math.max(0, Math.round(nav.loadEventEnd || nav.duration || 0)) : 0;
+                function readStorage(st) {
+                  var out = [];
+                  try {
+                    var n = Math.min(st.length, 40);
+                    for (var i = 0; i < n; i++) {
+                      var k = st.key(i);
+                      if (k !== null) out.push([String(k).slice(0, 120), String(st.getItem(k) || '').slice(0, 400)]);
+                    }
+                  } catch(e) {}
+                  return out;
+                }
+                var cookies = [];
+                try {
+                  if (document.cookie) {
+                    var parts = document.cookie.split(';');
+                    for (var i = 0; i < Math.min(parts.length, 40); i++) {
+                      var p = parts[i].trim();
+                      if (!p) continue;
+                      var eq = p.indexOf('=');
+                      if (eq > 0) cookies.push([p.slice(0, eq).trim(), p.slice(eq + 1).trim().slice(0, 300)]);
+                      else cookies.push([p, '']);
+                    }
+                  }
+                } catch(e) {}
+                return JSON.stringify({
+                  url: String(location.href || ''),
+                  title: String(document.title || ''),
+                  readyState: String(document.readyState || ''),
+                  charset: String(document.characterSet || ''),
+                  viewportWidth: window.innerWidth || 0,
+                  viewportHeight: window.innerHeight || 0,
+                  devicePixelRatio: window.devicePixelRatio || 1,
+                  userAgent: String(navigator.userAgent || ''),
+                  domNodeCount: document.getElementsByTagName('*').length,
+                  scriptCount: document.scripts ? document.scripts.length : 0,
+                  stylesheetCount: document.styleSheets ? document.styleSheets.length : 0,
+                  imageCount: document.images ? document.images.length : 0,
+                  linkCount: document.links ? document.links.length : 0,
+                  iframeCount: document.getElementsByTagName('iframe').length,
+                  dnsMs: dnsMs,
+                  tcpMs: tcpMs,
+                  ttfbMs: ttfbMs,
+                  domInteractiveMs: domIntMs,
+                  loadCompleteMs: loadMs,
+                  localStorage: readStorage(window.localStorage),
+                  sessionStorage: readStorage(window.sessionStorage),
+                  cookies: cookies
+                });
+              } catch(e) {
+                return '';
+              }
+            })();
+        """.trimIndent()
+        wv.evaluateJavascript(script) { raw ->
+            val decoded = unquoteJsJson(raw)
+            if (decoded.isNullOrBlank()) {
+                onResult(null)
+                return@evaluateJavascript
+            }
+            val parsed = runCatching {
+                val j = JSONObject(decoded)
+                fun parsePairs(key: String): List<Pair<String, String>> {
+                    val arr = j.optJSONArray(key) ?: return emptyList()
+                    val list = ArrayList<Pair<String, String>>(arr.length())
+                    for (i in 0 until arr.length()) {
+                        val pair = arr.optJSONArray(i) ?: continue
+                        if (pair.length() >= 2) {
+                            list.add(pair.optString(0) to pair.optString(1))
+                        }
+                    }
+                    return list
+                }
+                DevPageDiagnostics(
+                    url = j.optString("url"),
+                    title = j.optString("title"),
+                    readyState = j.optString("readyState"),
+                    charset = j.optString("charset"),
+                    viewportWidth = j.optInt("viewportWidth"),
+                    viewportHeight = j.optInt("viewportHeight"),
+                    devicePixelRatio = j.optDouble("devicePixelRatio", 1.0).toFloat(),
+                    userAgent = j.optString("userAgent"),
+                    domNodeCount = j.optInt("domNodeCount"),
+                    scriptCount = j.optInt("scriptCount"),
+                    stylesheetCount = j.optInt("stylesheetCount"),
+                    imageCount = j.optInt("imageCount"),
+                    linkCount = j.optInt("linkCount"),
+                    iframeCount = j.optInt("iframeCount"),
+                    dnsMs = j.optLong("dnsMs"),
+                    tcpMs = j.optLong("tcpMs"),
+                    ttfbMs = j.optLong("ttfbMs"),
+                    domInteractiveMs = j.optLong("domInteractiveMs"),
+                    loadCompleteMs = j.optLong("loadCompleteMs"),
+                    localStorageEntries = parsePairs("localStorage"),
+                    sessionStorageEntries = parsePairs("sessionStorage"),
+                    cookies = parsePairs("cookies")
+                )
+            }.getOrNull()
+            onResult(parsed)
+        }
+    }
+
     fun printCurrentPage(activityContext: Context, tabId: String, jobTitle: String) {
         val wv = pool[tabId] ?: return
         val printManager = activityContext.getSystemService(Context.PRINT_SERVICE) as? PrintManager ?: return
@@ -1329,11 +1622,12 @@ class WebViewSessionManager(
         }.getOrNull()
     }
 
-    fun pauseInactiveTabs(activeTabId: String) {
+    fun pauseInactiveTabs(activeTabId: String, additionalVisibleTabIds: Set<String> = emptySet()) {
         activeTabIdRef = activeTabId
         tabLastActiveAt[activeTabId] = SystemClock.elapsedRealtime()
+        additionalVisibleTabIds.forEach { tabLastActiveAt[it] = SystemClock.elapsedRealtime() }
         pool.forEach { (id, wv) ->
-            if (id == activeTabId || id in mediaActiveTabIds) {
+            if (id == activeTabId || id in additionalVisibleTabIds || id in mediaActiveTabIds) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     runCatching { wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, isEmulatedGpu) }
                 }
@@ -1481,6 +1775,79 @@ class WebViewSessionManager(
             }
             cm.flush()
         }
+    }
+
+    fun readSelectedText(tabId: String, onResult: (String) -> Unit) {
+        val wv = pool[tabId] ?: run { onResult(""); return }
+        wv.evaluateJavascript("(function(){return window.getSelection?window.getSelection().toString():'';})()") { raw ->
+            val text = if (raw.isNullOrBlank() || raw == "null") {
+                ""
+            } else {
+                runCatching { JSONObject("{\"v\":$raw}").optString("v", "") }
+                    .getOrElse { raw.trim().removeSurrounding("\"") }
+            }
+            onResult(text.trim())
+        }
+    }
+
+    fun highlightQuoteOnPage(tabId: String, quote: String, onResult: (Boolean) -> Unit) {
+        val wv = pool[tabId] ?: run { onResult(false); return }
+        val js = com.fevro.browser.data.SiteNoteStore.buildHighlightQuoteOnPageJs(quote)
+        wv.evaluateJavascript(js) { raw ->
+            onResult(raw?.contains("highlighted") == true)
+        }
+    }
+
+    fun setLocalStorageItem(tabId: String, key: String, value: String, onComplete: () -> Unit) {
+        val wv = pool[tabId] ?: run { onComplete(); return }
+        val k = JSONObject.quote(key)
+        val v = JSONObject.quote(value)
+        wv.evaluateJavascript("(function(){try{localStorage.setItem($k,$v);}catch(e){}})();") {
+            onComplete()
+        }
+    }
+
+    fun removeStorageItem(tabId: String, area: String, key: String, onComplete: () -> Unit) {
+        val wv = pool[tabId] ?: run { onComplete(); return }
+        val k = JSONObject.quote(key)
+        val js = when (area) {
+            "local" -> "(function(){try{localStorage.removeItem($k);}catch(e){}})();"
+            "session" -> "(function(){try{sessionStorage.removeItem($k);}catch(e){}})();"
+            "cookie" -> "(function(){try{document.cookie=$k+'=; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/';}catch(e){}})();"
+            else -> ""
+        }
+        if (js.isEmpty()) {
+            onComplete()
+            return
+        }
+        wv.evaluateJavascript(js) { onComplete() }
+    }
+
+    fun clearOriginWebStorage(tabId: String, onComplete: () -> Unit) {
+        val wv = pool[tabId] ?: run { onComplete(); return }
+        wv.evaluateJavascript("(function(){try{localStorage.clear();sessionStorage.clear();}catch(e){}})();") {
+            onComplete()
+        }
+    }
+
+    fun hibernateTab(tabId: String): Boolean {
+        val existed = pool.containsKey(tabId)
+        if (existed) {
+            destroyTab(tabId)
+        }
+        return existed
+    }
+
+    fun activePoolCount(): Int = pool.size
+
+    fun setAutoScroll(tabId: String, active: Boolean, speedMultiplier: Float, reverse: Boolean) {
+        val wv = pool[tabId] ?: return
+        val js = TabMemorySaver.buildAutoScrollScript(
+            active = active,
+            speedMultiplier = speedMultiplier,
+            reverse = reverse
+        )
+        wv.evaluateJavascript(js, null)
     }
 
     fun destroyAll() {
@@ -1640,16 +2007,45 @@ class WebViewSessionManager(
 
     private fun applyUserAgentAndViewport(webView: WebView, isDesktopMode: Boolean) {
         val s = webView.settings
+        val prefs = currentPrefs
+        val profile = prefs.userAgentProfile
+        val effectiveDesktop = isDesktopMode ||
+            profile == UserAgentProfile.DESKTOP_LINUX ||
+            profile == UserAgentProfile.DESKTOP_WINDOWS ||
+            profile == UserAgentProfile.DESKTOP_MACOS
         s.useWideViewPort = true
         s.loadWithOverviewMode = true
-        s.userAgentString = if (isDesktopMode) resolvedDesktopUserAgent else resolvedMobileUserAgent
-        if (!isDesktopMode) {
+        s.userAgentString = BrowserEngineGuards.resolveUserAgentForProfile(
+            profile = profile,
+            customUserAgent = prefs.customUserAgent,
+            isDesktopMode = isDesktopMode,
+            defaultSystemUa = defaultSystemUserAgent
+        )
+        if (!effectiveDesktop) {
             webView.setInitialScale(0)
         }
         if (isWebViewFeatureSupported(WebViewFeature.USER_AGENT_METADATA)) {
             runCatching {
-                val metadata = if (isDesktopMode) {
-                    UserAgentMetadata.Builder()
+                val metadata = when {
+                    profile == UserAgentProfile.DESKTOP_WINDOWS -> UserAgentMetadata.Builder()
+                        .setMobile(false)
+                        .setPlatform("Windows")
+                        .setPlatformVersion("15.0.0")
+                        .setArchitecture("x86")
+                        .setBitness(64)
+                        .setModel("")
+                        .setFullVersion(chromiumFullVersion)
+                        .build()
+                    profile == UserAgentProfile.DESKTOP_MACOS -> UserAgentMetadata.Builder()
+                        .setMobile(false)
+                        .setPlatform("macOS")
+                        .setPlatformVersion("14.6.0")
+                        .setArchitecture("arm")
+                        .setBitness(64)
+                        .setModel("")
+                        .setFullVersion(chromiumFullVersion)
+                        .build()
+                    effectiveDesktop -> UserAgentMetadata.Builder()
                         .setMobile(false)
                         .setPlatform("Linux")
                         .setPlatformVersion("6.6.0")
@@ -1658,8 +2054,14 @@ class WebViewSessionManager(
                         .setModel("")
                         .setFullVersion(chromiumFullVersion)
                         .build()
-                } else {
-                    UserAgentMetadata.Builder()
+                    profile == UserAgentProfile.SAFARI_IPHONE -> UserAgentMetadata.Builder()
+                        .setMobile(true)
+                        .setPlatform("iOS")
+                        .setPlatformVersion("18.0")
+                        .setModel("iPhone")
+                        .setFullVersion(chromiumFullVersion)
+                        .build()
+                    else -> UserAgentMetadata.Builder()
                         .setMobile(true)
                         .setPlatform("Android")
                         .setPlatformVersion(Build.VERSION.RELEASE ?: "15")
@@ -1817,6 +2219,22 @@ class WebViewSessionManager(
                                 )
                             }
                         }
+                        "zapper_pick" -> {
+                            val rawSelector = json.optString("selector", "").trim().take(240)
+                            val safeSelector = if (rawSelector.isEmpty()) "" else ElementZapperScripts.sanitizeCssSelector(rawSelector).orEmpty()
+                            val matchCount = json.optInt("matchCount", 0).coerceIn(0, 9999)
+                            val hiddenCount = json.optInt("hiddenCount", 0).coerceIn(0, 999)
+                            view.post {
+                                val realOrigin = canonicalWebOrigin(runCatching { Uri.parse(view.url.orEmpty()) }.getOrNull())
+                                if (realOrigin != verifiedWebOrigin) return@post
+                                listener.onElementZapperSelection(
+                                    tabId = tabId,
+                                    selector = safeSelector,
+                                    matchCount = matchCount,
+                                    hiddenCount = hiddenCount
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1880,6 +2298,28 @@ class WebViewSessionManager(
                 if (!title.isNullOrBlank()) {
                     listener.onTitleChanged(tabId, title)
                 }
+            }
+
+            override fun onConsoleMessage(consoleMessage: android.webkit.ConsoleMessage?): Boolean {
+                if (consoleMessage != null) {
+                    val msg = consoleMessage.message().orEmpty()
+                    if (msg.isNotBlank()) {
+                        val level = when (consoleMessage.messageLevel()) {
+                            android.webkit.ConsoleMessage.MessageLevel.ERROR -> DevConsoleLevel.ERROR
+                            android.webkit.ConsoleMessage.MessageLevel.WARNING -> DevConsoleLevel.WARN
+                            android.webkit.ConsoleMessage.MessageLevel.TIP -> DevConsoleLevel.INFO
+                            else -> DevConsoleLevel.LOG
+                        }
+                        listener.onConsoleMessageLogged(
+                            tabId = tabId,
+                            level = level,
+                            message = msg.take(2_000),
+                            source = consoleMessage.sourceId().orEmpty().take(200),
+                            lineNumber = consoleMessage.lineNumber()
+                        )
+                    }
+                }
+                return super.onConsoleMessage(consoleMessage)
             }
 
             override fun onCreateWindow(
@@ -2070,11 +2510,11 @@ class WebViewSessionManager(
             ) {
                 val cb = callback ?: return
                 val safeOrigin = origin.orEmpty()
-                if (!currentPrefs.allowGeolocationGlobally) {
+                if (!currentPrefs.allowGeolocationGlobally || !BrowserEngineGuards.isAllowedGeolocationOrigin(safeOrigin)) {
                     cb.invoke(safeOrigin, false, false)
                     return
                 }
-                val host = SwiftShieldEngine.normalizeHost(safeOrigin.ifBlank { webView.url.orEmpty() })
+                val host = SwiftShieldEngine.normalizeHost(safeOrigin)
                 when (sitePermissionsByHost[host]?.locationPolicy) {
                     SitePermissionPolicy.BLOCK -> cb.invoke(safeOrigin, false, false)
                     SitePermissionPolicy.ALLOW -> cb.invoke(safeOrigin, true, false)
@@ -2364,14 +2804,67 @@ class WebViewSessionManager(
             ): WebResourceResponse? {
                 val req = request ?: return null
                 val uri = req.url ?: return null
+                val urlStr = uri.toString()
+                val scheme = uri.scheme.orEmpty().lowercase()
+                val shouldLog = scheme == "http" || scheme == "https"
+                val pageHost = currentHostByTab[tabId]
+                val reqHost = uri.host.orEmpty().lowercase()
+                val method = req.method?.takeIf { it.isNotBlank() } ?: "GET"
+                val accept = runCatching { req.requestHeaders?.get("Accept") }.getOrNull()
+
                 if (!req.isForMainFrame && BrowserEngineGuards.isBlockedSubresourceScheme(uri.scheme)) {
+                    if (shouldLog) {
+                        listener.onNetworkRequestLogged(
+                            tabId,
+                            DevNetworkEntry(
+                                method = method,
+                                url = urlStr,
+                                host = reqHost,
+                                path = DevNetworkClassifier.extractDisplayPath(urlStr),
+                                resourceType = DevNetworkClassifier.classifyResourceType(urlStr, false, accept),
+                                outcome = DevNetworkOutcome.BLOCKED_SCHEME,
+                                isThirdParty = DevNetworkClassifier.isThirdParty(reqHost, pageHost),
+                                reason = "Blocked scheme"
+                            )
+                        )
+                    }
                     return shieldEngine.emptyForbiddenResponse()
                 }
-                if (req.isForMainFrame) return null
-                val pageHost = currentHostByTab[tabId]
+                if (req.isForMainFrame) {
+                    if (shouldLog) {
+                        listener.onNetworkRequestLogged(
+                            tabId,
+                            DevNetworkEntry(
+                                method = method,
+                                url = urlStr,
+                                host = reqHost,
+                                path = DevNetworkClassifier.extractDisplayPath(urlStr),
+                                resourceType = DevNetworkResourceType.DOCUMENT,
+                                outcome = DevNetworkOutcome.ALLOWED,
+                                isThirdParty = false
+                            )
+                        )
+                    }
+                    return null
+                }
                 val decision = shieldEngine.evaluateRequest(uri, pageHost, pageHostAlreadyNormalized = true)
                 if (decision.isKnownTrackerOrAd) {
-                    listener.onTrackerEvent(tabId, pageHost.orEmpty(), uri.toString(), decision)
+                    listener.onTrackerEvent(tabId, pageHost.orEmpty(), urlStr, decision)
+                }
+                if (shouldLog) {
+                    listener.onNetworkRequestLogged(
+                        tabId,
+                        DevNetworkEntry(
+                            method = method,
+                            url = urlStr,
+                            host = reqHost,
+                            path = DevNetworkClassifier.extractDisplayPath(urlStr),
+                            resourceType = DevNetworkClassifier.classifyResourceType(urlStr, false, accept),
+                            outcome = if (decision.blocked) DevNetworkOutcome.BLOCKED_TRACKER else DevNetworkOutcome.ALLOWED,
+                            isThirdParty = DevNetworkClassifier.isThirdParty(reqHost, pageHost),
+                            reason = if (decision.blocked) decision.category.name else ""
+                        )
+                    )
                 }
                 if (decision.blocked) {
                     return shieldEngine.emptyBlockedResponse(uri)
@@ -2387,6 +2880,7 @@ class WebViewSessionManager(
                     if (isWebUrl) {
                         if (sandboxedLocalTabIds.remove(tabId)) {
                             appliedHostPolicyKeyByTab.remove(tabId)
+                            view?.settings?.allowFileAccess = false
                         }
                         generateBridgeNonce(tabId)
                     } else {
@@ -2473,6 +2967,18 @@ class WebViewSessionManager(
                             !HeavyWebAppEngine.isInteractiveWorkspaceOrChartApp(pageHost, finalUrl)
                         ) {
                             append(RenderingOptimizerScripts.buildPasswordFormObserverScript(nonce))
+                            append('\n')
+                        }
+                        val userScriptInjection = com.fevro.browser.data.UserScriptStore.buildInjectionScript(
+                            rules = userScriptRules,
+                            host = pageHost
+                        )
+                        if (!userScriptInjection.isNullOrBlank()) {
+                            append(userScriptInjection)
+                            append('\n')
+                        }
+                        if (tabId in mutedTabIds) {
+                            append(buildTabMuteScript(true))
                             append('\n')
                         }
                     }
@@ -2570,10 +3076,8 @@ class WebViewSessionManager(
                 val authHandler = handler ?: return
                 val currentUrl = view?.url.orEmpty()
                 val safeHost = host.orEmpty()
-                // Refuse cleartext HTTP Basic Auth on public networks to prevent credential interception
-                val isHttps = currentUrl.startsWith("https://", ignoreCase = true)
-                val isLocalLan = BrowserEngineGuards.isPrivateOrLoopbackHost(safeHost)
-                if (!isHttps && !isLocalLan) {
+                // Refuse cleartext public-network HTTP Basic Auth and cross-origin subresource auth spoofing
+                if (!BrowserEngineGuards.isAllowedHttpAuthChallenge(currentUrl, safeHost)) {
                     runCatching { authHandler.cancel() }
                     return
                 }
@@ -2870,6 +3374,10 @@ private class BackgroundAudioWebView(
             menu.add(Menu.NONE, MENU_ID_SHARE, 13, "Share")
                 .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
         }
+        if (menu.findItem(MENU_ID_CLIP_NOTE) == null) {
+            menu.add(Menu.NONE, MENU_ID_CLIP_NOTE, 14, "Clip to Notes")
+                .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
+        }
     }
 
     private fun handleCustomActionItem(mode: ActionMode?, item: MenuItem?): Boolean {
@@ -2878,6 +3386,7 @@ private class BackgroundAudioWebView(
             MENU_ID_TRANSLATE -> WebTextSelectionAction.TRANSLATE
             MENU_ID_SHARE -> WebTextSelectionAction.SHARE
             MENU_ID_OPEN_NEW_TAB -> WebTextSelectionAction.OPEN_IN_NEW_TAB
+            MENU_ID_CLIP_NOTE -> WebTextSelectionAction.CLIP_TO_NOTES
             else -> return false
         }
         evaluateJavascript("(function(){return window.getSelection?window.getSelection().toString():'';})()") { raw ->
@@ -2956,5 +3465,6 @@ private class BackgroundAudioWebView(
         private const val MENU_ID_TRANSLATE = 0x7F0A1002
         private const val MENU_ID_OPEN_NEW_TAB = 0x7F0A1003
         private const val MENU_ID_SHARE = 0x7F0A1004
+        private const val MENU_ID_CLIP_NOTE = 0x7F0A1005
     }
 }

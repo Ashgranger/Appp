@@ -163,6 +163,35 @@ object BrowserEngineGuards {
         return "Mozilla/5.0 (Linux; Android 15; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$chromeVer Mobile Safari/537.36"
     }
 
+    fun resolveUserAgentForProfile(
+        profile: com.fevro.browser.data.UserAgentProfile,
+        customUserAgent: String,
+        isDesktopMode: Boolean,
+        defaultSystemUa: String?
+    ): String {
+        val chromeVer = extractChromiumVersion(defaultSystemUa)
+        return when (profile) {
+            com.fevro.browser.data.UserAgentProfile.AUTO ->
+                if (isDesktopMode) buildDesktopUserAgent(defaultSystemUa) else buildMobileUserAgent(defaultSystemUa)
+            com.fevro.browser.data.UserAgentProfile.CHROME_ANDROID ->
+                if (isDesktopMode) buildDesktopUserAgent(defaultSystemUa) else buildMobileUserAgent(defaultSystemUa)
+            com.fevro.browser.data.UserAgentProfile.DESKTOP_LINUX ->
+                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$chromeVer Safari/537.36"
+            com.fevro.browser.data.UserAgentProfile.DESKTOP_WINDOWS ->
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$chromeVer Safari/537.36"
+            com.fevro.browser.data.UserAgentProfile.DESKTOP_MACOS ->
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$chromeVer Safari/537.36"
+            com.fevro.browser.data.UserAgentProfile.SAFARI_IPHONE ->
+                "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
+            com.fevro.browser.data.UserAgentProfile.CUSTOM -> {
+                val cleaned = customUserAgent.replace(Regex("[\\r\\n]"), "").trim().take(512)
+                cleaned.ifBlank {
+                    if (isDesktopMode) buildDesktopUserAgent(defaultSystemUa) else buildMobileUserAgent(defaultSystemUa)
+                }
+            }
+        }
+    }
+
     /**
      * Rewrites mobile-specific subdomains & query flags so toggling Desktop Site genuinely loads
      * the full desktop experience on sites like YouTube, Wikipedia, Facebook, Reddit, IMDb, X, etc.,
@@ -556,15 +585,55 @@ object BrowserEngineGuards {
         micAllowed: Boolean,
         isHttpsOrigin: Boolean
     ): Array<String> {
+        if (!isHttpsOrigin) return emptyArray()
         val approved = ArrayList<String>(requestedResources.size)
         for (resource in requestedResources) {
             when (resource) {
                 RESOURCE_VIDEO_CAPTURE -> if (cameraAllowed) approved.add(resource)
                 RESOURCE_AUDIO_CAPTURE -> if (micAllowed) approved.add(resource)
-                RESOURCE_PROTECTED_MEDIA_ID -> if (isHttpsOrigin) approved.add(resource)
+                RESOURCE_PROTECTED_MEDIA_ID -> approved.add(resource)
             }
         }
         return approved.distinct().toTypedArray()
+    }
+
+    /**
+     * Requires a secure HTTPS origin for WebView geolocation requests so cleartext HTTP pages
+     * (or MITM-injected pages matching a previously allowed HTTPS hostname) can never access GPS.
+     */
+    fun isAllowedGeolocationOrigin(origin: String?): Boolean {
+        val raw = origin?.trim().orEmpty()
+        if (!raw.startsWith("https://", ignoreCase = true)) return false
+        val host = runCatching { URI(raw).host }.getOrNull().orEmpty().trim()
+        return host.isNotEmpty()
+    }
+
+    /**
+     * Validates an incoming WebView HTTP Basic Auth challenge:
+     * - Refuses cleartext HTTP Basic Auth on public networks (requires HTTPS top-level page or local LAN).
+     * - Refuses cross-origin third-party subresource auth prompts (e.g., hidden 401 image/iframe
+     *   trying to spoof a login dialog over an unrelated website).
+     */
+    fun isAllowedHttpAuthChallenge(topLevelUrl: String?, authHost: String?): Boolean {
+        val cleanUrl = topLevelUrl?.trim().orEmpty()
+        val cleanAuthHost = authHost?.trim()?.lowercase(Locale.ROOT)?.removePrefix("www.")?.trimEnd('.').orEmpty()
+        if (cleanUrl.isEmpty() || cleanAuthHost.isEmpty()) return false
+        val isHttps = cleanUrl.startsWith("https://", ignoreCase = true)
+        val isLocalLan = isPrivateOrLoopbackHost(cleanAuthHost)
+        if (!isHttps && !isLocalLan) return false
+
+        val topHost = runCatching { URI(cleanUrl).host }
+            .getOrNull()
+            ?.trim()
+            ?.lowercase(Locale.ROOT)
+            ?.removePrefix("www.")
+            ?.trimEnd('.')
+            .orEmpty()
+        if (topHost.isEmpty()) return false
+
+        return cleanAuthHost == topHost ||
+            cleanAuthHost.endsWith(".$topHost") ||
+            topHost.endsWith(".$cleanAuthHost")
     }
 
     private fun parseQueryPairs(rawQuery: String?): List<Pair<String, String?>> {

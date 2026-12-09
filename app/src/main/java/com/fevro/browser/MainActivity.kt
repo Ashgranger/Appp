@@ -18,6 +18,7 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.util.Rational
+import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -36,6 +37,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.fevro.browser.data.ThemeMode
@@ -80,6 +82,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        applyEdgeToEdgeCutoutWindow()
         registerPipReceiver()
         if (savedInstanceState == null) {
             handleIncomingIntent(intent)
@@ -91,7 +94,7 @@ class MainActivity : ComponentActivity() {
             val mediaState by BrowserMediaHub.stateFlow.collectAsStateWithLifecycle()
             val isIncognito = state.activeTab?.isIncognito == true ||
                 (state.activeOverlay == ActiveOverlay.TAB_SWITCHER && state.tabSwitcherIncognitoSegment)
-            val protectScreenContent = isIncognito ||
+            val protectScreenContent = (isIncognito && state.preferences.blockIncognitoScreenshots) ||
                 state.activeOverlay == ActiveOverlay.PASSWORDS ||
                 state.activeSheet == ActiveBottomSheet.SAVE_PASSWORD
 
@@ -143,6 +146,7 @@ class MainActivity : ComponentActivity() {
                     statusBarStyle = barStyle,
                     navigationBarStyle = barStyle
                 )
+                applyEdgeToEdgeCutoutWindow()
             }
 
             LaunchedEffect(state.preferences.themeMode) {
@@ -214,6 +218,29 @@ class MainActivity : ComponentActivity() {
         viewModel.onAppForegrounded()
     }
 
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val state = viewModel.uiState.value
+        val activeTab = state.activeTab
+        val canVolumeScroll = state.preferences.volumeKeyScrollEnabled &&
+            !isInPipModeState &&
+            state.activeOverlay == ActiveOverlay.NONE &&
+            state.activeSheet == ActiveBottomSheet.NONE &&
+            activeTab != null &&
+            !activeTab.isStartPage &&
+            !activeTab.hasError &&
+            !state.isWebMediaPlaying &&
+            !state.isWebVideoPlaying
+        if (canVolumeScroll &&
+            (event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || event.keyCode == KeyEvent.KEYCODE_VOLUME_UP)
+        ) {
+            if (event.action == KeyEvent.ACTION_DOWN) {
+                viewModel.scrollActivePageByScreen(scrollDown = event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)
+            }
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
     override fun onDestroy() {
         if (pipReceiverRegistered) {
             runCatching { unregisterReceiver(pipMediaReceiver) }
@@ -230,7 +257,28 @@ class MainActivity : ComponentActivity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        applyEdgeToEdgeCutoutWindow()
         viewModel.onSystemUiModeChanged()
+    }
+
+    private fun applyEdgeToEdgeCutoutWindow() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val attrs = window.attributes
+            val desiredMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            } else {
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+            if (attrs.layoutInDisplayCutoutMode != desiredMode) {
+                attrs.layoutInDisplayCutoutMode = desiredMode
+                window.attributes = attrs
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isStatusBarContrastEnforced = false
+            window.isNavigationBarContrastEnforced = false
+        }
     }
 
     override fun onTrimMemory(level: Int) {
@@ -393,6 +441,8 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         viewModel.persistOpenTabsNow()
+        viewModel.lockIncognitoIfEnabled()
+        viewModel.runAutoMemorySaverPass()
         if (isFinishing) {
             viewModel.handleClearOnExitIfNeeded()
         }

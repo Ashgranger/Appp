@@ -116,7 +116,7 @@ class NewsFeedService(
         .connectTimeout(5000, TimeUnit.MILLISECONDS)
         .readTimeout(6000, TimeUnit.MILLISECONDS)
         .callTimeout(9000, TimeUnit.MILLISECONDS)
-        .followRedirects(true)
+        .followRedirects(false)
         .followSslRedirects(false)
         .build()
 ) {
@@ -331,28 +331,47 @@ class NewsFeedService(
     }
 
     private fun downloadFeedXml(feedUrl: String): String? {
-        if (!SecureDnsResolver.isPublicRemoteHttpsUrl(feedUrl)) return null
-        val request = Request.Builder()
-            .url(feedUrl)
-            .header("Accept", "application/rss+xml, application/atom+xml, application/xml, text/xml, */*")
-            .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36")
-            .get()
-            .build()
-
+        var currentUrl = feedUrl
         return runCatching {
-            client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@use null
-                readUtf8Bounded(response.body, MAX_FEED_BYTES).takeIf { it.isNotBlank() }
+            for (hop in 0..MAX_REDIRECT_HOPS) {
+                if (!SecureDnsResolver.isPublicRemoteHttpsUrl(currentUrl)) return@runCatching null
+                val request = Request.Builder()
+                    .url(currentUrl)
+                    .header("Accept", "application/rss+xml, application/atom+xml, application/xml, text/xml, */*")
+                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36")
+                    .get()
+                    .build()
+
+                val response = client.newCall(request).execute()
+                val code = response.code
+                val isRedirect = code == 301 || code == 302 || code == 303 || code == 307 || code == 308
+                if (isRedirect) {
+                    val location = response.header("Location")
+                    val nextUrl = if (!location.isNullOrBlank()) response.request.url.resolve(location)?.toString() else null
+                    response.close()
+                    if (nextUrl.isNullOrBlank() || !SecureDnsResolver.isPublicRemoteHttpsUrl(nextUrl)) {
+                        return@runCatching null
+                    }
+                    currentUrl = nextUrl
+                    continue
+                }
+                response.use { resp ->
+                    if (!resp.isSuccessful) return@runCatching null
+                    return@runCatching readUtf8Bounded(resp.body, MAX_FEED_BYTES).takeIf { it.isNotBlank() }
+                }
             }
+            null
         }.getOrNull()
     }
 
     companion object {
         private const val CACHE_TTL_MS = 5L * 60L * 1000L
         private const val MAX_FEED_BYTES = 1024 * 1024 // 1 MB hard cap on RSS/Atom XML responses
+        private const val MAX_REDIRECT_HOPS = 5
 
         private val HTML_TAG_REGEX = Regex("<[^>]+>")
         private val IMG_SRC_REGEX = Regex("""<img[^>]+src=["'](https?://[^"']+)["']""", RegexOption.IGNORE_CASE)
+        private val XML_DANGEROUS_DECL_REGEX = Regex("""<!\s*(?:DOCTYPE|ENTITY)\b""", RegexOption.IGNORE_CASE)
         private val WHITESPACE_REGEX = Regex("\\s+")
         private val NUMERIC_ENTITY_REGEX = Regex("&#(x?[0-9a-fA-F]+);")
 
@@ -412,6 +431,7 @@ class NewsFeedService(
         private fun parseSecureXmlDocument(rawXml: String): Document? {
             val trimmed = rawXml.trim().removePrefix("\uFEFF")
             if (trimmed.isEmpty() || !trimmed.startsWith("<")) return null
+            if (XML_DANGEROUS_DECL_REGEX.containsMatchIn(trimmed)) return null
             return runCatching {
                 val factory = DocumentBuilderFactory.newInstance().apply {
                     isNamespaceAware = true
@@ -421,7 +441,10 @@ class NewsFeedService(
                     runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
                     isExpandEntityReferences = false
                 }
-                factory.newDocumentBuilder().parse(InputSource(StringReader(trimmed)))
+                val builder = factory.newDocumentBuilder().apply {
+                    setEntityResolver { _, _ -> InputSource(StringReader("")) }
+                }
+                builder.parse(InputSource(StringReader(trimmed)))
             }.getOrNull()
         }
 
@@ -579,6 +602,17 @@ class NewsFeedService(
             return list.item(0)?.textContent
         }
 
+        private fun sanitizePublicHttpsImageUrl(rawUrl: String?): String? {
+            val trimmed = rawUrl?.trim().orEmpty()
+            if (trimmed.isBlank()) return null
+            val upgraded = when {
+                trimmed.startsWith("https://", ignoreCase = true) -> trimmed
+                trimmed.startsWith("http://", ignoreCase = true) -> "https://" + trimmed.substring(7)
+                else -> return null
+            }
+            return upgraded.takeIf { SecureDnsResolver.isPublicRemoteHttpsUrl(it) }
+        }
+
         private fun extractImageUrl(item: Element, rawDescription: String): String? {
             // 1. <media:thumbnail url="..." /> or <media:content url="..." />
             val mediaTags = listOf("media:thumbnail", "thumbnail", "media:content", "content")
@@ -586,9 +620,9 @@ class NewsFeedService(
                 val nodes = item.getElementsByTagName(tag)
                 for (i in 0 until nodes.length) {
                     val el = nodes.item(i) as? Element ?: continue
-                    val candidate = el.getAttribute("url").trim()
-                    if (candidate.startsWith("https://") || candidate.startsWith("http://")) {
-                        return candidate
+                    val safeUrl = sanitizePublicHttpsImageUrl(el.getAttribute("url"))
+                    if (safeUrl != null) {
+                        return safeUrl
                             .replace("/240/", "/800/")
                             .replace("/320/", "/800/")
                     }
@@ -598,17 +632,15 @@ class NewsFeedService(
             val enclosures = item.getElementsByTagName("enclosure")
             for (i in 0 until enclosures.length) {
                 val el = enclosures.item(i) as? Element ?: continue
-                val url = el.getAttribute("url").trim()
                 val type = el.getAttribute("type").lowercase()
-                if ((url.startsWith("https://") || url.startsWith("http://")) &&
-                    (type.isBlank() || type.startsWith("image/"))
-                ) {
-                    return url
+                if (type.isBlank() || type.startsWith("image/")) {
+                    val safeUrl = sanitizePublicHttpsImageUrl(el.getAttribute("url"))
+                    if (safeUrl != null) return safeUrl
                 }
             }
             // 3. Inline <img src="..."> inside description or content
             val imgMatch = IMG_SRC_REGEX.find(rawDescription)
-            return imgMatch?.groupValues?.getOrNull(1)
+            return sanitizePublicHttpsImageUrl(imgMatch?.groupValues?.getOrNull(1))
         }
 
         private fun extractTitleAndSource(

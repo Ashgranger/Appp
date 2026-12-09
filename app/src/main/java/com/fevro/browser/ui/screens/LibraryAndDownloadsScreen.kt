@@ -145,13 +145,15 @@ fun LibraryAndDownloadsScreen(
             coroutineScope.launch {
                 val html = withContext(Dispatchers.IO) {
                     runCatching {
-                        context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                        context.contentResolver.openInputStream(uri)?.use { stream ->
+                            com.fevro.browser.util.ImportExportHelper.readUtf8Bounded(stream)
+                        }
                     }.getOrNull()
                 }
                 if (html != null) {
                     onImportBookmarksHtml(html)
                 } else {
-                    onShowMessage("Could not read selected bookmarks file")
+                    onShowMessage("Could not read bookmarks file (or file exceeds 5 MB limit)")
                 }
             }
         }

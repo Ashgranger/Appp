@@ -1,6 +1,8 @@
 package com.fevro.browser.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
@@ -72,6 +74,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -81,6 +84,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -97,19 +101,26 @@ import com.fevro.browser.data.FilterUpdateCadence
 import com.fevro.browser.data.ImageLoadingPolicy
 import com.fevro.browser.data.ShieldAllowlistEntity
 import com.fevro.browser.data.StartupBehavior
+import com.fevro.browser.data.TabOpenPosition
 import com.fevro.browser.data.ThemeMode
+import com.fevro.browser.data.UserAgentProfile
 import com.fevro.browser.data.WebCacheMode
 import com.fevro.browser.engine.SwiftShieldEngine
 import com.fevro.browser.localization.AppLanguage
 import com.fevro.browser.localization.LocalAppStrings
 import com.fevro.browser.ui.theme.MonoCodeStyle
 import com.fevro.browser.ui.theme.ShieldEmerald
+import com.fevro.browser.util.ImportExportHelper
+import com.fevro.browser.util.SettingsBackupHelper
 import com.fevro.browser.viewmodel.SearchEngine
 import com.fevro.browser.viewmodel.SettingsSection
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun SettingsAndFiltersScreen(
@@ -144,18 +155,68 @@ fun SettingsAndFiltersScreen(
     onOpenDownloads: () -> Unit,
     onOpenPasswordVault: () -> Unit,
     onOpenFeedback: () -> Unit,
+    onOpenUserScripts: () -> Unit = {},
+    activeUserScriptsCount: Int = 0,
     onOpenCrashReports: () -> Unit = {},
     onReplayOnboarding: () -> Unit = {},
     onClearCacheOnly: () -> Unit,
     onClearAllBrowsingData: () -> Unit,
     onResetAllSitePermissions: () -> Unit,
     onResetAllSettings: () -> Unit,
+    onExportSettingsBackup: () -> String = { "" },
+    onImportSettingsBackup: (String) -> Unit = {},
+    onShowMessage: (String) -> Unit = {},
     onClose: () -> Unit
 ) {
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     val strings = LocalAppStrings.current
     val selectedLanguage = remember(preferences.appLanguageTag) {
         AppLanguage.fromTag(preferences.appLanguageTag)
     }
+
+    val exportSettingsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            coroutineScope.launch {
+                val payload = onExportSettingsBackup()
+                val written = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(payload.toByteArray(Charsets.UTF_8))
+                            true
+                        } ?: false
+                    }.getOrDefault(false)
+                }
+                onShowMessage(
+                    if (written) "Settings backup exported" else "Could not write settings backup file"
+                )
+            }
+        }
+    }
+
+    val importSettingsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            coroutineScope.launch {
+                val content = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openInputStream(uri)?.use { stream ->
+                            ImportExportHelper.readUtf8Bounded(stream, SettingsBackupHelper.MAX_BACKUP_BYTES)
+                        }
+                    }.getOrNull()
+                }
+                if (content == null) {
+                    onShowMessage("Could not read backup file (max 512 KB)")
+                } else {
+                    onImportSettingsBackup(content)
+                }
+            }
+        }
+    }
+
     var showLanguageDialog by remember { mutableStateOf(false) }
     var showAddEngineDialog by remember { mutableStateOf(false) }
     var showAddFilterSubDialog by remember { mutableStateOf(false) }
@@ -188,6 +249,7 @@ fun SettingsAndFiltersScreen(
         preferences,
         searchEngines,
         allowlistedHosts.size,
+        activeUserScriptsCount,
         isDefaultBrowser,
         diagnostics
     ) {
@@ -209,6 +271,8 @@ fun SettingsAndFiltersScreen(
                 onOpenAddSearchEngineDialog = { showAddEngineDialog = true },
                 onOpenPasswordVault = onOpenPasswordVault,
                 onOpenFeedback = onOpenFeedback,
+                onOpenUserScripts = onOpenUserScripts,
+                activeUserScriptsCount = activeUserScriptsCount,
                 onOpenCrashReports = onOpenCrashReports,
                 onReplayOnboarding = onReplayOnboarding,
                 onClearCacheOnly = onClearCacheOnly,
@@ -221,6 +285,8 @@ fun SettingsAndFiltersScreen(
                 onOpenDownloads = onOpenDownloads,
                 onRequestResetSitePermissions = { showResetSitePermsConfirm = true },
                 onRequestResetAllSettings = { showResetAllSettingsConfirm = true },
+                onExportSettingsBackup = { exportSettingsLauncher.launch("fevro-settings-backup.json") },
+                onImportSettingsBackup = { importSettingsLauncher.launch(arrayOf("application/json", "text/plain")) },
                 onJumpToSection = { targetSection ->
                     onSectionChange(targetSection)
                     isSearchActive = false
@@ -237,11 +303,13 @@ fun SettingsAndFiltersScreen(
             Surface(
                 color = MaterialTheme.colorScheme.background,
                 tonalElevation = 0.dp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Column {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                ) {
                     if (isSearchActive) {
                         Row(
                             modifier = Modifier
@@ -619,15 +687,6 @@ fun SettingsAndFiltersScreen(
                                             text = "Web Page Dark Mode",
                                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
                                         )
-                                        Text(
-                                            text = when (preferences.darkWebpageMode) {
-                                                DarkWebpageMode.OFF -> "Show websites in their original light or dark colors"
-                                                DarkWebpageMode.AUTO -> "Follow app dark theme on supported websites"
-                                                DarkWebpageMode.ALWAYS -> "Force all websites into dark theme regardless of their CSS"
-                                            },
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
                                             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -847,10 +906,17 @@ fun SettingsAndFiltersScreen(
                         item {
                             SettingSwitchRow(
                                 title = strings.liveSearchSuggestions,
-                                subtitle = "Real-time autocomplete from your selected search engine (paused in Incognito)",
                                 checked = preferences.searchSuggestionsEnabled,
                                 onCheckedChange = { v -> onUpdatePreferences { it.copy(searchSuggestionsEnabled = v) } },
                                 tag = "setting_live_search_suggestions"
+                            )
+                        }
+                        item {
+                            SettingSwitchRow(
+                                title = "Omnibox Search Bangs (!g, !gh, !w, !yt, !rd)",
+                                checked = preferences.searchBangsEnabled,
+                                onCheckedChange = { v -> onUpdatePreferences { it.copy(searchBangsEnabled = v) } },
+                                tag = "setting_search_bangs"
                             )
                         }
 
@@ -859,10 +925,18 @@ fun SettingsAndFiltersScreen(
                         item {
                             SettingSwitchRow(
                                 title = strings.requestDesktopByDefault,
-                                subtitle = "Open new tabs with full desktop viewport and User-Agent",
                                 checked = preferences.defaultDesktopMode,
                                 onCheckedChange = { v -> onUpdatePreferences { it.copy(defaultDesktopMode = v) } },
                                 tag = "setting_default_desktop"
+                            )
+                        }
+                        item {
+                            SettingSwitchRow(
+                                title = "Eye-Care Night Warmth Filter",
+                                subtitle = "${preferences.eyeCareWarmthPercent}%",
+                                checked = preferences.eyeCareFilterEnabled,
+                                onCheckedChange = { v -> onUpdatePreferences { it.copy(eyeCareFilterEnabled = v) } },
+                                tag = "setting_eye_care_filter"
                             )
                         }
                         item {
@@ -925,7 +999,6 @@ fun SettingsAndFiltersScreen(
                                 StartupBehavior.entries.forEach { behavior ->
                                     SelectableOptionCard(
                                         title = behavior.label,
-                                        subtitle = behavior.subtitle,
                                         selected = preferences.startupBehavior == behavior,
                                         onClick = { onUpdatePreferences { it.copy(startupBehavior = behavior) } },
                                         tag = "setting_startup_${behavior.name.lowercase()}"
@@ -937,16 +1010,32 @@ fun SettingsAndFiltersScreen(
                         item {
                             SettingSwitchRow(
                                 title = "Open New Links in Background",
-                                subtitle = "Stay on the current tab when opening links in a new tab",
                                 checked = preferences.openLinksInBackground,
                                 onCheckedChange = { v -> onUpdatePreferences { it.copy(openLinksInBackground = v) } },
                                 tag = "setting_open_links_background"
                             )
                         }
                         item {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    text = "New Tab Placement",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                                )
+                                TabOpenPosition.entries.forEach { pos ->
+                                    SelectableOptionCard(
+                                        title = pos.label,
+                                        selected = preferences.tabOpenPosition == pos,
+                                        onClick = { onUpdatePreferences { it.copy(tabOpenPosition = pos) } },
+                                        tag = "setting_tab_pos_${pos.name.lowercase()}"
+                                    )
+                                }
+                            }
+                        }
+                        item {
                             SettingSwitchRow(
                                 title = "Confirm Before Closing All Tabs",
-                                subtitle = "Ask before clearing all open tabs in the tab switcher",
                                 checked = preferences.confirmCloseAllTabs,
                                 onCheckedChange = { v -> onUpdatePreferences { it.copy(confirmCloseAllTabs = v) } },
                                 tag = "setting_confirm_close_all_tabs"
@@ -955,7 +1044,6 @@ fun SettingsAndFiltersScreen(
                         item {
                             SettingSwitchRow(
                                 title = "Form Autofill",
-                                subtitle = "Remember form inputs on trusted websites (disabled in Incognito)",
                                 checked = preferences.saveFormAutofill,
                                 onCheckedChange = { v -> onUpdatePreferences { it.copy(saveFormAutofill = v) } },
                                 tag = "setting_form_autofill"
@@ -967,7 +1055,6 @@ fun SettingsAndFiltersScreen(
                         item {
                             SettingSwitchRow(
                                 title = "Enable Password Manager & Auto-Fill",
-                                subtitle = "Encrypted locally with AES-256-GCM (never leaves device)",
                                 checked = preferences.passwordManagerEnabled,
                                 onCheckedChange = { v -> onUpdatePreferences { it.copy(passwordManagerEnabled = v) } },
                                 tag = "setting_password_manager_enabled"
@@ -976,7 +1063,6 @@ fun SettingsAndFiltersScreen(
                         item {
                             SettingSwitchRow(
                                 title = "Offer to Save Passwords",
-                                subtitle = "Prompt to save login credentials when signing into HTTPS sites",
                                 checked = preferences.autoPromptSavePasswords,
                                 onCheckedChange = { v -> onUpdatePreferences { it.copy(autoPromptSavePasswords = v) } },
                                 tag = "setting_auto_prompt_passwords"
@@ -1012,14 +1098,11 @@ fun SettingsAndFiltersScreen(
                                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
                                     Icon(Icons.Filled.Palette, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text("Themes, Start Page & Layout?", style = MaterialTheme.typography.titleSmall)
-                                        Text(
-                                            "Open Customization for Accent Colors, Omnibox Position & Reader Style",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
+                                    Text(
+                                        text = strings.customization,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        modifier = Modifier.weight(1f)
+                                    )
                                 }
                             }
                         }
@@ -1058,7 +1141,6 @@ fun SettingsAndFiltersScreen(
                         item {
                             SettingSwitchRow(
                                 title = "Turbo Speed Mode",
-                                subtitle = "Strips heavy ad iframes, prioritizes core scripts, and optimizes page loading",
                                 checked = preferences.turboModeEnabled,
                                 onCheckedChange = { v -> onUpdatePreferences { it.copy(turboModeEnabled = v) } },
                                 tag = "setting_turbo_mode"
@@ -1067,7 +1149,6 @@ fun SettingsAndFiltersScreen(
                         item {
                             SettingSwitchRow(
                                 title = "CSS & Layout Acceleration",
-                                subtitle = "Injects content-visibility: auto hints to accelerate long-page painting",
                                 checked = preferences.cssPerfOptimizationEnabled,
                                 onCheckedChange = { v -> onUpdatePreferences { it.copy(cssPerfOptimizationEnabled = v) } },
                                 tag = "setting_css_perf"
@@ -1076,11 +1157,37 @@ fun SettingsAndFiltersScreen(
                         item {
                             SettingSwitchRow(
                                 title = "Block Automatic Media Playback",
-                                subtitle = "Require tap gesture before videos or audio can start playing",
                                 checked = preferences.requireUserGestureForMedia,
                                 onCheckedChange = { v -> onUpdatePreferences { it.copy(requireUserGestureForMedia = v) } },
                                 tag = "setting_block_autoplay"
                             )
+                        }
+                        item { SettingsSectionTitle("Memory Saver") }
+                        item {
+                            SettingSwitchRow(
+                                title = "Auto-Sleep Idle Tabs",
+                                checked = preferences.memorySaverEnabled,
+                                onCheckedChange = { v -> onUpdatePreferences { it.copy(memorySaverEnabled = v) } },
+                                tag = "setting_memory_saver"
+                            )
+                        }
+                        if (preferences.memorySaverEnabled) {
+                            item {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    com.fevro.browser.data.TabSleepTimeout.entries.forEach { timeout ->
+                                        val selected = preferences.tabSleepTimeout == timeout
+                                        FilterChip(
+                                            selected = selected,
+                                            onClick = { onUpdatePreferences { it.copy(tabSleepTimeout = timeout) } },
+                                            label = { Text(timeout.label) },
+                                            modifier = Modifier.testTag("setting_sleep_${timeout.name.lowercase()}")
+                                        )
+                                    }
+                                }
+                            }
                         }
 
                         item { SettingsSectionTitle("Image Loading Policy") }
@@ -1089,7 +1196,6 @@ fun SettingsAndFiltersScreen(
                                 ImageLoadingPolicy.entries.forEach { policy ->
                                     SelectableOptionCard(
                                         title = policy.label,
-                                        subtitle = policy.subtitle,
                                         selected = preferences.imageLoadingPolicy == policy,
                                         onClick = { onUpdatePreferences { it.copy(imageLoadingPolicy = policy) } },
                                         tag = "setting_img_${policy.name.lowercase()}"
@@ -1104,7 +1210,6 @@ fun SettingsAndFiltersScreen(
                                 WebCacheMode.entries.forEach { mode ->
                                     SelectableOptionCard(
                                         title = mode.label,
-                                        subtitle = mode.subtitle,
                                         selected = preferences.webCacheMode == mode,
                                         onClick = { onUpdatePreferences { it.copy(webCacheMode = mode) } },
                                         tag = "setting_cache_${mode.name.lowercase()}"
@@ -1122,6 +1227,61 @@ fun SettingsAndFiltersScreen(
                                 Icon(Icons.Filled.DeleteSweep, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(8.dp))
                                 Text("Clear Web Cache Only (Keep Logins)")
+                            }
+                        }
+
+                        item { SettingsSectionTitle("User-Agent Profile") }
+                        item {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                UserAgentProfile.entries.forEach { profile ->
+                                    SelectableOptionCard(
+                                        title = profile.label,
+                                        selected = preferences.userAgentProfile == profile,
+                                        onClick = { onUpdatePreferences { it.copy(userAgentProfile = profile) } },
+                                        tag = "setting_ua_${profile.name.lowercase()}"
+                                    )
+                                }
+                                if (preferences.userAgentProfile == UserAgentProfile.CUSTOM) {
+                                    var customUaDraft by remember(preferences.customUserAgent) {
+                                        mutableStateOf(preferences.customUserAgent)
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = MaterialTheme.colorScheme.surface,
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(14.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            OutlinedTextField(
+                                                value = customUaDraft,
+                                                onValueChange = { customUaDraft = it.take(512) },
+                                                label = { Text("Custom User-Agent String") },
+                                                placeholder = { Text("Mozilla/5.0 ...") },
+                                                singleLine = false,
+                                                maxLines = 3,
+                                                textStyle = MonoCodeStyle,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .testTag("setting_custom_ua_input")
+                                            )
+                                            Button(
+                                                onClick = {
+                                                    val cleaned = customUaDraft.replace("\r", "").replace("\n", " ").trim()
+                                                    onUpdatePreferences { it.copy(customUserAgent = cleaned) }
+                                                    onShowMessage("Custom User-Agent saved")
+                                                },
+                                                modifier = Modifier
+                                                    .align(Alignment.End)
+                                                    .testTag("setting_custom_ua_save")
+                                            ) {
+                                                Text("Save User-Agent")
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -1148,17 +1308,11 @@ fun SettingsAndFiltersScreen(
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = "Protection Preset",
-                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
-                                            )
-                                            Text(
-                                                text = "Switches DNS, tracker blocking, cookies & fingerprint shield together",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
+                                        Text(
+                                            text = "Protection Preset",
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                            modifier = Modifier.weight(1f)
+                                        )
                                         Surface(
                                             shape = RoundedCornerShape(50),
                                             color = ShieldEmerald.copy(alpha = 0.14f)
@@ -1198,11 +1352,6 @@ fun SettingsAndFiltersScreen(
                                             }
                                         }
                                     }
-                                    Text(
-                                        text = preferences.privacyLevel.summary,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
                                 }
                             }
                         }
@@ -1211,7 +1360,7 @@ fun SettingsAndFiltersScreen(
                         item {
                             SettingSwitchRow(
                                 title = "Enable Fevro Shield Globally",
-                                subtitle = "${diagnostics.activeFilterRules} active host blocking rules in memory",
+                                subtitle = "${diagnostics.activeFilterRules} rules",
                                 checked = preferences.shieldEnabledGlobally,
                                 onCheckedChange = { v -> onUpdatePreferences { it.copy(shieldEnabledGlobally = v) } },
                                 tag = "setting_shield_global"
@@ -1220,7 +1369,6 @@ fun SettingsAndFiltersScreen(
                         item {
                             SettingSwitchRow(
                                 title = "Cosmetic Ad Hiding & Slot Collapse",
-                                subtitle = "Hide leftover ad containers, sponsored cards, and collapse empty gaps",
                                 checked = preferences.cosmeticBlockingEnabled,
                                 onCheckedChange = { v -> onUpdatePreferences { it.copy(cosmeticBlockingEnabled = v) } },
                                 tag = "setting_cosmetic_blocking"
@@ -1229,7 +1377,6 @@ fun SettingsAndFiltersScreen(
                         item {
                             SettingSwitchRow(
                                 title = "Strip URL Tracking Parameters",
-                                subtitle = "Clean utm_*, fbclid, gclid, and referral tags from navigated links",
                                 checked = preferences.stripTrackingParamsEnabled,
                                 onCheckedChange = { v -> onUpdatePreferences { it.copy(stripTrackingParamsEnabled = v) } },
                                 tag = "setting_strip_tracking_params"
@@ -1238,7 +1385,6 @@ fun SettingsAndFiltersScreen(
                         item {
                             SettingSwitchRow(
                                 title = "Block Popups & Ad Redirects",
-                                subtitle = "Stop background popunder windows and click-hijack redirects",
                                 checked = preferences.blockPopupsAndRedirects,
                                 onCheckedChange = { v -> onUpdatePreferences { it.copy(blockPopupsAndRedirects = v) } },
                                 tag = "setting_block_popups"
@@ -1624,7 +1770,6 @@ fun SettingsAndFiltersScreen(
                         item {
                             SettingSwitchRow(
                                 title = "Safe Browsing Warnings",
-                                subtitle = "On-device phishing, homograph & crypto-drainer checks, plus WebView Safe Browsing on supported devices",
                                 checked = preferences.safeBrowsingWarningsEnabled,
                                 onCheckedChange = { v -> onUpdatePreferences { it.copy(safeBrowsingWarningsEnabled = v) } },
                                 tag = "setting_safe_browsing_warnings"
@@ -1633,7 +1778,6 @@ fun SettingsAndFiltersScreen(
                         item {
                             SettingSwitchRow(
                                 title = "HTTPS-Only Mode",
-                                subtitle = "Automatically upgrade insecure HTTP links to encrypted HTTPS",
                                 checked = preferences.httpsOnlyMode,
                                 onCheckedChange = { v -> onUpdatePreferences { it.copy(httpsOnlyMode = v) } },
                                 tag = "setting_https_only"
@@ -1642,7 +1786,6 @@ fun SettingsAndFiltersScreen(
                         item {
                             SettingSwitchRow(
                                 title = "Block Third-Party Cookies",
-                                subtitle = "Prevent cross-site tracking cookies across domains",
                                 checked = preferences.blockThirdPartyCookies,
                                 onCheckedChange = { v -> onUpdatePreferences { it.copy(blockThirdPartyCookies = v) } },
                                 tag = "setting_block_3p_cookies"
@@ -1651,7 +1794,6 @@ fun SettingsAndFiltersScreen(
                         item {
                             SettingSwitchRow(
                                 title = "Send Do Not Track (DNT: 1)",
-                                subtitle = "Include DNT request header and navigator.doNotTrack signal",
                                 checked = preferences.sendDoNotTrack,
                                 onCheckedChange = { v -> onUpdatePreferences { it.copy(sendDoNotTrack = v) } },
                                 tag = "setting_send_dnt"
@@ -1660,7 +1802,6 @@ fun SettingsAndFiltersScreen(
                         item {
                             SettingSwitchRow(
                                 title = "Send Global Privacy Control (Sec-GPC: 1)",
-                                subtitle = "Opt out of personal data sale/sharing via Sec-GPC header and DOM signal",
                                 checked = preferences.sendGlobalPrivacyControl,
                                 onCheckedChange = { v -> onUpdatePreferences { it.copy(sendGlobalPrivacyControl = v) } },
                                 tag = "setting_send_gpc"
@@ -1669,7 +1810,6 @@ fun SettingsAndFiltersScreen(
                         item {
                             SettingSwitchRow(
                                 title = "WebRTC IP Leak Protection",
-                                subtitle = "Restrict WebRTC ICE transport to prevent local IP address exposure",
                                 checked = preferences.enableWebRtcProtection,
                                 onCheckedChange = { v -> onUpdatePreferences { it.copy(enableWebRtcProtection = v) } },
                                 tag = "setting_webrtc_protection"
@@ -1678,17 +1818,31 @@ fun SettingsAndFiltersScreen(
                         item {
                             SettingSwitchRow(
                                 title = "Anti-Fingerprinting Protection",
-                                subtitle = "Standardize hardware concurrency and memory signals against trackers",
                                 checked = preferences.enableAntiFingerprinting,
                                 onCheckedChange = { v -> onUpdatePreferences { it.copy(enableAntiFingerprinting = v) } },
                                 tag = "setting_anti_fingerprinting"
+                            )
+                        }
+                        item {
+                            SettingSwitchRow(
+                                title = "Block Incognito Screenshots",
+                                checked = preferences.blockIncognitoScreenshots,
+                                onCheckedChange = { v -> onUpdatePreferences { it.copy(blockIncognitoScreenshots = v) } },
+                                tag = "setting_block_incognito_screenshots"
+                            )
+                        }
+                        item {
+                            SettingSwitchRow(
+                                title = "Lock Private Tabs",
+                                checked = preferences.lockIncognitoTabs,
+                                onCheckedChange = { v -> onUpdatePreferences { it.copy(lockIncognitoTabs = v) } },
+                                tag = "setting_lock_incognito_tabs"
                             )
                         }
                         item { SettingsSectionTitle("Automatic Cleanup on Exit") }
                         item {
                             SettingSwitchRow(
                                 title = "Clear History on Exit",
-                                subtitle = "Automatically wipe local browsing history when leaving Fevro",
                                 checked = preferences.clearHistoryOnExit,
                                 onCheckedChange = { v -> onUpdatePreferences { it.copy(clearHistoryOnExit = v) } }
                             )
@@ -1696,7 +1850,6 @@ fun SettingsAndFiltersScreen(
                         item {
                             SettingSwitchRow(
                                 title = "Clear Cache on Exit",
-                                subtitle = "Automatically purge cached web files when closing the app",
                                 checked = preferences.clearCacheOnExit,
                                 onCheckedChange = { v -> onUpdatePreferences { it.copy(clearCacheOnExit = v) } }
                             )
@@ -1704,7 +1857,6 @@ fun SettingsAndFiltersScreen(
                         item {
                             SettingSwitchRow(
                                 title = "Clear Cookies & Site Storage on Exit",
-                                subtitle = "Sign out of websites and clear cookies whenever you close Fevro",
                                 checked = preferences.clearCookiesOnExit,
                                 onCheckedChange = { v -> onUpdatePreferences { it.copy(clearCookiesOnExit = v) } },
                                 tag = "setting_clear_cookies_exit"
@@ -1743,7 +1895,6 @@ fun SettingsAndFiltersScreen(
                         item {
                             SettingSwitchRow(
                                 title = "Download on Wi-Fi Only",
-                                subtitle = "Pause new downloads automatically when connected on cellular data",
                                 checked = preferences.downloadWifiOnly,
                                 onCheckedChange = { v -> onUpdatePreferences { it.copy(downloadWifiOnly = v) } },
                                 tag = "setting_download_wifi_only"
@@ -1752,7 +1903,6 @@ fun SettingsAndFiltersScreen(
                         item {
                             SettingSwitchRow(
                                 title = "Ask Before Downloading",
-                                subtitle = "Show file name, host, and type confirmation before starting webpage downloads",
                                 checked = preferences.askBeforeDownloading,
                                 onCheckedChange = { v -> onUpdatePreferences { it.copy(askBeforeDownloading = v) } },
                                 tag = "setting_ask_before_downloading"
@@ -1761,7 +1911,6 @@ fun SettingsAndFiltersScreen(
                         item {
                             SettingSwitchRow(
                                 title = "Auto-Retry Failed Transfers",
-                                subtitle = "Automatically retry interrupted network downloads before marking failed",
                                 checked = preferences.autoRetryDownloads,
                                 onCheckedChange = { v -> onUpdatePreferences { it.copy(autoRetryDownloads = v) } },
                                 tag = "setting_auto_retry_downloads"
@@ -1781,11 +1930,6 @@ fun SettingsAndFiltersScreen(
                                     Text(
                                         text = "Max Concurrent Downloads: ${preferences.maxConcurrentDownloads}",
                                         style = MaterialTheme.typography.titleSmall
-                                    )
-                                    Text(
-                                        text = "Additional files queue automatically and start as active slots complete.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         (1..5).forEach { count ->
@@ -1808,7 +1952,6 @@ fun SettingsAndFiltersScreen(
                                 com.fevro.browser.data.DownloadDuplicatePolicy.entries.forEach { policy ->
                                     SelectableOptionCard(
                                         title = policy.label,
-                                        subtitle = policy.subtitle,
                                         selected = preferences.downloadDuplicatePolicy == policy,
                                         onClick = { onUpdatePreferences { it.copy(downloadDuplicatePolicy = policy) } },
                                         tag = "setting_download_dup_${policy.name.lowercase()}"
@@ -1823,8 +1966,16 @@ fun SettingsAndFiltersScreen(
                             preferences = preferences,
                             diagnostics = diagnostics,
                             onUpdatePreferences = onUpdatePreferences,
+                            onOpenUserScripts = onOpenUserScripts,
+                            activeUserScriptsCount = activeUserScriptsCount,
                             onOpenCrashReports = onOpenCrashReports,
                             onReplayOnboarding = onReplayOnboarding,
+                            onExportSettingsBackup = {
+                                exportSettingsLauncher.launch("fevro-settings-backup.json")
+                            },
+                            onImportSettingsBackup = {
+                                importSettingsLauncher.launch(arrayOf("application/json", "text/plain"))
+                            },
                             onRequestResetSitePermissions = { showResetSitePermsConfirm = true },
                             onRequestResetAllSettings = { showResetAllSettingsConfirm = true }
                         )

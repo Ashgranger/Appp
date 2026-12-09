@@ -66,6 +66,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -78,6 +79,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -96,7 +98,9 @@ import com.fevro.browser.ui.theme.MonoCodeStyle
 import com.fevro.browser.ui.theme.PlusJakartaSansFontFamily
 import com.fevro.browser.ui.theme.ShieldEmerald
 import com.fevro.browser.ui.theme.SpaceGroteskFontFamily
+import com.fevro.browser.util.BionicTextFormatter
 import com.fevro.browser.viewmodel.ReaderArticle
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 @Composable
@@ -110,10 +114,16 @@ fun ReaderViewOverlay(
     paperTheme: ReaderPaperTheme,
     fontChoice: ReaderFontChoice,
     lineSpacing: ReaderLineSpacing,
+    bionicReadingEnabled: Boolean = false,
+    keepScreenOn: Boolean = true,
+    eyeCareFilterEnabled: Boolean = false,
     onFontSizeChange: (Int) -> Unit,
     onPaperThemeChange: (ReaderPaperTheme) -> Unit,
     onFontChoiceChange: (ReaderFontChoice) -> Unit,
     onLineSpacingChange: (ReaderLineSpacing) -> Unit,
+    onBionicReadingChange: (Boolean) -> Unit = {},
+    onKeepScreenOnChange: (Boolean) -> Unit = {},
+    onEyeCareToggle: () -> Unit = {},
     onSaveToReadingList: () -> Unit = {},
     onToggleTtsBar: () -> Unit = {},
     onTtsTogglePlayPause: () -> Unit = {},
@@ -128,6 +138,17 @@ fun ReaderViewOverlay(
     var showTypographyBar by remember { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
     val listState = rememberLazyListState()
+    val hostView = LocalView.current
+
+    DisposableEffect(hostView, keepScreenOn) {
+        val previous = hostView.keepScreenOn
+        if (keepScreenOn) {
+            hostView.keepScreenOn = true
+        }
+        onDispose {
+            hostView.keepScreenOn = previous
+        }
+    }
 
     // Auto-scroll smoothly to the currently spoken paragraph when TTS advances
     LaunchedEffect(ttsState.activeBlockIndex, ttsState.isBarVisible) {
@@ -173,11 +194,13 @@ fun ReaderViewOverlay(
         topBar = {
             Surface(
                 color = paperBg,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Column {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -203,9 +226,15 @@ fun ReaderViewOverlay(
                             )
                             if (article != null) {
                                 val pct = (readProgress * 100f).roundToInt()
+                                val remainingMins = ceil(article.readingMinutes * (1f - readProgress)).toInt().coerceAtLeast(1)
                                 val offlineTag = if (isFromOfflineReadingList) " • Offline" else ""
+                                val readText = if (pct in 5..94) {
+                                    "~${remainingMins} min left • $pct%$offlineTag"
+                                } else {
+                                    "${article.readingMinutes} min read • $pct%$offlineTag"
+                                }
                                 Text(
-                                    text = "${article.readingMinutes} min read • $pct%$offlineTag",
+                                    text = readText,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (isFromOfflineReadingList) ShieldEmerald else paperMuted,
                                     maxLines = 1,
@@ -433,6 +462,38 @@ fun ReaderViewOverlay(
                                     color = paperInk
                                 )
                             }
+
+                            // 4. Focus & Eye Comfort Controls
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                FilterChip(
+                                    selected = bionicReadingEnabled,
+                                    onClick = { onBionicReadingChange(!bionicReadingEnabled) },
+                                    label = { Text("Bionic Focus", style = MaterialTheme.typography.labelSmall, maxLines = 1) },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("reader_bionic_toggle")
+                                )
+                                FilterChip(
+                                    selected = keepScreenOn,
+                                    onClick = { onKeepScreenOnChange(!keepScreenOn) },
+                                    label = { Text("Keep Awake", style = MaterialTheme.typography.labelSmall, maxLines = 1) },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("reader_keep_awake_toggle")
+                                )
+                                FilterChip(
+                                    selected = eyeCareFilterEnabled,
+                                    onClick = onEyeCareToggle,
+                                    label = { Text("Night Warmth", style = MaterialTheme.typography.labelSmall, maxLines = 1) },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("reader_eye_care_toggle")
+                                )
+                            }
                         }
                     }
                 }
@@ -637,7 +698,9 @@ fun ReaderViewOverlay(
                                                         .background(MaterialTheme.colorScheme.primary)
                                                 )
                                                 Text(
-                                                    text = block.text,
+                                                    text = remember(block.text, bionicReadingEnabled) {
+                                                        BionicTextFormatter.format(block.text, bionicReadingEnabled)
+                                                    },
                                                     fontFamily = bodyFontFamily,
                                                     fontStyle = FontStyle.Italic,
                                                     fontSize = fontSizeSp.sp,
@@ -666,7 +729,9 @@ fun ReaderViewOverlay(
                                                     .background(MaterialTheme.colorScheme.primary)
                                             )
                                             Text(
-                                                text = block.text,
+                                                text = remember(block.text, bionicReadingEnabled) {
+                                                    BionicTextFormatter.format(block.text, bionicReadingEnabled)
+                                                },
                                                 fontFamily = bodyFontFamily,
                                                 fontSize = fontSizeSp.sp,
                                                 lineHeight = effectiveLineHeight,
@@ -694,7 +759,9 @@ fun ReaderViewOverlay(
                                     }
                                     else -> {
                                         Text(
-                                            text = block.text,
+                                            text = remember(block.text, bionicReadingEnabled) {
+                                                BionicTextFormatter.format(block.text, bionicReadingEnabled)
+                                            },
                                             fontFamily = bodyFontFamily,
                                             fontSize = fontSizeSp.sp,
                                             lineHeight = effectiveLineHeight,
@@ -879,11 +946,14 @@ fun ViewSourceOverlay(
             Surface(
                 color = MaterialTheme.colorScheme.surface,
                 tonalElevation = 2.dp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(bottom = 8.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(bottom = 8.dp)
+                ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()

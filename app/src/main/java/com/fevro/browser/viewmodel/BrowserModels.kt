@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import androidx.compose.ui.graphics.Color
 import com.fevro.browser.data.BookmarkEntity
 import com.fevro.browser.data.BrowserPreferencesState
+import com.fevro.browser.data.BrowserWorkspace
 import com.fevro.browser.data.CrashReport
 import com.fevro.browser.data.DownloadEntity
 import com.fevro.browser.data.FeedbackEntry
@@ -15,10 +16,15 @@ import com.fevro.browser.data.ReadingListEntity
 import com.fevro.browser.data.SavedCredential
 import com.fevro.browser.data.SearchQueryHistoryEntity
 import com.fevro.browser.data.ShieldAllowlistEntity
+import com.fevro.browser.data.SiteNoteItem
 import com.fevro.browser.data.SitePermissionEntity
 import com.fevro.browser.data.SiteTrackerExceptionEntity
 import com.fevro.browser.data.SiteTrackerStatsEntity
 import com.fevro.browser.data.TabLayoutMode
+import com.fevro.browser.data.UserScriptRule
+import com.fevro.browser.data.WebArchiveItem
+import com.fevro.browser.engine.DevNetworkEntry
+import com.fevro.browser.engine.ExtractedPageMedia
 import com.fevro.browser.engine.NewsArticle
 import com.fevro.browser.engine.NewsCategory
 import com.fevro.browser.engine.SiteTrackerRecord
@@ -95,7 +101,13 @@ data class TabSession(
     val isPopupReturnDismissed: Boolean = false,
     val thumbnail: Bitmap? = null,
     val lastActiveAt: Long = System.currentTimeMillis(),
-    val isArchived: Boolean = false
+    val isArchived: Boolean = false,
+    val isPinned: Boolean = false,
+    val autoRefreshIntervalSec: Int = 0,
+    val isMuted: Boolean = false,
+    val mediaPlaybackRate: Float = 1.0f,
+    val workspaceId: String = BrowserWorkspace.DEFAULT_ID,
+    val isSleeping: Boolean = false
 ) {
     val isStartPage: Boolean
         get() = url.isBlank()
@@ -173,6 +185,29 @@ data class FindInPageState(
     val query: String = "",
     val activeMatchIndex: Int = 0,
     val totalMatches: Int = 0
+)
+
+data class ElementZapperState(
+    val isActive: Boolean = false,
+    val tabId: String = "",
+    val selectedSelector: String = "",
+    val matchCount: Int = 0,
+    val hiddenCount: Int = 0
+)
+
+data class SplitScreenState(
+    val isActive: Boolean = false,
+    val primaryTabId: String = "",
+    val secondaryTabId: String = "",
+    val splitRatio: Float = 0.5f
+)
+
+data class AutoScrollState(
+    val isActive: Boolean = false,
+    val tabId: String = "",
+    val speedMultiplier: Float = 1.0f,
+    val isPaused: Boolean = false,
+    val reverse: Boolean = false
 )
 
 data class ContextMenuPayload(
@@ -253,6 +288,48 @@ sealed class PendingWebDialog {
     ) : PendingWebDialog()
 }
 
+enum class DevConsoleLevel {
+    LOG,
+    INFO,
+    WARN,
+    ERROR,
+    RESULT
+}
+
+data class DevConsoleEntry(
+    val id: String = UUID.randomUUID().toString(),
+    val level: DevConsoleLevel,
+    val message: String,
+    val source: String = "",
+    val lineNumber: Int = 0,
+    val timestampMs: Long = System.currentTimeMillis()
+)
+
+data class DevPageDiagnostics(
+    val url: String = "",
+    val title: String = "",
+    val readyState: String = "",
+    val charset: String = "",
+    val viewportWidth: Int = 0,
+    val viewportHeight: Int = 0,
+    val devicePixelRatio: Float = 1f,
+    val userAgent: String = "",
+    val domNodeCount: Int = 0,
+    val scriptCount: Int = 0,
+    val stylesheetCount: Int = 0,
+    val imageCount: Int = 0,
+    val linkCount: Int = 0,
+    val iframeCount: Int = 0,
+    val dnsMs: Long = 0L,
+    val tcpMs: Long = 0L,
+    val ttfbMs: Long = 0L,
+    val domInteractiveMs: Long = 0L,
+    val loadCompleteMs: Long = 0L,
+    val localStorageEntries: List<Pair<String, String>> = emptyList(),
+    val sessionStorageEntries: List<Pair<String, String>> = emptyList(),
+    val cookies: List<Pair<String, String>> = emptyList()
+)
+
 enum class ActiveOverlay {
     NONE,
     OMNIBOX_SEARCH,
@@ -260,6 +337,11 @@ enum class ActiveOverlay {
     READER_VIEW,
     READING_LIST,
     VIEW_SOURCE,
+    DEV_TOOLS,
+    USERSCRIPTS,
+    PAGE_MEDIA,
+    COMMAND_PALETTE,
+    SITE_NOTES,
     LIBRARY,
     DOWNLOADS,
     PASSWORDS,
@@ -368,6 +450,24 @@ data class BrowserUiState(
     val readerTtsState: ReaderTtsUiState = ReaderTtsUiState(),
     val pageSourceCode: String = "",
     val isExtractingSource: Boolean = false,
+    val devConsoleEntriesByTab: Map<String, List<DevConsoleEntry>> = emptyMap(),
+    val devNetworkEntriesByTab: Map<String, List<DevNetworkEntry>> = emptyMap(),
+    val devPageDiagnostics: DevPageDiagnostics? = null,
+    val isLoadingDevDiagnostics: Boolean = false,
+    val userScriptRules: List<UserScriptRule> = emptyList(),
+    val qrSharePayload: Pair<String, String>? = null,
+    val elementZapper: ElementZapperState = ElementZapperState(),
+    val webArchives: List<WebArchiveItem> = emptyList(),
+    val extractedPageMedia: List<ExtractedPageMedia> = emptyList(),
+    val isExtractingPageMedia: Boolean = false,
+    val siteNotes: List<SiteNoteItem> = emptyList(),
+    val activeSiteNotesHost: String = SiteNoteItem.GLOBAL_HOST,
+    val splitScreen: SplitScreenState = SplitScreenState(),
+    val workspaces: List<BrowserWorkspace> = listOf(BrowserWorkspace.DEFAULT),
+    val activeWorkspaceId: String = BrowserWorkspace.DEFAULT_ID,
+    val isIncognitoLocked: Boolean = false,
+    val autoScroll: AutoScrollState = AutoScrollState(),
+    val activeWebViewPoolCount: Int = 0,
     val contextMenuPayload: ContextMenuPayload? = null,
     val tabHistoryEntries: List<TabHistoryEntry> = emptyList(),
     // Tab Switcher Multi-Select, Search & Segments
@@ -439,13 +539,39 @@ data class BrowserUiState(
             ?: SearchEngine("google", "Google", "https://www.google.com/search?q={query}")
 
     val normalTabs: List<TabSession>
-        get() = tabs.filter { !it.isIncognito && !it.isArchived }.sortedBy { it.orderIndex }
+        get() = tabs
+            .filter { !it.isIncognito && !it.isArchived && it.workspaceId == activeWorkspaceId }
+            .sortedWith(compareByDescending<TabSession> { it.isPinned }.thenBy { it.orderIndex })
+
+    val allNormalActiveTabs: List<TabSession>
+        get() = tabs.filter { !it.isIncognito && !it.isArchived }
+
+    val sleepingTabCount: Int
+        get() = tabs.count { it.isSleeping && !it.isArchived }
+
+    val activeWorkspace: BrowserWorkspace
+        get() = workspaces.firstOrNull { it.id == activeWorkspaceId } ?: BrowserWorkspace.DEFAULT
 
     val archivedTabs: List<TabSession>
         get() = tabs.filter { !it.isIncognito && it.isArchived }.sortedByDescending { it.lastActiveAt }
 
     val incognitoTabs: List<TabSession>
-        get() = tabs.filter { it.isIncognito }.sortedBy { it.orderIndex }
+        get() = tabs
+            .filter { it.isIncognito }
+            .sortedWith(compareByDescending<TabSession> { it.isPinned }.thenBy { it.orderIndex })
+
+    val activeTabConsoleEntries: List<DevConsoleEntry>
+        get() = devConsoleEntriesByTab[activeTabId].orEmpty()
+
+    val activeTabNetworkEntries: List<DevNetworkEntry>
+        get() = devNetworkEntriesByTab[activeTabId].orEmpty()
+
+    val activeSiteHasNote: Boolean
+        get() {
+            val host = activeTab?.takeIf { !it.isStartPage }?.displayHost ?: return false
+            val key = SiteNoteItem.normalizeHostKey(host)
+            return siteNotes.any { it.host == key && !it.isEmpty }
+        }
 
     val effectiveTabLayout: TabLayoutMode
         get() = tabLayoutOverride ?: preferences.tabLayoutMode

@@ -2,6 +2,8 @@ package com.fevro.browser.util
 
 import com.fevro.browser.data.BookmarkEntity
 import com.fevro.browser.data.SavedCredential
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.net.URI
 import java.util.Locale
 
@@ -38,6 +40,28 @@ object ImportExportHelper {
         options = setOf(RegexOption.IGNORE_CASE)
     )
     private val htmlTagStripRegex = Regex("""<[^>]+>""")
+    private val nonWebSchemeRegex = Regex("""^[a-zA-Z][a-zA-Z0-9+.-]*:""")
+    private val validHostRegex = Regex("""^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$""")
+
+    const val MAX_IMPORT_FILE_BYTES = 5 * 1024 * 1024 // 5 MB hard cap for imported HTML/CSV files
+
+    /**
+     * Reads UTF-8 text from an untrusted user-selected document stream with a strict byte cap
+     * to prevent OutOfMemoryError crashes on oversized files. Returns null if the file exceeds [maxBytes].
+     */
+    fun readUtf8Bounded(inputStream: InputStream, maxBytes: Int = MAX_IMPORT_FILE_BYTES): String? {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0
+        while (true) {
+            val read = inputStream.read(buf)
+            if (read < 0) break
+            total += read
+            if (total > maxBytes) return null
+            out.write(buf, 0, read)
+        }
+        return out.toString(Charsets.UTF_8.name())
+    }
 
     fun exportBookmarksHtml(bookmarks: List<BookmarkEntity>): String {
         val grouped = bookmarks.groupBy { it.folder.trim().ifBlank { "General" } }
@@ -152,14 +176,16 @@ object ImportExportHelper {
             val password = passIdx.takeIf { it in row.indices }?.let { row[it] }.orEmpty()
             if (password.isBlank()) continue
 
+            val candidateRaw = rawUrl.ifBlank { rawName }
+            if (candidateRaw.isBlank()) continue
             val originUrl = when {
-                rawUrl.startsWith("http://", ignoreCase = true) || rawUrl.startsWith("https://", ignoreCase = true) -> rawUrl
-                rawUrl.isNotBlank() -> "https://$rawUrl"
-                rawName.isNotBlank() -> "https://$rawName"
-                else -> continue
+                candidateRaw.startsWith("https://", ignoreCase = true) ||
+                    candidateRaw.startsWith("http://", ignoreCase = true) -> candidateRaw
+                nonWebSchemeRegex.containsMatchIn(candidateRaw) -> continue
+                else -> "https://$candidateRaw"
             }
-            val host = extractHost(originUrl).ifBlank { rawName.lowercase(Locale.ROOT) }
-            if (host.isBlank()) continue
+            val host = extractHost(originUrl)
+            if (host.isBlank() || (!validHostRegex.matches(host) && host != "localhost")) continue
 
             val dedupeKey = "${host.lowercase(Locale.ROOT)}|${username.lowercase(Locale.ROOT)}"
             if (seenKeys.add(dedupeKey)) {

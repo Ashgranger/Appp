@@ -63,6 +63,9 @@
         <meta-data
             android:name="google_analytics_automatic_screen_reporting_enabled"
             android:value="${firebaseAnalyticsCollectionEnabled}" />
+        <meta-data
+            android:name="android.max_aspect"
+            android:value="2.4" />
         <activity
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize|locale|layoutDirection|uiMode"

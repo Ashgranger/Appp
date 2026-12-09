@@ -33,6 +33,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Article
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkAdd
@@ -46,6 +47,7 @@ import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Feedback
 import androidx.compose.material.icons.filled.FindInPage
 import androidx.compose.material.icons.filled.Folder
@@ -57,21 +59,34 @@ import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MenuBook
+import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.PermMedia
+import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.SaveAlt
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Autorenew
+import androidx.compose.material.icons.filled.Bedtime
+import androidx.compose.material.icons.filled.Tab
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.UnfoldMore
+import androidx.compose.material.icons.filled.ViewAgenda
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.VolumeOff
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -168,10 +183,34 @@ fun BrowserToolsSheet(
     onOpenSettings: (SettingsSection) -> Unit,
     isWebVideoPlaying: Boolean = false,
     onEnterPictureInPicture: () -> Unit = {},
-    onToggleBackgroundAudio: () -> Unit = {}
+    onToggleBackgroundAudio: () -> Unit = {},
+    onOpenDevTools: () -> Unit = {},
+    onToggleEyeCareFilter: () -> Unit = {},
+    onDuplicateTab: () -> Unit = {},
+    onTogglePinTab: () -> Unit = {},
+    onSetAutoRefreshInterval: (Int) -> Unit = {},
+    activeUserScriptsCount: Int = 0,
+    onOpenUserScripts: () -> Unit = {},
+    onOpenQrShare: () -> Unit = {},
+    onCaptureSnapshot: () -> Unit = {},
+    onToggleMuteTab: () -> Unit = {},
+    onStartElementZapper: () -> Unit = {},
+    onOpenPageMedia: () -> Unit = {},
+    onSaveWebArchive: () -> Unit = {},
+    isWebMediaPlaying: Boolean = false,
+    onCycleMediaSpeed: () -> Unit = {},
+    isSplitScreenActive: Boolean = false,
+    onToggleSplitScreen: () -> Unit = {},
+    onOpenCommandPalette: () -> Unit = {},
+    activeSiteHasNote: Boolean = false,
+    onOpenSiteNotes: () -> Unit = {},
+    isAutoScrollActive: Boolean = false,
+    onToggleAutoScroll: () -> Unit = {},
+    onHibernateIdleTabs: () -> Unit = {}
 ) {
     var showBurnConfirm by remember { mutableStateOf(false) }
     var showCategoryPicker by remember { mutableStateOf(false) }
+    var showAutoRefreshPicker by remember { mutableStateOf(false) }
     val strings = LocalAppStrings.current
 
     ModalBottomSheet(
@@ -465,7 +504,7 @@ fun BrowserToolsSheet(
                 SheetMenuRow(
                     icon = Icons.Filled.Download,
                     label = strings.downloads,
-                    subtitle = if (activeDownloadCount > 0) "$activeDownloadCount active" else strings.downloadsSubtitle,
+                    subtitle = if (activeDownloadCount > 0) "$activeDownloadCount active" else null,
                     badgeCount = activeDownloadCount,
                     tag = "menu_downloads",
                     onClick = onOpenDownloads
@@ -474,7 +513,7 @@ fun BrowserToolsSheet(
                 SheetMenuRow(
                     icon = Icons.Filled.MenuBook,
                     label = strings.readingList,
-                    subtitle = if (unreadReadingListCount > 0) "$unreadReadingListCount • ${strings.readingListSubtitle}" else strings.readingListSubtitle,
+                    subtitle = if (unreadReadingListCount > 0) "$unreadReadingListCount" else null,
                     badgeCount = unreadReadingListCount,
                     tag = "menu_reading_list",
                     onClick = onOpenReadingList
@@ -492,11 +531,40 @@ fun BrowserToolsSheet(
             // 5. Grouped TOOLS Section
             MenuSectionLabel(strings.sectionTools)
             Column(modifier = Modifier.fillMaxWidth()) {
+                SheetMenuRow(
+                    icon = Icons.Filled.Bolt,
+                    label = "Command Palette",
+                    tag = "menu_command_palette",
+                    onClick = { onDismiss(); onOpenCommandPalette() }
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                SheetMenuRow(
+                    icon = Icons.Filled.ViewAgenda,
+                    label = if (isSplitScreenActive) "Exit Split Screen" else "Split Screen",
+                    subtitle = if (isSplitScreenActive) "Active" else null,
+                    tag = "menu_split_screen",
+                    onClick = { onDismiss(); onToggleSplitScreen() }
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                SheetMenuRow(
+                    icon = Icons.Filled.EditNote,
+                    label = "Site Notes",
+                    subtitle = if (activeSiteHasNote) "Saved" else null,
+                    tag = "menu_site_notes",
+                    onClick = { onDismiss(); onOpenSiteNotes() }
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                SheetMenuRow(
+                    icon = Icons.Filled.Memory,
+                    label = "Hibernate Idle Tabs",
+                    tag = "menu_hibernate_tabs",
+                    onClick = { onDismiss(); onHibernateIdleTabs() }
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
                 if (!tab.isStartPage) {
                     SheetMenuRow(
                         icon = if (isSavedInReadingList) Icons.Filled.BookmarkAdded else Icons.Filled.BookmarkAdd,
                         label = if (isSavedInReadingList) strings.updateOfflineCopy else strings.saveToReadingList,
-                        subtitle = strings.readingListSubtitle,
                         tag = "menu_save_reading_list",
                         onClick = { onSaveToReadingList(); onDismiss() }
                     )
@@ -504,11 +572,70 @@ fun BrowserToolsSheet(
                     SheetMenuRow(
                         icon = Icons.Filled.Tune,
                         label = strings.sitePermissions,
-                        subtitle = "Camera, Mic, Location, JS, Cookies & Autoplay",
                         tag = "menu_site_permissions",
                         onClick = onOpenSitePermissions
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                    SheetMenuRow(
+                        icon = if (tab.isMuted) Icons.Filled.VolumeUp else Icons.Filled.VolumeOff,
+                        label = if (tab.isMuted) "Unmute Tab" else "Mute Tab",
+                        tag = "menu_mute_tab",
+                        onClick = { onToggleMuteTab(); onDismiss() }
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                    SheetMenuRow(
+                        icon = Icons.Filled.QrCode2,
+                        label = "Share QR Code",
+                        tag = "menu_qr_share",
+                        onClick = { onDismiss(); onOpenQrShare() }
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                    SheetMenuRow(
+                        icon = Icons.Filled.PhotoCamera,
+                        label = "Page Snapshot",
+                        tag = "menu_page_snapshot",
+                        onClick = { onDismiss(); onCaptureSnapshot() }
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                    SheetMenuRow(
+                        icon = Icons.Filled.Block,
+                        label = "Block Element",
+                        tag = "menu_block_element",
+                        onClick = { onDismiss(); onStartElementZapper() }
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                    SheetMenuRow(
+                        icon = Icons.Filled.PermMedia,
+                        label = "Page Media",
+                        tag = "menu_page_media",
+                        onClick = { onDismiss(); onOpenPageMedia() }
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                    SheetMenuRow(
+                        icon = Icons.Filled.SaveAlt,
+                        label = "Save Offline (.mht)",
+                        tag = "menu_save_archive",
+                        onClick = { onDismiss(); onSaveWebArchive() }
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                    SheetMenuRow(
+                        icon = Icons.Filled.UnfoldMore,
+                        label = if (isAutoScrollActive) "Stop Auto-Scroll" else "Auto-Scroll",
+                        subtitle = if (isAutoScrollActive) "Active" else null,
+                        tag = "menu_auto_scroll",
+                        onClick = { onDismiss(); onToggleAutoScroll() }
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                    if (isWebMediaPlaying || isWebVideoPlaying) {
+                        SheetMenuRow(
+                            icon = Icons.Filled.Speed,
+                            label = "Playback Speed",
+                            subtitle = com.fevro.browser.engine.ElementZapperScripts.formatSpeedLabel(tab.mediaPlaybackRate),
+                            tag = "menu_playback_speed",
+                            onClick = onCycleMediaSpeed
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                    }
                     SheetMenuRow(
                         icon = Icons.Filled.Translate,
                         label = strings.translatePage,
@@ -527,7 +654,6 @@ fun BrowserToolsSheet(
                         SheetMenuRow(
                             icon = Icons.Filled.PictureInPictureAlt,
                             label = "Picture-in-Picture",
-                            subtitle = "Float current video in a mini window",
                             tag = "menu_enter_pip",
                             onClick = { onDismiss(); onEnterPictureInPicture() }
                         )
@@ -536,7 +662,7 @@ fun BrowserToolsSheet(
                     SheetMenuRow(
                         icon = Icons.Filled.Headphones,
                         label = "Background Audio",
-                        subtitle = if (preferences.backgroundAudioEnabled) "On • Keep video/audio playing when minimized" else "Off • Pause media in background",
+                        subtitle = if (preferences.backgroundAudioEnabled) "On" else "Off",
                         tag = "menu_toggle_background_audio",
                         onClick = onToggleBackgroundAudio
                     )
@@ -550,7 +676,53 @@ fun BrowserToolsSheet(
                     tag = "menu_tab_category",
                     onClick = { showCategoryPicker = true }
                 )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                SheetMenuRow(
+                    icon = Icons.Filled.PushPin,
+                    label = if (tab.isPinned) "Unpin Current Tab" else "Pin Current Tab",
+                    tag = "menu_pin_tab",
+                    onClick = { onTogglePinTab(); onDismiss() }
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                SheetMenuRow(
+                    icon = Icons.Filled.Tab,
+                    label = "Duplicate Tab",
+                    tag = "menu_duplicate_tab",
+                    onClick = { onDuplicateTab(); onDismiss() }
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                SheetMenuRow(
+                    icon = Icons.Filled.Bedtime,
+                    label = "Eye-Care Night Warmth",
+                    subtitle = if (preferences.eyeCareFilterEnabled) {
+                        "On (${preferences.eyeCareWarmthPercent}%)"
+                    } else {
+                        "Off"
+                    },
+                    tag = "menu_eye_care_toggle",
+                    onClick = onToggleEyeCareFilter
+                )
                 if (!tab.isStartPage) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                    val refreshSubtitle = when (tab.autoRefreshIntervalSec) {
+                        0 -> "Off"
+                        in 1..59 -> "Every ${tab.autoRefreshIntervalSec}s"
+                        else -> "Every ${tab.autoRefreshIntervalSec / 60}m"
+                    }
+                    SheetMenuRow(
+                        icon = Icons.Filled.Autorenew,
+                        label = "Auto-Refresh Page",
+                        subtitle = refreshSubtitle,
+                        tag = "menu_auto_refresh",
+                        onClick = { showAutoRefreshPicker = true }
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                    SheetMenuRow(
+                        icon = Icons.Filled.Terminal,
+                        label = "Developer Tools",
+                        tag = "menu_dev_tools",
+                        onClick = onOpenDevTools
+                    )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
                     SheetMenuRow(Icons.Filled.ContentCopy, strings.copyLinkAddress, onClick = { onCopyUrl(); onDismiss() })
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
@@ -560,9 +732,16 @@ fun BrowserToolsSheet(
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
                 SheetMenuRow(
+                    icon = Icons.Filled.Code,
+                    label = "Userscripts & Custom CSS",
+                    subtitle = if (activeUserScriptsCount > 0) "$activeUserScriptsCount active" else null,
+                    onClick = onOpenUserScripts,
+                    tag = "menu_userscripts"
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                SheetMenuRow(
                     icon = Icons.Filled.Palette,
                     label = strings.customization,
-                    subtitle = strings.customizationSubtitle,
                     onClick = onOpenCustomization,
                     tag = "menu_customization"
                 )
@@ -570,7 +749,6 @@ fun BrowserToolsSheet(
                 SheetMenuRow(
                     icon = Icons.Filled.Settings,
                     label = strings.settings,
-                    subtitle = strings.settingsSubtitle,
                     onClick = { onOpenSettings(SettingsSection.GENERAL) },
                     tag = "menu_settings"
                 )
@@ -602,6 +780,75 @@ fun BrowserToolsSheet(
                 }
             }
         }
+    }
+
+    if (showAutoRefreshPicker) {
+        val options = listOf(
+            0 to "Off",
+            15 to "Every 15 seconds",
+            30 to "Every 30 seconds",
+            60 to "Every 1 minute",
+            300 to "Every 5 minutes"
+        )
+        AlertDialog(
+            onDismissRequest = { showAutoRefreshPicker = false },
+            icon = {
+                Icon(
+                    imageVector = Icons.Filled.Autorenew,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            },
+            title = { Text("Auto-Refresh Page") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    options.forEach { (sec, label) ->
+                        val selected = tab.autoRefreshIntervalSec == sec
+                        Surface(
+                            onClick = {
+                                onSetAutoRefreshInterval(sec)
+                                showAutoRefreshPicker = false
+                                onDismiss()
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (selected) MaterialTheme.colorScheme.primaryContainer
+                            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("auto_refresh_option_$sec")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                    ),
+                                    color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
+                                    else MaterialTheme.colorScheme.onSurface
+                                )
+                                if (selected) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Check,
+                                        contentDescription = "Selected",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showAutoRefreshPicker = false }) { Text("Close") }
+            }
+        )
     }
 
     if (showBurnConfirm) {
@@ -824,6 +1071,7 @@ fun SwiftShieldPanelSheet(
     onApplyPrivacyLevel: (com.fevro.browser.data.PrivacyLevel) -> Unit = {},
     onOpenSitePermissions: () -> Unit = {},
     onOpenTrackerInspector: () -> Unit = {},
+    onStartElementZapper: () -> Unit = {},
     onReloadSite: () -> Unit = {},
     onClearSiteData: () -> Unit,
     onOpenFilterSettings: () -> Unit
@@ -1309,22 +1557,49 @@ fun SwiftShieldPanelSheet(
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(20.dp)
                         )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Site Permissions",
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
-                            )
-                            Text(
-                                text = "JavaScript, Popups, Cookies, Autoplay, Camera, Mic & Location",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
+                        Text(
+                            text = "Site Permissions",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            modifier = Modifier.weight(1f)
+                        )
                         Icon(
                             imageVector = Icons.Filled.ChevronRight,
                             contentDescription = "Open Site Permissions",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                Surface(
+                    onClick = { onDismiss(); onStartElementZapper() },
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+                    color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("shield_block_element")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Block,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = "Block Element",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            modifier = Modifier.weight(1f)
+                        )
+                        Icon(
+                            imageVector = Icons.Filled.ChevronRight,
+                            contentDescription = "Block Element",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
                             modifier = Modifier.size(18.dp)
                         )

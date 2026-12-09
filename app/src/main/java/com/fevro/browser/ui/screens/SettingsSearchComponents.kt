@@ -79,6 +79,8 @@ internal fun buildSearchableSettings(
     onOpenAddSearchEngineDialog: () -> Unit,
     onOpenPasswordVault: () -> Unit,
     onOpenFeedback: () -> Unit,
+    onOpenUserScripts: () -> Unit = {},
+    activeUserScriptsCount: Int = 0,
     onOpenCrashReports: () -> Unit = {},
     onReplayOnboarding: () -> Unit = {},
     onClearCacheOnly: () -> Unit,
@@ -91,6 +93,8 @@ internal fun buildSearchableSettings(
     onOpenDownloads: () -> Unit,
     onRequestResetSitePermissions: () -> Unit,
     onRequestResetAllSettings: () -> Unit,
+    onExportSettingsBackup: () -> Unit = {},
+    onImportSettingsBackup: () -> Unit = {},
     onJumpToSection: (SettingsSection) -> Unit
 ): List<SettingsSearchResult> {
     val activeEngineName = searchEngines
@@ -108,7 +112,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Action(
             id = "app_language",
             title = strings.appLanguageTitle,
-            subtitle = strings.appLanguageSubtitle,
+            subtitle = "",
             section = SettingsSection.GENERAL,
             keywords = "language locale translation hindi spanish french arabic german japanese chinese rtl",
             badgeText = if (selectedLanguage == AppLanguage.SYSTEM) "AUTO" else selectedLanguage.nativeName,
@@ -117,7 +121,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Toggle(
             id = "use_system_theme",
             title = "Use System Theme",
-            subtitle = "Automatically match your device light or dark mode",
+            subtitle = "",
             section = SettingsSection.GENERAL,
             keywords = "theme dark light system amoled night appearance mode",
             checked = preferences.themeMode == ThemeMode.SYSTEM,
@@ -128,7 +132,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Action(
             id = "dark_web_pages",
             title = "Dark Web Pages",
-            subtitle = "Algorithmic dark mode for websites (Off, Auto, or Always)",
+            subtitle = "",
             section = SettingsSection.GENERAL,
             keywords = "dark mode webpage algorithmic darkening night reading theme",
             badgeText = darkWebLabel,
@@ -137,7 +141,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Toggle(
             id = "force_dark_mode",
             title = "Force Dark Mode",
-            subtitle = "Force all websites into dark theme regardless of their own CSS",
+            subtitle = "",
             section = SettingsSection.GENERAL,
             keywords = "force dark css override webview setForceDark night mode invert",
             checked = preferences.forceDarkWebPages,
@@ -157,7 +161,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Action(
             id = "wallpaper_and_theme",
             title = "Start Page Wallpaper & Theme",
-            subtitle = "Active: ${preferences.startPageWallpaper.label} • ${preferences.themeMode.label}",
+            subtitle = "${preferences.startPageWallpaper.label} • ${preferences.themeMode.label}",
             section = SettingsSection.GENERAL,
             keywords = "wallpaper background theme accent color customization start page omnibox layout",
             onClick = onOpenCustomization
@@ -165,7 +169,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Action(
             id = "default_browser",
             title = if (isDefaultBrowser) strings.isDefaultBrowserTitle else strings.setDefaultBrowserTitle,
-            subtitle = if (isDefaultBrowser) strings.isDefaultBrowserSubtitle else strings.setDefaultBrowserSubtitle,
+            subtitle = "",
             section = SettingsSection.GENERAL,
             keywords = "default browser system links open handler",
             badgeText = if (isDefaultBrowser) "Active" else "Set",
@@ -174,7 +178,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Action(
             id = "search_engine",
             title = strings.searchEngineSection,
-            subtitle = "Active search engine: $activeEngineName",
+            subtitle = "",
             section = SettingsSection.GENERAL,
             keywords = "search engine google duckduckgo brave bing startpage ecosia yahoo custom",
             badgeText = activeEngineName,
@@ -183,7 +187,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Action(
             id = "add_custom_search_engine",
             title = "Add Custom Search Engine",
-            subtitle = "Configure a custom search URL template with {query}",
+            subtitle = "",
             section = SettingsSection.GENERAL,
             keywords = "custom search engine url template kagi",
             onClick = onOpenAddSearchEngineDialog
@@ -191,16 +195,79 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Toggle(
             id = "live_search_suggestions",
             title = strings.liveSearchSuggestions,
-            subtitle = "Real-time autocomplete from your selected search engine (paused in Incognito)",
+            subtitle = "",
             section = SettingsSection.GENERAL,
             keywords = "search suggestions autocomplete omnibox predictions",
             checked = preferences.searchSuggestionsEnabled,
             onCheckedChange = { v -> onUpdatePreferences { it.copy(searchSuggestionsEnabled = v) } }
         ),
         SettingsSearchResult.Toggle(
+            id = "search_bangs",
+            title = "Omnibox Search Bangs (!g, !gh, !w, !yt, !rd)",
+            subtitle = "",
+            section = SettingsSection.GENERAL,
+            keywords = "bangs shortcuts !g !gh !w !yt !rd !ddg !so !mdn omnibox search quick",
+            checked = preferences.searchBangsEnabled,
+            onCheckedChange = { v -> onUpdatePreferences { it.copy(searchBangsEnabled = v) } }
+        ),
+        SettingsSearchResult.Toggle(
+            id = "quick_scroll_buttons",
+            title = "Quick-Scroll Buttons",
+            subtitle = "",
+            section = SettingsSection.GENERAL,
+            keywords = "scroll top bottom edge quick buttons navigation",
+            checked = preferences.quickScrollButtonsEnabled,
+            onCheckedChange = { v -> onUpdatePreferences { it.copy(quickScrollButtonsEnabled = v) } }
+        ),
+        SettingsSearchResult.Toggle(
+            id = "volume_key_scroll",
+            title = "Volume-Key Page Scroll",
+            subtitle = "",
+            section = SettingsSection.GENERAL,
+            keywords = "volume buttons keys hardware page scroll reading navigation",
+            checked = preferences.volumeKeyScrollEnabled,
+            onCheckedChange = { v -> onUpdatePreferences { it.copy(volumeKeyScrollEnabled = v) } }
+        ),
+        SettingsSearchResult.Toggle(
+            id = "eye_care_warmth",
+            title = "Eye-Care Night Warmth Filter",
+            subtitle = "${preferences.eyeCareWarmthPercent}%",
+            section = SettingsSection.GENERAL,
+            keywords = "eye care night shift blue light warmth amber filter reading comfort bedtime",
+            checked = preferences.eyeCareFilterEnabled,
+            onCheckedChange = { v -> onUpdatePreferences { it.copy(eyeCareFilterEnabled = v) } }
+        ),
+        SettingsSearchResult.Toggle(
+            id = "bionic_reading",
+            title = "Bionic Focus Reading",
+            subtitle = "",
+            section = SettingsSection.GENERAL,
+            keywords = "bionic reading reader focus speed bold typography article",
+            checked = preferences.readerBionicReadingEnabled,
+            onCheckedChange = { v -> onUpdatePreferences { it.copy(readerBionicReadingEnabled = v) } }
+        ),
+        SettingsSearchResult.Toggle(
+            id = "keep_screen_on_reader",
+            title = "Keep Screen On in Reader Mode",
+            subtitle = "",
+            section = SettingsSection.GENERAL,
+            keywords = "keep screen on awake sleep dim reader article",
+            checked = preferences.keepScreenOnInReader,
+            onCheckedChange = { v -> onUpdatePreferences { it.copy(keepScreenOnInReader = v) } }
+        ),
+        SettingsSearchResult.Action(
+            id = "tab_open_position",
+            title = "New Tab Placement",
+            subtitle = "",
+            section = SettingsSection.GENERAL,
+            keywords = "tab open position placement next to current end of list order",
+            badgeText = preferences.tabOpenPosition.label,
+            onClick = { onJumpToSection(SettingsSection.GENERAL) }
+        ),
+        SettingsSearchResult.Toggle(
             id = "default_desktop_mode",
             title = strings.requestDesktopByDefault,
-            subtitle = "Open new tabs with full desktop viewport and User-Agent",
+            subtitle = "",
             section = SettingsSection.GENERAL,
             keywords = "desktop site mode viewport pc web",
             checked = preferences.defaultDesktopMode,
@@ -209,7 +276,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Action(
             id = "default_text_zoom",
             title = strings.defaultPageTextZoom,
-            subtitle = "Adjust default webpage font and text scaling (50%–200%)",
+            subtitle = "",
             section = SettingsSection.GENERAL,
             keywords = "zoom text font size scale accessibility reading",
             badgeText = "${preferences.defaultTextZoomPercent}%",
@@ -218,7 +285,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Action(
             id = "startup_behavior",
             title = "On Startup",
-            subtitle = "Active: ${preferences.startupBehavior.label}",
+            subtitle = "",
             section = SettingsSection.GENERAL,
             keywords = "startup open launch restore tabs start page continue",
             badgeText = preferences.startupBehavior.label,
@@ -227,7 +294,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Toggle(
             id = "open_links_background",
             title = "Open New Links in Background",
-            subtitle = "Stay on the current tab when opening links in a new tab",
+            subtitle = "",
             section = SettingsSection.GENERAL,
             keywords = "tabs links background open new tab",
             checked = preferences.openLinksInBackground,
@@ -236,7 +303,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Toggle(
             id = "confirm_close_all_tabs",
             title = "Confirm Before Closing All Tabs",
-            subtitle = "Ask before clearing all open tabs in the tab switcher",
+            subtitle = "",
             section = SettingsSection.GENERAL,
             keywords = "tabs close all confirmation switcher prompt",
             checked = preferences.confirmCloseAllTabs,
@@ -245,7 +312,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Toggle(
             id = "form_autofill",
             title = "Form Autofill",
-            subtitle = "Remember form inputs on trusted websites (disabled in Incognito)",
+            subtitle = "",
             section = SettingsSection.GENERAL,
             keywords = "autofill form input remember address",
             checked = preferences.saveFormAutofill,
@@ -254,7 +321,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Toggle(
             id = "password_manager",
             title = "Enable Password Manager & Auto-Fill",
-            subtitle = "Encrypted locally with AES-256-GCM (never leaves device)",
+            subtitle = "",
             section = SettingsSection.GENERAL,
             keywords = "password vault login credentials autofill encryption aes",
             checked = preferences.passwordManagerEnabled,
@@ -263,7 +330,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Toggle(
             id = "offer_save_passwords",
             title = "Offer to Save Passwords",
-            subtitle = "Prompt to save login credentials when signing into HTTPS sites",
+            subtitle = "",
             section = SettingsSection.GENERAL,
             keywords = "password save prompt login credentials",
             checked = preferences.autoPromptSavePasswords,
@@ -272,7 +339,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Action(
             id = "open_password_vault",
             title = "Open Password Vault",
-            subtitle = "View and manage locally encrypted site logins",
+            subtitle = "",
             section = SettingsSection.GENERAL,
             keywords = "password vault saved logins credentials",
             badgeText = "${diagnostics.savedPasswordsCount} saved",
@@ -281,7 +348,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Action(
             id = "send_feedback",
             title = "Send Quick Feedback",
-            subtitle = "Share bug reports or feature suggestions",
+            subtitle = "",
             section = SettingsSection.GENERAL,
             keywords = "feedback support report bug contact",
             onClick = onOpenFeedback
@@ -291,7 +358,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Toggle(
             id = "turbo_mode",
             title = "Turbo Speed Mode",
-            subtitle = "Strips heavy ad iframes, prioritizes core scripts, and optimizes page loading",
+            subtitle = "",
             section = SettingsSection.ENGINE,
             keywords = "turbo speed fast performance optimize engine iframe",
             checked = preferences.turboModeEnabled,
@@ -300,7 +367,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Toggle(
             id = "css_perf",
             title = "CSS & Layout Acceleration",
-            subtitle = "Injects content-visibility: auto hints to accelerate long-page painting",
+            subtitle = "",
             section = SettingsSection.ENGINE,
             keywords = "css layout acceleration rendering paint scroll speed",
             checked = preferences.cssPerfOptimizationEnabled,
@@ -309,7 +376,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Toggle(
             id = "block_autoplay",
             title = "Block Automatic Media Playback",
-            subtitle = "Require tap gesture before videos or audio can start playing",
+            subtitle = "",
             section = SettingsSection.ENGINE,
             keywords = "autoplay video audio media sound mute playback",
             checked = preferences.requireUserGestureForMedia,
@@ -318,7 +385,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Action(
             id = "image_loading_policy",
             title = "Image Loading Policy",
-            subtitle = "Active: ${preferences.imageLoadingPolicy.label}",
+            subtitle = "",
             section = SettingsSection.ENGINE,
             keywords = "images data saver block pictures lazy load bandwidth",
             badgeText = preferences.imageLoadingPolicy.label,
@@ -327,7 +394,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Action(
             id = "web_cache_mode",
             title = "HTTP & WebView Cache Policy",
-            subtitle = "Active: ${preferences.webCacheMode.label}",
+            subtitle = "",
             section = SettingsSection.ENGINE,
             keywords = "cache http offline network storage speed",
             badgeText = preferences.webCacheMode.label,
@@ -336,17 +403,26 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Action(
             id = "clear_cache_only",
             title = "Clear Web Cache Only (Keep Logins)",
-            subtitle = "Free temporary cached files while keeping cookies and signed-in sessions",
+            subtitle = "",
             section = SettingsSection.ENGINE,
             keywords = "clear cache clean storage temporary files",
             onClick = onClearCacheOnly
+        ),
+        SettingsSearchResult.Action(
+            id = "user_agent_profile",
+            title = "User-Agent Profile",
+            subtitle = "",
+            section = SettingsSection.ENGINE,
+            keywords = "user agent ua spoof chrome desktop windows macos linux safari iphone custom",
+            badgeText = preferences.userAgentProfile.label,
+            onClick = { onJumpToSection(SettingsSection.ENGINE) }
         ),
 
         // --- SHIELD & PRIVACY ---
         SettingsSearchResult.Toggle(
             id = "shield_global",
             title = "Enable Fevro Shield Globally",
-            subtitle = "${diagnostics.activeFilterRules} active host blocking rules in memory",
+            subtitle = "${diagnostics.activeFilterRules} rules",
             section = SettingsSection.SHIELD,
             keywords = "adblock ad blocker shield tracker privacy filter",
             checked = preferences.shieldEnabledGlobally,
@@ -355,7 +431,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Toggle(
             id = "cosmetic_blocking",
             title = "Cosmetic Ad Hiding & Slot Collapse",
-            subtitle = "Hide leftover ad containers, sponsored cards, and collapse empty gaps",
+            subtitle = "",
             section = SettingsSection.SHIELD,
             keywords = "cosmetic ads banners sponsored hide collapse",
             checked = preferences.cosmeticBlockingEnabled,
@@ -364,7 +440,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Toggle(
             id = "strip_tracking_params",
             title = "Strip URL Tracking Parameters",
-            subtitle = "Clean utm_*, fbclid, gclid, and referral tags from navigated links",
+            subtitle = "",
             section = SettingsSection.SHIELD,
             keywords = "utm fbclid gclid tracking url strip clean referral privacy",
             checked = preferences.stripTrackingParamsEnabled,
@@ -373,7 +449,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Toggle(
             id = "block_popups",
             title = "Block Popups & Ad Redirects",
-            subtitle = "Stop background popunder windows and click-hijack redirects",
+            subtitle = "",
             section = SettingsSection.SHIELD,
             keywords = "popup popunder redirect hijack window adblock",
             checked = preferences.blockPopupsAndRedirects,
@@ -382,7 +458,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Toggle(
             id = "block_ads_category",
             title = "Block Ads",
-            subtitle = "Block advertising networks and ad scripts",
+            subtitle = "",
             section = SettingsSection.SHIELD,
             keywords = "ads category adblock shield",
             checked = preferences.blockAds,
@@ -391,7 +467,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Toggle(
             id = "block_trackers_category",
             title = "Block Trackers",
-            subtitle = "Block analytics and behavioral tracking domains",
+            subtitle = "",
             section = SettingsSection.SHIELD,
             keywords = "trackers analytics telemetry shield privacy",
             checked = preferences.blockTrackers,
@@ -400,7 +476,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Toggle(
             id = "block_social_category",
             title = "Block Social Widgets",
-            subtitle = "Block embedded social media trackers and buttons",
+            subtitle = "",
             section = SettingsSection.SHIELD,
             keywords = "social facebook twitter widgets trackers",
             checked = preferences.blockSocial,
@@ -409,7 +485,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Toggle(
             id = "block_annoyances_category",
             title = "Block Cookie Banners & Annoyances",
-            subtitle = "Hide cookie consent popups and newsletter overlays",
+            subtitle = "",
             section = SettingsSection.SHIELD,
             keywords = "banners annoyances cookie popups consent overlays",
             checked = preferences.blockAnnoyances,
@@ -418,7 +494,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Action(
             id = "filter_subscriptions",
             title = "Update Filter Subscriptions",
-            subtitle = "Refresh ad & tracker blocking lists now",
+            subtitle = "",
             section = SettingsSection.SHIELD,
             keywords = "filter list easylist subscription update rules",
             onClick = onUpdateFilterListsNow
@@ -426,7 +502,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Action(
             id = "add_filter_url",
             title = "Add Custom Filter List URL",
-            subtitle = "Subscribe to an EasyList or Hosts blocking URL",
+            subtitle = "",
             section = SettingsSection.SHIELD,
             keywords = "filter list url subscribe hosts easylist custom",
             onClick = onOpenAddFilterSubDialog
@@ -434,7 +510,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Action(
             id = "whitelisted_sites",
             title = "Whitelisted Sites",
-            subtitle = "Disable ad blocking for specific trusted domains",
+            subtitle = "",
             section = SettingsSection.SHIELD,
             keywords = "whitelist allowlist trusted sites disable ad blocker exception pause domain",
             badgeText = if (allowlistedHostsCount > 0) "$allowlistedHostsCount sites" else "Manage",
@@ -443,7 +519,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Action(
             id = "add_whitelisted_site",
             title = "Add Whitelisted Site",
-            subtitle = "Allow ads on a specific trusted domain",
+            subtitle = "",
             section = SettingsSection.SHIELD,
             keywords = "add whitelist allowlist trusted domain disable adblock",
             onClick = onOpenAddWhitelistDialog
@@ -451,7 +527,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Action(
             id = "add_custom_block_domain",
             title = "Add Custom Blocked Domain",
-            subtitle = "Manually block a specific domain across all tabs",
+            subtitle = "",
             section = SettingsSection.SHIELD,
             keywords = "block domain custom rule blacklist host",
             onClick = onOpenAddBlockRuleDialog
@@ -459,7 +535,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Action(
             id = "secure_dns",
             title = "Secure DNS (DNS-over-HTTPS)",
-            subtitle = "Active: ${preferences.secureDnsProvider.label}",
+            subtitle = "",
             section = SettingsSection.SHIELD,
             keywords = "dns doh cloudflare quad9 adguard nextdns google encrypted private dns",
             badgeText = preferences.secureDnsProvider.label,
@@ -468,7 +544,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Toggle(
             id = "safe_browsing",
             title = "Safe Browsing Warnings",
-            subtitle = "On-device phishing, homograph & crypto-drainer checks, plus WebView Safe Browsing when supported",
+            subtitle = "",
             section = SettingsSection.SHIELD,
             keywords = "safe browsing phishing malware crypto wallet drainer warning security",
             checked = preferences.safeBrowsingWarningsEnabled,
@@ -477,7 +553,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Toggle(
             id = "swipe_up_url_tabs",
             title = "Swipe Up on URL Bar for Tabs",
-            subtitle = "Swipe up from the address bar to open the Tab Switcher",
+            subtitle = "",
             section = SettingsSection.GENERAL,
             keywords = "gesture swipe up url address bar tab switcher navigation",
             checked = preferences.swipeUpUrlBarForTabs,
@@ -486,15 +562,15 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Action(
             id = "toolbar_quick_actions",
             title = "Toolbar Quick Action Shortcuts",
-            subtitle = "Active: ${preferences.toolbarQuickAction1.label}, ${preferences.toolbarQuickAction2.label}",
+            subtitle = "${preferences.toolbarQuickAction1.label}, ${preferences.toolbarQuickAction2.label}",
             section = SettingsSection.GENERAL,
-            keywords = "toolbar shortcut button quick action reader share translate burn new tab bottom bar",
+            keywords = "toolbar shortcut button quick action reader share translate burn new tab qr screenshot bottom bar",
             onClick = { onOpenCustomization() }
         ),
         SettingsSearchResult.Toggle(
             id = "https_only",
             title = "HTTPS-Only Mode",
-            subtitle = "Automatically upgrade insecure HTTP links to encrypted HTTPS",
+            subtitle = "",
             section = SettingsSection.SHIELD,
             keywords = "https http upgrade ssl tls encryption security",
             checked = preferences.httpsOnlyMode,
@@ -503,7 +579,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Toggle(
             id = "block_third_party_cookies",
             title = "Block Third-Party Cookies",
-            subtitle = "Prevent cross-site tracking cookies across domains",
+            subtitle = "",
             section = SettingsSection.SHIELD,
             keywords = "cookies third party cross site tracking privacy",
             checked = preferences.blockThirdPartyCookies,
@@ -512,7 +588,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Toggle(
             id = "send_dnt",
             title = "Send Do Not Track (DNT: 1)",
-            subtitle = "Include DNT request header and navigator.doNotTrack signal",
+            subtitle = "",
             section = SettingsSection.SHIELD,
             keywords = "dnt do not track header privacy",
             checked = preferences.sendDoNotTrack,
@@ -521,7 +597,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Toggle(
             id = "send_gpc",
             title = "Send Global Privacy Control (Sec-GPC: 1)",
-            subtitle = "Opt out of personal data sale/sharing via Sec-GPC header and DOM signal",
+            subtitle = "",
             section = SettingsSection.SHIELD,
             keywords = "gpc global privacy control header opt out",
             checked = preferences.sendGlobalPrivacyControl,
@@ -530,7 +606,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Toggle(
             id = "webrtc_protection",
             title = "WebRTC IP Leak Protection",
-            subtitle = "Restrict WebRTC ICE transport to prevent local IP address exposure",
+            subtitle = "",
             section = SettingsSection.SHIELD,
             keywords = "webrtc ip leak vpn privacy protection",
             checked = preferences.enableWebRtcProtection,
@@ -539,16 +615,25 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Toggle(
             id = "anti_fingerprinting",
             title = "Anti-Fingerprinting Protection",
-            subtitle = "Standardize hardware concurrency and memory signals against trackers",
+            subtitle = "",
             section = SettingsSection.SHIELD,
             keywords = "fingerprint anti fingerprinting privacy canvas hardware",
             checked = preferences.enableAntiFingerprinting,
             onCheckedChange = { v -> onUpdatePreferences { it.copy(enableAntiFingerprinting = v) } }
         ),
         SettingsSearchResult.Toggle(
+            id = "block_incognito_screenshots",
+            title = "Block Incognito Screenshots",
+            subtitle = "",
+            section = SettingsSection.SHIELD,
+            keywords = "incognito private screenshot screen record flag secure privacy lock",
+            checked = preferences.blockIncognitoScreenshots,
+            onCheckedChange = { v -> onUpdatePreferences { it.copy(blockIncognitoScreenshots = v) } }
+        ),
+        SettingsSearchResult.Toggle(
             id = "clear_history_on_exit",
             title = "Clear History on Exit",
-            subtitle = "Automatically wipe local browsing history when leaving Fevro",
+            subtitle = "",
             section = SettingsSection.SHIELD,
             keywords = "clear history exit close cleanup auto delete",
             checked = preferences.clearHistoryOnExit,
@@ -557,7 +642,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Toggle(
             id = "clear_cache_on_exit",
             title = "Clear Cache on Exit",
-            subtitle = "Automatically purge cached web files when closing the app",
+            subtitle = "",
             section = SettingsSection.SHIELD,
             keywords = "clear cache exit close cleanup auto delete",
             checked = preferences.clearCacheOnExit,
@@ -566,7 +651,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Toggle(
             id = "clear_cookies_on_exit",
             title = "Clear Cookies & Site Storage on Exit",
-            subtitle = "Sign out of websites and clear cookies whenever you close Fevro",
+            subtitle = "",
             section = SettingsSection.SHIELD,
             keywords = "clear cookies storage exit close logout cleanup",
             checked = preferences.clearCookiesOnExit,
@@ -575,7 +660,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Action(
             id = "clear_all_browsing_data",
             title = "Clear All History, Cache & Cookies",
-            subtitle = "Permanently wipe local browsing history, web cache, and site cookies",
+            subtitle = "",
             section = SettingsSection.SHIELD,
             keywords = "clear data delete history cache cookies wipe reset",
             onClick = onRequestClearAllData
@@ -585,7 +670,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Action(
             id = "open_downloads_manager",
             title = "Open Downloads Manager",
-            subtitle = "View, filter, pause, resume, and open downloaded files",
+            subtitle = "",
             section = SettingsSection.DOWNLOADS,
             keywords = "downloads manager files pause resume storage",
             badgeText = "${diagnostics.downloadsCount} files",
@@ -594,7 +679,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Toggle(
             id = "download_wifi_only",
             title = "Download on Wi-Fi Only",
-            subtitle = "Pause new downloads automatically when connected on cellular data",
+            subtitle = "",
             section = SettingsSection.DOWNLOADS,
             keywords = "download wifi cellular mobile data pause network",
             checked = preferences.downloadWifiOnly,
@@ -603,7 +688,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Toggle(
             id = "ask_before_downloading",
             title = "Ask Before Downloading",
-            subtitle = "Show file name, host, and type confirmation before starting webpage downloads",
+            subtitle = "",
             section = SettingsSection.DOWNLOADS,
             keywords = "download confirm ask prompt file",
             checked = preferences.askBeforeDownloading,
@@ -612,7 +697,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Toggle(
             id = "auto_retry_downloads",
             title = "Auto-Retry Failed Transfers",
-            subtitle = "Automatically retry interrupted network downloads before marking failed",
+            subtitle = "",
             section = SettingsSection.DOWNLOADS,
             keywords = "download retry resume network failed",
             checked = preferences.autoRetryDownloads,
@@ -621,7 +706,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Action(
             id = "max_concurrent_downloads",
             title = "Max Concurrent Downloads",
-            subtitle = "Control how many files download simultaneously (1–5)",
+            subtitle = "",
             section = SettingsSection.DOWNLOADS,
             keywords = "concurrent parallel simultaneous queue downloads speed",
             badgeText = "${preferences.maxConcurrentDownloads}",
@@ -629,10 +714,19 @@ internal fun buildSearchableSettings(
         ),
 
         // --- ADVANCED ---
+        SettingsSearchResult.Action(
+            id = "userscripts_css",
+            title = "Userscripts & Custom CSS",
+            subtitle = "",
+            section = SettingsSection.ADVANCED,
+            keywords = "userscripts custom css javascript inject style rules tampermonkey script",
+            badgeText = if (activeUserScriptsCount > 0) "$activeUserScriptsCount active" else null,
+            onClick = onOpenUserScripts
+        ),
         SettingsSearchResult.Toggle(
             id = "enable_javascript",
             title = "Enable JavaScript",
-            subtitle = "Turn off for strict static reading and maximum hardening",
+            subtitle = "",
             section = SettingsSection.ADVANCED,
             keywords = "javascript js scripting web platform security",
             checked = preferences.javaScriptEnabled,
@@ -641,7 +735,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Toggle(
             id = "dom_storage",
             title = "DOM Storage (LocalStorage & IndexedDB)",
-            subtitle = "Allow websites to store local app state in normal tabs",
+            subtitle = "",
             section = SettingsSection.ADVANCED,
             keywords = "dom localstorage indexeddb storage database web",
             checked = preferences.domStorageEnabled,
@@ -650,7 +744,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Toggle(
             id = "allow_geolocation",
             title = "Allow Geolocation Requests Globally",
-            subtitle = "When off, all site location requests are automatically denied without prompting",
+            subtitle = "",
             section = SettingsSection.ADVANCED,
             keywords = "location gps geolocation permission privacy",
             checked = preferences.allowGeolocationGlobally,
@@ -659,7 +753,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Toggle(
             id = "pinch_to_zoom",
             title = "Pinch-to-Zoom Web Pages",
-            subtitle = "Enable smooth multi-touch zoom gestures across websites",
+            subtitle = "",
             section = SettingsSection.ADVANCED,
             keywords = "pinch zoom gesture touch accessibility",
             checked = preferences.supportPinchZoom,
@@ -668,7 +762,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Toggle(
             id = "force_enable_zoom",
             title = "Force Enable Zoom on All Sites",
-            subtitle = "Override restrictive mobile viewport tags (user-scalable=no) for accessibility",
+            subtitle = "",
             section = SettingsSection.ADVANCED,
             keywords = "force zoom accessibility viewport scalable",
             checked = preferences.forceEnableZoom,
@@ -677,7 +771,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Toggle(
             id = "hardware_acceleration",
             title = "Hardware GPU Acceleration",
-            subtitle = "Use GPU compositing for smooth scrolling and video playback",
+            subtitle = "",
             section = SettingsSection.ADVANCED,
             keywords = "hardware gpu acceleration rendering graphics performance",
             checked = preferences.hardwareAcceleration,
@@ -686,7 +780,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Toggle(
             id = "open_external_apps",
             title = "Open Links in External Apps",
-            subtitle = "Allow mailto:, tel:, maps, and verified app deep links to launch installed apps",
+            subtitle = "",
             section = SettingsSection.ADVANCED,
             keywords = "external apps deep links intent mailto maps youtube",
             checked = preferences.openLinksInExternalApps,
@@ -695,7 +789,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Action(
             id = "mixed_content_policy",
             title = "Transport & Mixed Content Security",
-            subtitle = "Active: ${preferences.mixedContentPolicy.label}",
+            subtitle = "",
             section = SettingsSection.ADVANCED,
             keywords = "mixed content http https insecure security transport",
             badgeText = preferences.mixedContentPolicy.label,
@@ -704,7 +798,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Toggle(
             id = "webview_debugging",
             title = "Remote WebView Debugging (USB)",
-            subtitle = "Expose active tabs to Chrome DevTools (chrome://inspect) over ADB",
+            subtitle = "",
             section = SettingsSection.ADVANCED,
             keywords = "debug devtools inspect usb adb developer webview",
             checked = preferences.webViewDebuggingEnabled,
@@ -713,11 +807,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Action(
             id = "crash_reports",
             title = "Crash Reports & Diagnostics",
-            subtitle = if (diagnostics.crashReportsCount > 0) {
-                "${diagnostics.crashReportsCount} saved report(s) • Inspect, share, or send"
-            } else {
-                "View crash logs, capture diagnostics, and configure automatic reporting"
-            },
+            subtitle = "",
             section = SettingsSection.ADVANCED,
             keywords = "crash report bug error stacktrace log anr renderer diagnostic freeze",
             badgeText = if (diagnostics.crashReportsCount > 0) "${diagnostics.crashReportsCount}" else null,
@@ -726,7 +816,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Toggle(
             id = "crash_reporting_enabled",
             title = "Capture Crash Reports",
-            subtitle = "Record privacy-redacted app and WebView renderer crashes locally",
+            subtitle = "",
             section = SettingsSection.ADVANCED,
             keywords = "crash report capture error log stability diagnostics",
             checked = preferences.crashReportingEnabled,
@@ -735,7 +825,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Action(
             id = "reset_site_permissions",
             title = "Reset Per-Site Permission Overrides",
-            subtitle = "${diagnostics.sitePermissionOverridesCount} site(s) with custom Camera, Mic, JS, Cookie, or Location rules",
+            subtitle = "",
             section = SettingsSection.ADVANCED,
             keywords = "site permissions camera mic microphone location reset overrides",
             badgeText = "${diagnostics.sitePermissionOverridesCount}",
@@ -744,7 +834,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Toggle(
             id = "background_audio_playback",
             title = "Background Media Playback",
-            subtitle = "Keep audio and videos playing when Fevro is minimized or screen is off",
+            subtitle = "",
             section = SettingsSection.ADVANCED,
             keywords = "background audio video pip picture in picture media music playback",
             checked = preferences.backgroundAudioEnabled,
@@ -753,7 +843,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Action(
             id = "tabs_and_gestures_auto_archive",
             title = "Tabs & Gestures (Auto-Archive & Swipe)",
-            subtitle = "Auto-archive: ${preferences.tabAutoArchivePeriod.label} • Bar: ${preferences.omniboxPosition.label}",
+            subtitle = "${preferences.tabAutoArchivePeriod.label} • ${preferences.omniboxPosition.label}",
             section = SettingsSection.GENERAL,
             keywords = "tabs gestures auto archive inactive duplicates swipe one handed bottom bar",
             badgeText = preferences.tabAutoArchivePeriod.label,
@@ -762,7 +852,7 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Action(
             id = "replay_onboarding",
             title = "Replay Quick Setup Guide",
-            subtitle = "Revisit default browser, search engine, and one-handed bar layout",
+            subtitle = "",
             section = SettingsSection.ADVANCED,
             keywords = "onboarding setup guide welcome wizard default browser layout",
             onClick = onReplayOnboarding
@@ -770,16 +860,32 @@ internal fun buildSearchableSettings(
         SettingsSearchResult.Action(
             id = "about_version",
             title = "About Fevro Browser",
-            subtitle = "Version ${com.fevro.browser.BuildConfig.VERSION_NAME} (Build ${com.fevro.browser.BuildConfig.VERSION_CODE})",
+            subtitle = "",
             section = SettingsSection.ADVANCED,
             keywords = "about version build number info data safety fevro",
             badgeText = "v${com.fevro.browser.BuildConfig.VERSION_NAME}",
             onClick = { onJumpToSection(SettingsSection.ADVANCED) }
         ),
         SettingsSearchResult.Action(
+            id = "export_settings_backup",
+            title = "Export Settings Backup (JSON)",
+            subtitle = "",
+            section = SettingsSection.ADVANCED,
+            keywords = "export backup json settings save transfer portability",
+            onClick = onExportSettingsBackup
+        ),
+        SettingsSearchResult.Action(
+            id = "import_settings_backup",
+            title = "Import Settings Backup (JSON)",
+            subtitle = "",
+            section = SettingsSection.ADVANCED,
+            keywords = "import restore backup json settings transfer",
+            onClick = onImportSettingsBackup
+        ),
+        SettingsSearchResult.Action(
             id = "reset_all_settings",
             title = "Reset All Browser Settings to Defaults",
-            subtitle = "Restores settings and customization while keeping bookmarks, passwords, and downloads",
+            subtitle = "",
             section = SettingsSection.ADVANCED,
             keywords = "reset default factory restore settings",
             onClick = onRequestResetAllSettings
@@ -898,13 +1004,15 @@ private fun SettingsSearchResultCard(
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                             color = MaterialTheme.colorScheme.onSurface
                         )
-                        Text(
-                            text = result.subtitle,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        if (result.subtitle.isNotBlank()) {
+                            Text(
+                                text = result.subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                     Switch(
                         checked = result.checked,
@@ -942,13 +1050,15 @@ private fun SettingsSearchResultCard(
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                             color = MaterialTheme.colorScheme.onSurface
                         )
-                        Text(
-                            text = result.subtitle,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        if (result.subtitle.isNotBlank()) {
+                            Text(
+                                text = result.subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                     if (!result.badgeText.isNullOrBlank()) {
                         Surface(

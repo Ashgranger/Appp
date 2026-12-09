@@ -36,6 +36,7 @@ import com.fevro.browser.data.StartupBehavior
 import com.fevro.browser.data.SwiftWebDatabase
 import com.fevro.browser.data.TabAutoArchivePeriod
 import com.fevro.browser.data.TabLayoutMode
+import com.fevro.browser.data.TabOpenPosition
 import com.fevro.browser.engine.BrowserEngineGuards
 import com.fevro.browser.engine.BrowserMediaCommand
 import com.fevro.browser.engine.BrowserMediaHub
@@ -43,6 +44,7 @@ import com.fevro.browser.engine.BrowserMediaSource
 import com.fevro.browser.engine.NetworkConnectivityMonitor
 import com.fevro.browser.engine.NewsCategory
 import com.fevro.browser.engine.NewsFeedService
+import com.fevro.browser.engine.OmniboxBangsEngine
 import com.fevro.browser.engine.OmniboxMathEvaluator
 import com.fevro.browser.engine.OmniboxSuggestionRanker
 import com.fevro.browser.engine.ReaderTtsController
@@ -61,6 +63,7 @@ import com.fevro.browser.engine.WebTextSelectionAction
 import com.fevro.browser.engine.WebViewSessionListener
 import com.fevro.browser.engine.WebViewSessionManager
 import com.fevro.browser.ui.screens.isApkDownload
+import com.fevro.browser.util.SettingsBackupHelper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -88,6 +91,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val prefsStore = BrowserPreferencesStore(application)
     private val repository = BrowserRepository(application, database, prefsStore)
     val passwordStore = EncryptedPasswordStore(application)
+    private val userScriptStore = com.fevro.browser.data.UserScriptStore(application)
+    private val webArchiveStore = com.fevro.browser.data.WebArchiveStore(application)
+    private val siteNoteStore = com.fevro.browser.data.SiteNoteStore(application)
+    private val workspaceStore = com.fevro.browser.data.WorkspaceStore(application)
     val feedbackStore = FeedbackStore(application)
     private val firebaseFeedbackRepository = FirebaseFeedbackRepository(application)
     private val firebaseCrashReportRepository = FirebaseCrashReportRepository(application)
@@ -127,6 +134,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private var siteTrackerDbFlushJob: Job? = null
     private var reconnectedBannerJob: Job? = null
     private var autoReloadJob: Job? = null
+    private val autoRefreshJobsByTab = mutableMapOf<String, Job>()
+    private val pendingNetworkLogsByTab = mutableMapOf<String, MutableList<com.fevro.browser.engine.DevNetworkEntry>>()
+    private var networkLogFlushJob: Job? = null
     private val exitCleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     init {
@@ -197,6 +207,21 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
         observeLocalStores()
         observeNetworkConnectivity()
+        viewModelScope.launch(Dispatchers.IO) {
+            val rules = userScriptStore.loadRules()
+            val archives = webArchiveStore.loadArchives()
+            val notes = siteNoteStore.loadNotes()
+            val workspaces = workspaceStore.loadWorkspaces()
+            sessionManager.updateUserScriptRules(rules)
+            _uiState.update {
+                it.copy(
+                    userScriptRules = rules,
+                    webArchives = archives,
+                    siteNotes = notes,
+                    workspaces = workspaces
+                )
+            }
+        }
         viewModelScope.launch {
             runCatching {
                 val prefs = repository.preferencesFlow.first()
@@ -1129,6 +1154,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 trimmed
             }
         }
+        if (state.preferences.searchBangsEnabled && overrideEngineId == null) {
+            OmniboxBangsEngine.parseBangQuery(trimmed)?.let { bangMatch ->
+                return bangMatch.resolvedUrl
+            }
+        }
         if (looksLikeDomain) {
             val candidateHost = SwiftShieldEngine.normalizeHost("https://$trimmed")
             return if (SecureDnsResolver.isPrivateOrInternalHost(candidateHost)) {
@@ -1500,7 +1530,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 tabSearchQuery = "",
                 isTabMultiSelectMode = false,
                 selectedTabIds = emptySet(),
-                isChromeVisible = true
+                isChromeVisible = true,
+                activeWebViewPoolCount = sessionManager.activePoolCount()
             )
         }
     }
@@ -1563,12 +1594,24 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             textZoomPercent = state.preferences.defaultTextZoomPercent,
             strippedParamsCount = sanitized?.strippedCount ?: 0,
             isLoading = targetUrl.isNotBlank(),
-            parentTabId = resolvedParentId
+            parentTabId = resolvedParentId,
+            workspaceId = if (isIncognito) com.fevro.browser.data.BrowserWorkspace.DEFAULT_ID else state.activeWorkspaceId
         )
         analyticsTracker.recordTabOpened(isIncognito = isIncognito, isPopupChild = resolvedParentId != null)
         _uiState.update { s ->
+            val updatedTabs = if (s.preferences.tabOpenPosition == TabOpenPosition.NEXT_TO_CURRENT) {
+                val activeIdx = s.tabs.indexOfFirst { it.id == s.activeTabId }
+                if (activeIdx >= 0 && activeIdx < s.tabs.lastIndex) {
+                    val inserted = s.tabs.toMutableList().apply { add(activeIdx + 1, newTab) }
+                    inserted.mapIndexed { idx, tab -> tab.copy(orderIndex = idx) }
+                } else {
+                    s.tabs + newTab
+                }
+            } else {
+                s.tabs + newTab
+            }
             s.copy(
-                tabs = s.tabs + newTab,
+                tabs = updatedTabs,
                 activeTabId = if (switchToTab) newTab.id else s.activeTabId,
                 activeOverlay = if (switchToTab) ActiveOverlay.NONE else s.activeOverlay,
                 activeSheet = ActiveBottomSheet.NONE,
@@ -1609,6 +1652,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val previousIncognito = previousState.activeTab?.isIncognito == true
         val targetTabIncognito = previousState.tabs.firstOrNull { it.id == tabId }?.isIncognito == true
         if (wasTabChanged) {
+            if (previousState.elementZapper.isActive) {
+                exitElementZapper()
+            }
+            if (previousState.autoScroll.isActive) {
+                stopAutoScroll()
+            }
             analyticsTracker.recordTabSwitched(
                 source = if (directionHint != null) "swipe" else "switcher",
                 isIncognito = previousIncognito || targetTabIncognito
@@ -1617,11 +1666,16 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val now = System.currentTimeMillis()
         _uiState.update { state ->
             targetIncognito = state.tabs.firstOrNull { it.id == tabId }?.isIncognito ?: false
+            val targetWorkspaceId = state.tabs.firstOrNull { it.id == tabId }
+                ?.takeIf { !it.isIncognito }
+                ?.workspaceId
+                ?: state.activeWorkspaceId
             val updated = state.copy(
                 tabs = state.tabs.map { tab ->
-                    if (tab.id == tabId) tab.copy(lastActiveAt = now, isArchived = false) else tab
+                    if (tab.id == tabId) tab.copy(lastActiveAt = now, isArchived = false, isSleeping = false) else tab
                 },
                 activeTabId = tabId,
+                activeWorkspaceId = targetWorkspaceId,
                 activeOverlay = ActiveOverlay.NONE,
                 activeSheet = ActiveBottomSheet.NONE,
                 isTabMultiSelectMode = false,
@@ -1633,6 +1687,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             )
             updated.copy(autofillMatchesForActiveTab = computeAutofillMatches(updated))
         }
+        runAutoMemorySaverPass()
         val selectedTab = _uiState.value.tabs.firstOrNull { it.id == tabId }
         if (selectedTab != null && !selectedTab.isStartPage && !sessionManager.hasWebView(tabId)) {
             updateTab(tabId) { it.copy(isLoading = true, progress = 10) }
@@ -1682,6 +1737,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             .filter { tab ->
                 !tab.isIncognito &&
                     !tab.isArchived &&
+                    !tab.isPinned &&
                     !tab.isStartPage &&
                     tab.id != state.activeTabId &&
                     tab.lastActiveAt > 0L &&
@@ -1761,6 +1817,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         )
 
         closing.forEach { closed ->
+            cancelAutoRefreshForTab(closed.id)
             sessionManager.destroyTab(closed.id)
             clearMediaStateForTab(closed.id)
         }
@@ -1808,6 +1865,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         } else {
             "Closed ${closing.size} tabs"
         }
+        val nextSplit = if (state.splitScreen.isActive &&
+            (state.splitScreen.primaryTabId in tabIds || state.splitScreen.secondaryTabId in tabIds)
+        ) {
+            SplitScreenState()
+        } else {
+            state.splitScreen
+        }
         _uiState.update {
             it.copy(
                 tabs = remaining,
@@ -1818,11 +1882,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 selectedTabIds = emptySet(),
                 tabTransitionDirection = if (state.activeTabId in tabIds) -1 else it.tabTransitionDirection,
                 snackbarMessage = label,
-                canUndoClosedTabs = restorableClosing.isNotEmpty()
+                canUndoClosedTabs = restorableClosing.isNotEmpty(),
+                devConsoleEntriesByTab = it.devConsoleEntriesByTab - tabIds,
+                devNetworkEntriesByTab = it.devNetworkEntriesByTab - tabIds,
+                splitScreen = nextSplit
             )
         }
         sessionManager.syncCookiePolicyForActiveTab(newActiveIsIncognito)
-        sessionManager.pauseInactiveTabs(newActiveId)
+        sessionManager.pauseInactiveTabs(newActiveId, visibleSplitTabIds(nextSplit))
     }
 
     fun undoCloseTabs() {
@@ -2131,19 +2198,86 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val state = _uiState.value
         val keepId = state.activeTabId
         val toClose = state.tabs
-            .filter { it.isIncognito == state.tabSwitcherIncognitoSegment && it.id != keepId }
+            .filter { it.isIncognito == state.tabSwitcherIncognitoSegment && it.id != keepId && !it.isPinned }
             .map { it.id }
             .toSet()
+        if (toClose.isEmpty()) {
+            showMessage("No unpinned tabs to close")
+            return
+        }
         closeTabs(toClose)
     }
 
     fun closeAllTabsInSegment() {
         val state = _uiState.value
         val toClose = state.tabs
-            .filter { it.isIncognito == state.tabSwitcherIncognitoSegment }
+            .filter { it.isIncognito == state.tabSwitcherIncognitoSegment && !it.isPinned }
             .map { it.id }
             .toSet()
+        if (toClose.isEmpty()) {
+            showMessage("Pinned tabs are protected from Close All")
+            return
+        }
         closeTabs(toClose)
+    }
+
+    fun togglePinTab(tabId: String) {
+        val target = _uiState.value.tabs.firstOrNull { it.id == tabId } ?: return
+        val nextPinned = !target.isPinned
+        updateTab(tabId) { it.copy(isPinned = nextPinned, isArchived = if (nextPinned) false else it.isArchived) }
+        showMessage(if (nextPinned) "Tab pinned & protected" else "Tab unpinned")
+    }
+
+    fun duplicateTab(tabId: String) {
+        val target = _uiState.value.tabs.firstOrNull { it.id == tabId } ?: return
+        val created = createNewTab(
+            url = target.url,
+            isIncognito = target.isIncognito,
+            groupId = target.groupId,
+            switchToTab = true
+        )
+        if (target.isDesktopMode != created.isDesktopMode || target.textZoomPercent != created.textZoomPercent) {
+            updateTab(created.id) {
+                it.copy(
+                    isDesktopMode = target.isDesktopMode,
+                    textZoomPercent = target.textZoomPercent
+                )
+            }
+        }
+        showMessage("Tab duplicated")
+    }
+
+    fun setAutoRefreshForActiveTab(intervalSec: Int) {
+        val tab = _uiState.value.activeTab ?: return
+        val clamped = intervalSec.coerceIn(0, 600)
+        cancelAutoRefreshForTab(tab.id)
+        updateTab(tab.id) { it.copy(autoRefreshIntervalSec = clamped) }
+        if (clamped <= 0 || tab.isStartPage) {
+            if (clamped == 0) showMessage("Auto-refresh turned off")
+            return
+        }
+        autoRefreshJobsByTab[tab.id] = viewModelScope.launch {
+            while (true) {
+                delay(clamped * 1000L)
+                val current = _uiState.value.tabs.firstOrNull { it.id == tab.id } ?: break
+                if (current.isStartPage || current.autoRefreshIntervalSec != clamped) break
+                if (!current.isLoading && !current.hasError) {
+                    sessionManager.reload(current.id)
+                }
+            }
+        }
+        val label = if (clamped >= 60) "${clamped / 60}m" else "${clamped}s"
+        showMessage("Auto-refresh every $label")
+    }
+
+    private fun cancelAutoRefreshForTab(tabId: String) {
+        autoRefreshJobsByTab.remove(tabId)?.cancel()
+    }
+
+    fun toggleEyeCareFilter() {
+        val next = !_uiState.value.preferences.eyeCareFilterEnabled
+        updatePreferences { it.copy(eyeCareFilterEnabled = next) }
+        showMessage(if (next) "Eye-Care Night Warmth enabled" else "Eye-Care Night Warmth off")
     }
 
     // --- Page Features: Desktop Mode, Zoom, Find-in-Page, Reader View, View Source, Print ---
@@ -2576,6 +2710,986 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         sessionManager.extractPageSource(tab.id) { html ->
             _uiState.update { it.copy(isExtractingSource = false, pageSourceCode = html) }
         }
+    }
+
+    fun openDevTools() {
+        val tab = _uiState.value.activeTab ?: return
+        if (tab.isStartPage) {
+            showMessage("Open a webpage to use Developer Tools")
+            return
+        }
+        _uiState.update {
+            it.copy(
+                activeSheet = ActiveBottomSheet.NONE,
+                activeOverlay = ActiveOverlay.DEV_TOOLS,
+                isLoadingDevDiagnostics = true,
+                devPageDiagnostics = null
+            )
+        }
+        refreshDevPageDiagnostics()
+    }
+
+    fun refreshDevPageDiagnostics() {
+        val tab = _uiState.value.activeTab ?: return
+        if (tab.isStartPage) return
+        _uiState.update { it.copy(isLoadingDevDiagnostics = true) }
+        sessionManager.extractDevPageDiagnostics(tab.id) { diag ->
+            _uiState.update { it.copy(isLoadingDevDiagnostics = false, devPageDiagnostics = diag) }
+        }
+    }
+
+    fun evaluateDevToolsJs(code: String) {
+        val tab = _uiState.value.activeTab ?: return
+        val trimmed = code.trim()
+        if (trimmed.isEmpty() || tab.isStartPage) return
+        appendDevConsoleEntry(
+            tabId = tab.id,
+            entry = DevConsoleEntry(
+                level = DevConsoleLevel.INFO,
+                message = "> $trimmed",
+                source = "repl"
+            )
+        )
+        sessionManager.evaluateDevToolsJs(tab.id, trimmed) { result ->
+            val level = if (result.startsWith("Error:")) DevConsoleLevel.ERROR else DevConsoleLevel.RESULT
+            appendDevConsoleEntry(
+                tabId = tab.id,
+                entry = DevConsoleEntry(
+                    level = level,
+                    message = result,
+                    source = "repl"
+                )
+            )
+        }
+    }
+
+    fun clearDevConsoleForActiveTab() {
+        val tabId = _uiState.value.activeTabId
+        _uiState.update { state ->
+            state.copy(devConsoleEntriesByTab = state.devConsoleEntriesByTab - tabId)
+        }
+    }
+
+    fun clearDevNetworkForActiveTab() {
+        val tabId = _uiState.value.activeTabId
+        synchronized(pendingNetworkLogsByTab) { pendingNetworkLogsByTab.remove(tabId) }
+        _uiState.update { state ->
+            state.copy(devNetworkEntriesByTab = state.devNetworkEntriesByTab - tabId)
+        }
+    }
+
+    fun blockNetworkHostFromDevTools(host: String) {
+        val clean = SwiftShieldEngine.normalizeHost(host)
+        if (clean.isBlank()) return
+        addCustomBlockedDomain(clean)
+        showMessage("Blocked $clean")
+    }
+
+    fun setDevLocalStorageItem(key: String, value: String) {
+        val tab = _uiState.value.activeTab ?: return
+        if (tab.isStartPage) return
+        sessionManager.setLocalStorageItem(tab.id, key, value) {
+            refreshDevPageDiagnostics()
+            showMessage("Saved $key")
+        }
+    }
+
+    fun removeDevStorageItem(area: String, key: String) {
+        val tab = _uiState.value.activeTab ?: return
+        if (tab.isStartPage) return
+        sessionManager.removeStorageItem(tab.id, area, key) {
+            refreshDevPageDiagnostics()
+            showMessage("Removed $key")
+        }
+    }
+
+    fun clearDevOriginWebStorage() {
+        val tab = _uiState.value.activeTab ?: return
+        if (tab.isStartPage) return
+        sessionManager.clearOriginWebStorage(tab.id) {
+            refreshDevPageDiagnostics()
+            showMessage("Cleared site storage")
+        }
+    }
+
+    // ─── Wave 4: Command Palette ───────────────────────────────────────────────
+
+    fun openCommandPalette() {
+        _uiState.update {
+            it.copy(
+                activeSheet = ActiveBottomSheet.NONE,
+                activeOverlay = ActiveOverlay.COMMAND_PALETTE
+            )
+        }
+    }
+
+    fun executeCommandPaletteItem(
+        item: com.fevro.browser.engine.CommandPaletteItem,
+        activityContext: Context,
+        onCopyText: (String) -> Unit
+    ) {
+        _uiState.update { it.copy(activeOverlay = ActiveOverlay.NONE) }
+        item.mathAnswer?.let { answer ->
+            onCopyText(answer)
+            showMessage("Copied $answer")
+            return
+        }
+        item.tabId?.let { targetTabId ->
+            selectTab(targetTabId)
+            return
+        }
+        item.noteHost?.let { host ->
+            openSiteNotes(host)
+            return
+        }
+        item.url?.let { targetUrl ->
+            navigateActiveTab(targetUrl)
+            return
+        }
+        when (item.actionId) {
+            com.fevro.browser.engine.CommandActionId.NEW_TAB -> createNewTab(isIncognito = false)
+            com.fevro.browser.engine.CommandActionId.NEW_INCOGNITO -> createNewTab(isIncognito = true)
+            com.fevro.browser.engine.CommandActionId.TOGGLE_SPLIT_SCREEN -> toggleSplitScreen()
+            com.fevro.browser.engine.CommandActionId.READER_MODE -> openReaderView()
+            com.fevro.browser.engine.CommandActionId.ELEMENT_ZAPPER -> startElementZapperForActiveTab()
+            com.fevro.browser.engine.CommandActionId.PAGE_MEDIA -> openPageMediaExtractor()
+            com.fevro.browser.engine.CommandActionId.SITE_NOTES -> openSiteNotes()
+            com.fevro.browser.engine.CommandActionId.CLIP_PAGE_SELECTION -> clipActivePageSelectionToNotes()
+            com.fevro.browser.engine.CommandActionId.DEV_TOOLS -> openDevTools()
+            com.fevro.browser.engine.CommandActionId.SAVE_ARCHIVE -> saveActivePageWebArchive()
+            com.fevro.browser.engine.CommandActionId.FIND_IN_PAGE -> openFindInPage()
+            com.fevro.browser.engine.CommandActionId.TOGGLE_EYE_CARE -> toggleEyeCareFilter()
+            com.fevro.browser.engine.CommandActionId.TOGGLE_DESKTOP -> toggleDesktopModeForActiveTab()
+            com.fevro.browser.engine.CommandActionId.TOGGLE_MUTE -> _uiState.value.activeTab?.let { toggleMuteTab(it.id) }
+            com.fevro.browser.engine.CommandActionId.QR_SHARE -> openQrShareForActiveTab()
+            com.fevro.browser.engine.CommandActionId.PAGE_SNAPSHOT -> captureAndShareActivePageSnapshot(activityContext)
+            com.fevro.browser.engine.CommandActionId.USER_SCRIPTS -> openUserScripts()
+            com.fevro.browser.engine.CommandActionId.READING_LIST -> openReadingList()
+            com.fevro.browser.engine.CommandActionId.DOWNLOADS -> openDownloads()
+            com.fevro.browser.engine.CommandActionId.PASSWORDS -> openPasswordVault()
+            com.fevro.browser.engine.CommandActionId.SETTINGS -> openSettings(SettingsSection.GENERAL)
+            com.fevro.browser.engine.CommandActionId.BURN_SESSION -> burnSessionData()
+            com.fevro.browser.engine.CommandActionId.AUTO_SCROLL -> toggleAutoScroll()
+            com.fevro.browser.engine.CommandActionId.HIBERNATE_IDLE_TABS -> hibernateBackgroundTabsNow()
+            null -> Unit
+        }
+    }
+
+    // ─── Wave 5: Workspaces, Smart Tab Sleep, Incognito Lock & Auto-Scroll ────
+
+    fun selectWorkspace(workspaceId: String) {
+        val state = _uiState.value
+        if (state.workspaces.none { it.id == workspaceId }) return
+        if (state.splitScreen.isActive) exitSplitScreen()
+        val existingInWorkspace = state.tabs
+            .filter { !it.isIncognito && !it.isArchived && it.workspaceId == workspaceId }
+            .sortedByDescending { it.lastActiveAt }
+        if (existingInWorkspace.isNotEmpty()) {
+            val target = existingInWorkspace.first()
+            _uiState.update { it.copy(activeWorkspaceId = workspaceId, tabSwitcherIncognitoSegment = false) }
+            selectTab(target.id)
+        } else {
+            _uiState.update { it.copy(activeWorkspaceId = workspaceId, tabSwitcherIncognitoSegment = false) }
+            createNewTab(url = "", isIncognito = false, switchToTab = true)
+        }
+    }
+
+    fun createWorkspace(name: String, color: TabGroupColor) {
+        val (nextList, created) = com.fevro.browser.data.WorkspaceStore.createWorkspace(
+            existing = _uiState.value.workspaces,
+            name = name,
+            color = color
+        )
+        if (created == null) return
+        _uiState.update { it.copy(workspaces = nextList) }
+        viewModelScope.launch(Dispatchers.IO) { workspaceStore.saveWorkspaces(nextList) }
+        selectWorkspace(created.id)
+        showMessage("Workspace \"${created.name}\" created")
+    }
+
+    fun deleteWorkspace(workspaceId: String) {
+        if (workspaceId == com.fevro.browser.data.BrowserWorkspace.DEFAULT_ID) return
+        val nextList = com.fevro.browser.data.WorkspaceStore.deleteWorkspace(_uiState.value.workspaces, workspaceId)
+        _uiState.update { state ->
+            state.copy(
+                workspaces = nextList,
+                activeWorkspaceId = if (state.activeWorkspaceId == workspaceId) {
+                    com.fevro.browser.data.BrowserWorkspace.DEFAULT_ID
+                } else state.activeWorkspaceId,
+                tabs = state.tabs.map { tab ->
+                    if (tab.workspaceId == workspaceId) tab.copy(workspaceId = com.fevro.browser.data.BrowserWorkspace.DEFAULT_ID)
+                    else tab
+                }
+            )
+        }
+        viewModelScope.launch(Dispatchers.IO) { workspaceStore.saveWorkspaces(nextList) }
+        showMessage("Workspace removed")
+    }
+
+    private fun protectedMemoryTabIds(state: BrowserUiState): Set<String> = buildSet {
+        if (state.activeTabId.isNotBlank()) add(state.activeTabId)
+        if (state.splitScreen.isActive) {
+            if (state.splitScreen.primaryTabId.isNotBlank()) add(state.splitScreen.primaryTabId)
+            if (state.splitScreen.secondaryTabId.isNotBlank()) add(state.splitScreen.secondaryTabId)
+        }
+        state.activeMediaTabId?.let { add(it) }
+    }
+
+    fun runAutoMemorySaverPass() {
+        val state = _uiState.value
+        if (!state.preferences.memorySaverEnabled) return
+        val threshold = state.preferences.tabSleepTimeout.durationMillis
+        val eligible = com.fevro.browser.engine.TabMemorySaver.findTabsEligibleForSleep(
+            tabs = state.tabs,
+            protectedTabIds = protectedMemoryTabIds(state),
+            idleThresholdMillis = threshold
+        )
+        if (eligible.isEmpty()) return
+        val sleptIds = mutableSetOf<String>()
+        eligible.forEach { tab ->
+            if (sessionManager.hibernateTab(tab.id)) {
+                sleptIds += tab.id
+            }
+        }
+        if (sleptIds.isNotEmpty()) {
+            _uiState.update { s ->
+                s.copy(
+                    tabs = s.tabs.map { if (it.id in sleptIds) it.copy(isSleeping = true, isLoading = false) else it },
+                    activeWebViewPoolCount = sessionManager.activePoolCount()
+                )
+            }
+        }
+    }
+
+    fun hibernateBackgroundTabsNow() {
+        val state = _uiState.value
+        val candidates = com.fevro.browser.engine.TabMemorySaver.findAllBackgroundTabsToSleep(
+            tabs = state.tabs,
+            protectedTabIds = protectedMemoryTabIds(state)
+        )
+        val sleptIds = mutableSetOf<String>()
+        candidates.forEach { tab ->
+            if (sessionManager.hibernateTab(tab.id)) {
+                sleptIds += tab.id
+            }
+        }
+        _uiState.update { s ->
+            s.copy(
+                tabs = s.tabs.map { if (it.id in sleptIds) it.copy(isSleeping = true, isLoading = false) else it },
+                activeWebViewPoolCount = sessionManager.activePoolCount()
+            )
+        }
+        if (sleptIds.isNotEmpty()) {
+            showMessage("Hibernated ${sleptIds.size} idle ${if (sleptIds.size == 1) "tab" else "tabs"}")
+        } else {
+            showMessage("No idle tabs to hibernate")
+        }
+    }
+
+    fun lockIncognitoIfEnabled() {
+        val state = _uiState.value
+        if (state.preferences.lockIncognitoTabs && state.incognitoTabs.isNotEmpty()) {
+            _uiState.update { it.copy(isIncognitoLocked = true) }
+        }
+    }
+
+    fun unlockIncognitoSession() {
+        _uiState.update { it.copy(isIncognitoLocked = false) }
+    }
+
+    fun closeAllIncognitoTabsFromLock() {
+        val incognitoIds = _uiState.value.incognitoTabs.map { it.id }.toSet()
+        _uiState.update { it.copy(isIncognitoLocked = false) }
+        if (incognitoIds.isNotEmpty()) {
+            closeTabs(incognitoIds)
+        }
+    }
+
+    fun toggleAutoScroll() {
+        val state = _uiState.value
+        val tab = state.activeTab ?: return
+        if (tab.isStartPage || tab.hasError) {
+            showMessage("Open a webpage to use Auto-Scroll")
+            return
+        }
+        if (state.autoScroll.isActive && state.autoScroll.tabId == tab.id) {
+            stopAutoScroll()
+            return
+        }
+        val next = AutoScrollState(
+            isActive = true,
+            tabId = tab.id,
+            speedMultiplier = 1.0f,
+            isPaused = false,
+            reverse = false
+        )
+        _uiState.update { it.copy(activeSheet = ActiveBottomSheet.NONE, autoScroll = next) }
+        sessionManager.setAutoScroll(tab.id, active = true, speedMultiplier = next.speedMultiplier, reverse = next.reverse)
+    }
+
+    fun toggleAutoScrollPause() {
+        val cur = _uiState.value.autoScroll
+        if (!cur.isActive) return
+        val next = cur.copy(isPaused = !cur.isPaused)
+        _uiState.update { it.copy(autoScroll = next) }
+        sessionManager.setAutoScroll(
+            cur.tabId,
+            active = !next.isPaused,
+            speedMultiplier = next.speedMultiplier,
+            reverse = next.reverse
+        )
+    }
+
+    fun autoScrollFaster() {
+        val cur = _uiState.value.autoScroll
+        if (!cur.isActive) return
+        val nextSpeed = com.fevro.browser.engine.TabMemorySaver.nextFasterSpeed(cur.speedMultiplier)
+        val next = cur.copy(speedMultiplier = nextSpeed, isPaused = false)
+        _uiState.update { it.copy(autoScroll = next) }
+        sessionManager.setAutoScroll(cur.tabId, active = true, speedMultiplier = nextSpeed, reverse = next.reverse)
+    }
+
+    fun autoScrollSlower() {
+        val cur = _uiState.value.autoScroll
+        if (!cur.isActive) return
+        val nextSpeed = com.fevro.browser.engine.TabMemorySaver.nextSlowerSpeed(cur.speedMultiplier)
+        val next = cur.copy(speedMultiplier = nextSpeed, isPaused = false)
+        _uiState.update { it.copy(autoScroll = next) }
+        sessionManager.setAutoScroll(cur.tabId, active = true, speedMultiplier = nextSpeed, reverse = next.reverse)
+    }
+
+    fun toggleAutoScrollDirection() {
+        val cur = _uiState.value.autoScroll
+        if (!cur.isActive) return
+        val next = cur.copy(reverse = !cur.reverse, isPaused = false)
+        _uiState.update { it.copy(autoScroll = next) }
+        sessionManager.setAutoScroll(cur.tabId, active = true, speedMultiplier = next.speedMultiplier, reverse = next.reverse)
+    }
+
+    fun stopAutoScroll() {
+        val cur = _uiState.value.autoScroll
+        if (!cur.isActive) return
+        sessionManager.setAutoScroll(cur.tabId, active = false, speedMultiplier = cur.speedMultiplier, reverse = cur.reverse)
+        _uiState.update { it.copy(autoScroll = AutoScrollState()) }
+    }
+
+    // ─── Wave 4: Site Notes & Page Quote Clipper ───────────────────────────────
+
+    fun openSiteNotes(hostOverride: String? = null) {
+        val activeTab = _uiState.value.activeTab
+        val host = hostOverride ?: activeTab?.takeIf { !it.isStartPage }?.displayHost
+        val normalized = com.fevro.browser.data.SiteNoteItem.normalizeHostKey(host)
+        _uiState.update {
+            it.copy(
+                activeSheet = ActiveBottomSheet.NONE,
+                activeOverlay = ActiveOverlay.SITE_NOTES,
+                activeSiteNotesHost = normalized
+            )
+        }
+    }
+
+    fun saveSiteNoteBody(host: String, body: String) {
+        val next = com.fevro.browser.data.SiteNoteStore.upsertBody(_uiState.value.siteNotes, host, body)
+        _uiState.update { it.copy(siteNotes = next) }
+        viewModelScope.launch(Dispatchers.IO) { siteNoteStore.saveNotes(next) }
+        showMessage("Note saved")
+    }
+
+    fun clipActivePageSelectionToNotes() {
+        val tab = _uiState.value.activeTab ?: return
+        if (tab.isStartPage || tab.hasError) {
+            showMessage("Open a webpage to clip text")
+            return
+        }
+        sessionManager.readSelectedText(tab.id) { selected ->
+            if (selected.isBlank()) {
+                showMessage("Select text on the page first")
+            } else {
+                addQuoteToSiteNotes(host = tab.displayHost, quote = selected, sourceUrl = tab.url)
+            }
+        }
+    }
+
+    private fun addQuoteToSiteNotes(host: String?, quote: String, sourceUrl: String) {
+        val next = com.fevro.browser.data.SiteNoteStore.addHighlight(
+            existing = _uiState.value.siteNotes,
+            rawHost = host,
+            quote = quote,
+            sourceUrl = sourceUrl
+        )
+        _uiState.update { it.copy(siteNotes = next) }
+        viewModelScope.launch(Dispatchers.IO) { siteNoteStore.saveNotes(next) }
+        showMessage("Clipped to Site Notes")
+    }
+
+    fun highlightQuoteOnActivePage(quote: String) {
+        val tab = _uiState.value.activeTab ?: return
+        if (tab.isStartPage) return
+        _uiState.update { it.copy(activeOverlay = ActiveOverlay.NONE) }
+        sessionManager.highlightQuoteOnPage(tab.id, quote) { found ->
+            if (!found) showMessage("Quote not found on current page")
+        }
+    }
+
+    fun deleteSiteNoteHighlight(host: String, clipId: String) {
+        val next = com.fevro.browser.data.SiteNoteStore.removeHighlight(_uiState.value.siteNotes, host, clipId)
+        _uiState.update { it.copy(siteNotes = next) }
+        viewModelScope.launch(Dispatchers.IO) { siteNoteStore.saveNotes(next) }
+    }
+
+    fun deleteSiteNote(host: String) {
+        val next = com.fevro.browser.data.SiteNoteStore.deleteNote(_uiState.value.siteNotes, host)
+        _uiState.update { it.copy(siteNotes = next) }
+        viewModelScope.launch(Dispatchers.IO) { siteNoteStore.saveNotes(next) }
+        showMessage("Note deleted")
+    }
+
+    // ─── Wave 4: Split-Screen Dual WebView ─────────────────────────────────────
+
+    private fun visibleSplitTabIds(split: SplitScreenState = _uiState.value.splitScreen): Set<String> {
+        return if (split.isActive) {
+            setOf(split.primaryTabId, split.secondaryTabId).filter { it.isNotBlank() }.toSet()
+        } else {
+            emptySet()
+        }
+    }
+
+    fun toggleSplitScreen() {
+        if (_uiState.value.splitScreen.isActive) {
+            exitSplitScreen()
+        } else {
+            enterSplitScreen()
+        }
+    }
+
+    fun enterSplitScreen(secondaryTabId: String? = null) {
+        val state = _uiState.value
+        val primary = state.activeTab ?: return
+        val chosenSecondary = secondaryTabId
+            ?.takeIf { sid -> sid != primary.id && state.tabs.any { it.id == sid && !it.isArchived } }
+            ?: state.tabs.firstOrNull { it.id != primary.id && !it.isArchived && it.isIncognito == primary.isIncognito }?.id
+            ?: createNewTab(url = "", isIncognito = primary.isIncognito, switchToTab = false).id
+
+        val split = SplitScreenState(
+            isActive = true,
+            primaryTabId = primary.id,
+            secondaryTabId = chosenSecondary,
+            splitRatio = 0.5f
+        )
+        _uiState.update {
+            it.copy(
+                activeSheet = ActiveBottomSheet.NONE,
+                activeOverlay = ActiveOverlay.NONE,
+                activeTabId = primary.id,
+                splitScreen = split
+            )
+        }
+        sessionManager.pauseInactiveTabs(primary.id, visibleSplitTabIds(split))
+    }
+
+    fun exitSplitScreen() {
+        val activeId = _uiState.value.activeTabId
+        _uiState.update { it.copy(splitScreen = SplitScreenState()) }
+        sessionManager.pauseInactiveTabs(activeId)
+    }
+
+    fun updateSplitRatio(ratio: Float) {
+        _uiState.update { state ->
+            if (!state.splitScreen.isActive) state
+            else state.copy(splitScreen = state.splitScreen.copy(splitRatio = ratio.coerceIn(0.25f, 0.75f)))
+        }
+    }
+
+    fun swapSplitPanes() {
+        _uiState.update { state ->
+            val sp = state.splitScreen
+            if (!sp.isActive) state
+            else state.copy(
+                splitScreen = sp.copy(
+                    primaryTabId = sp.secondaryTabId,
+                    secondaryTabId = sp.primaryTabId
+                )
+            )
+        }
+    }
+
+    fun focusSplitPaneTab(tabId: String) {
+        val state = _uiState.value
+        if (state.activeTabId == tabId) return
+        val tab = state.tabs.firstOrNull { it.id == tabId } ?: return
+        _uiState.update {
+            it.copy(
+                activeTabId = tabId,
+                autofillMatchesForActiveTab = computeAutofillMatches(it.copy(activeTabId = tabId))
+            )
+        }
+        sessionManager.syncCookiePolicyForActiveTab(tab.isIncognito)
+        sessionManager.pauseInactiveTabs(tabId, visibleSplitTabIds())
+    }
+
+    fun pickSecondarySplitTab(tabId: String) {
+        val state = _uiState.value
+        val sp = state.splitScreen
+        if (!sp.isActive || tabId == sp.primaryTabId) return
+        val updated = sp.copy(secondaryTabId = tabId)
+        _uiState.update { it.copy(splitScreen = updated, activeTabId = tabId) }
+        sessionManager.pauseInactiveTabs(tabId, visibleSplitTabIds(updated))
+    }
+
+    fun openNewSecondarySplitTab() {
+        val isIncognito = _uiState.value.activeTab?.isIncognito == true
+        val newTab = createNewTab(url = "", isIncognito = isIncognito, switchToTab = false)
+        pickSecondarySplitTab(newTab.id)
+        openOmnibox()
+    }
+
+    fun goBackInTab(tabId: String) {
+        sessionManager.goBack(tabId)
+    }
+
+    fun reloadTab(tabId: String) {
+        sessionManager.reload(tabId)
+    }
+
+    private fun appendDevConsoleEntry(tabId: String, entry: DevConsoleEntry) {
+        _uiState.update { state ->
+            val current = state.devConsoleEntriesByTab[tabId].orEmpty()
+            val next = (current + entry).takeLast(150)
+            state.copy(devConsoleEntriesByTab = state.devConsoleEntriesByTab + (tabId to next))
+        }
+    }
+
+    fun exportSettingsBackupJson(): String {
+        return SettingsBackupHelper.exportToJson(_uiState.value.preferences)
+    }
+
+    fun importSettingsBackupJson(rawJson: String) {
+        val current = _uiState.value.preferences
+        val restored = SettingsBackupHelper.importFromJson(rawJson, current)
+        if (restored == null) {
+            showMessage("Invalid Fevro settings backup file")
+            return
+        }
+        updatePreferences { restored }
+        showMessage("Browser settings restored from backup")
+    }
+
+    // --- Wave 2: Userscripts & Custom CSS, Per-Tab Mute, QR Share, Snapshot, Quick Scroll ---
+
+    fun openUserScripts() {
+        _uiState.update {
+            it.copy(
+                activeSheet = ActiveBottomSheet.NONE,
+                activeOverlay = ActiveOverlay.USERSCRIPTS
+            )
+        }
+    }
+
+    fun toggleUserScriptRule(ruleId: String) {
+        val next = _uiState.value.userScriptRules.map { rule ->
+            if (rule.id == ruleId) rule.copy(enabled = !rule.enabled) else rule
+        }
+        commitUserScriptRules(next)
+    }
+
+    fun saveUserScriptRule(
+        existingId: String?,
+        name: String,
+        hostPattern: String,
+        type: com.fevro.browser.data.UserScriptType,
+        code: String
+    ) {
+        val cleanName = name.trim().take(80)
+        val cleanCode = code.trim().take(com.fevro.browser.data.UserScriptStore.MAX_CODE_CHARS)
+        if (cleanName.isEmpty() || cleanCode.isEmpty()) {
+            showMessage("Name and code are required")
+            return
+        }
+        val cleanHost = hostPattern.trim().ifBlank { "*" }.take(200)
+        val current = _uiState.value.userScriptRules
+        val next = if (existingId != null && current.any { it.id == existingId }) {
+            current.map { rule ->
+                if (rule.id == existingId) {
+                    rule.copy(name = cleanName, hostPattern = cleanHost, type = type, code = cleanCode)
+                } else rule
+            }
+        } else {
+            current + com.fevro.browser.data.UserScriptRule(
+                name = cleanName,
+                hostPattern = cleanHost,
+                type = type,
+                code = cleanCode,
+                enabled = true,
+                isBuiltIn = false
+            )
+        }
+        commitUserScriptRules(next)
+        showMessage("Rule saved")
+    }
+
+    fun deleteUserScriptRule(ruleId: String) {
+        val next = _uiState.value.userScriptRules.filterNot { it.id == ruleId && !it.isBuiltIn }
+        commitUserScriptRules(next)
+        showMessage("Rule deleted")
+    }
+
+    private fun commitUserScriptRules(rules: List<com.fevro.browser.data.UserScriptRule>) {
+        sessionManager.updateUserScriptRules(rules)
+        _uiState.update { it.copy(userScriptRules = rules) }
+        viewModelScope.launch(Dispatchers.IO) {
+            userScriptStore.saveRules(rules)
+        }
+        // Apply immediately to active tab if on a live webpage
+        val active = _uiState.value.activeTab
+        if (active != null && !active.isStartPage && !active.hasError) {
+            val host = SwiftShieldEngine.normalizeHost(active.url).ifBlank { active.displayHost }
+            val script = com.fevro.browser.data.UserScriptStore.buildInjectionScript(rules, host)
+            if (!script.isNullOrBlank()) {
+                sessionManager.evaluateDevToolsJs(active.id, script) { }
+            }
+        }
+    }
+
+    fun toggleMuteTab(tabId: String) {
+        val target = _uiState.value.tabs.firstOrNull { it.id == tabId } ?: return
+        val nextMuted = !target.isMuted
+        sessionManager.setTabMuted(tabId, nextMuted)
+        _uiState.update { state ->
+            state.copy(
+                tabs = state.tabs.map { if (it.id == tabId) it.copy(isMuted = nextMuted) else it }
+            )
+        }
+        showMessage(if (nextMuted) "Tab muted" else "Tab unmuted")
+    }
+
+    fun scrollActivePageToEdge(toBottom: Boolean) {
+        val active = _uiState.value.activeTab ?: return
+        if (active.isStartPage || active.hasError) return
+        sessionManager.scrollWebViewToEdge(active.id, toBottom)
+    }
+
+    fun scrollActivePageByScreen(scrollDown: Boolean) {
+        val active = _uiState.value.activeTab ?: return
+        if (active.isStartPage || active.hasError) return
+        sessionManager.scrollWebViewByPage(active.id, scrollDown)
+    }
+
+    fun openQrShareForActiveTab() {
+        val tab = _uiState.value.activeTab ?: return
+        if (tab.isStartPage || tab.url.isBlank()) {
+            showMessage("Open a webpage to share as QR")
+            return
+        }
+        _uiState.update {
+            it.copy(
+                activeSheet = ActiveBottomSheet.NONE,
+                qrSharePayload = tab.url to tab.title.ifBlank { tab.displayHost }
+            )
+        }
+    }
+
+    fun dismissQrShare() {
+        _uiState.update { it.copy(qrSharePayload = null) }
+    }
+
+    fun captureAndShareActivePageSnapshot(activityContext: Context) {
+        val tab = _uiState.value.activeTab ?: return
+        if (tab.isStartPage || tab.hasError) {
+            showMessage("Open a webpage to capture a snapshot")
+            return
+        }
+        _uiState.update { it.copy(activeSheet = ActiveBottomSheet.NONE) }
+        val bitmap = sessionManager.captureTabSnapshot(tab.id)
+        if (bitmap == null) {
+            showMessage("Could not capture page snapshot")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val outFile = runCatching {
+                val dir = java.io.File(activityContext.cacheDir, "snapshots").apply { mkdirs() }
+                // Clean old snapshots older than 1 hour
+                val cutoff = System.currentTimeMillis() - 3_600_000L
+                dir.listFiles()?.filter { it.lastModified() < cutoff }?.forEach { it.delete() }
+                val file = java.io.File(dir, "fevro_page_${System.currentTimeMillis()}.png")
+                java.io.FileOutputStream(file).use { fos ->
+                    bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 95, fos)
+                }
+                bitmap.recycle()
+                file
+            }.getOrNull()
+
+            kotlinx.coroutines.withContext(Dispatchers.Main) {
+                if (outFile == null) {
+                    showMessage("Could not save page snapshot")
+                    return@withContext
+                }
+                val shared = runCatching {
+                    val uri = androidx.core.content.FileProvider.getUriForFile(
+                        activityContext,
+                        "${activityContext.packageName}.fileprovider",
+                        outFile
+                    )
+                    val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                        type = "image/png"
+                        putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                        putExtra(android.content.Intent.EXTRA_SUBJECT, tab.title.ifBlank { tab.displayHost })
+                        putExtra(android.content.Intent.EXTRA_TEXT, tab.url)
+                        addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    activityContext.startActivity(
+                        android.content.Intent.createChooser(intent, "Share Page Snapshot")
+                    )
+                    true
+                }.getOrDefault(false)
+                if (!shared) {
+                    showMessage("Could not share page snapshot")
+                }
+            }
+        }
+    }
+
+    // --- Wave 3: Element Zapper, Media Speed/Seek, .mht Web Archives, Page Media Extractor ---
+
+    fun startElementZapperForActiveTab() {
+        val tab = _uiState.value.activeTab ?: return
+        if (tab.isStartPage || tab.hasError || !tab.url.startsWith("http", ignoreCase = true)) {
+            showMessage("Open a webpage to block elements")
+            return
+        }
+        _uiState.update {
+            it.copy(
+                activeSheet = ActiveBottomSheet.NONE,
+                activeOverlay = ActiveOverlay.NONE,
+                elementZapper = ElementZapperState(isActive = true, tabId = tab.id)
+            )
+        }
+        sessionManager.setElementZapperEnabled(tab.id, true)
+    }
+
+    fun zapperSelectParent() {
+        val z = _uiState.value.elementZapper
+        if (!z.isActive || z.tabId.isBlank()) return
+        sessionManager.zapperSelectParent(z.tabId)
+    }
+
+    fun zapperHideSelected() {
+        val z = _uiState.value.elementZapper
+        if (!z.isActive || z.tabId.isBlank() || z.selectedSelector.isBlank()) return
+        sessionManager.zapperHideSelected(z.tabId)
+    }
+
+    fun zapperBlockSelectedPermanently() {
+        val state = _uiState.value
+        val z = state.elementZapper
+        if (!z.isActive || z.tabId.isBlank() || z.selectedSelector.isBlank()) return
+        val tab = state.tabs.firstOrNull { it.id == z.tabId } ?: return
+        val host = SwiftShieldEngine.normalizeHost(tab.url).ifBlank { tab.displayHost }
+        val css = com.fevro.browser.engine.ElementZapperScripts.buildPermanentBlockCss(z.selectedSelector)
+        if (host.isBlank() || css == null) {
+            showMessage("Cannot block this element permanently")
+            return
+        }
+        sessionManager.zapperHideSelected(z.tabId)
+        val shortSel = z.selectedSelector.take(36)
+        saveUserScriptRule(
+            existingId = null,
+            name = "Block $shortSel",
+            hostPattern = host,
+            type = com.fevro.browser.data.UserScriptType.CSS,
+            code = css
+        )
+        showMessage("Element blocked on $host")
+    }
+
+    fun zapperUndoHide() {
+        val z = _uiState.value.elementZapper
+        if (!z.isActive || z.tabId.isBlank()) return
+        sessionManager.zapperUndoHide(z.tabId)
+    }
+
+    fun exitElementZapper() {
+        val z = _uiState.value.elementZapper
+        if (z.tabId.isNotBlank()) {
+            sessionManager.setElementZapperEnabled(z.tabId, false)
+        }
+        _uiState.update { it.copy(elementZapper = ElementZapperState()) }
+    }
+
+    fun setActiveMediaPlaybackRate(rate: Float) {
+        val tab = _uiState.value.activeTab ?: return
+        if (tab.isStartPage || tab.hasError) return
+        val clamped = rate.coerceIn(0.25f, 4.0f)
+        sessionManager.setMediaPlaybackRate(tab.id, clamped)
+        updateTab(tab.id) { it.copy(mediaPlaybackRate = clamped) }
+        showMessage("Speed ${com.fevro.browser.engine.ElementZapperScripts.formatSpeedLabel(clamped)}")
+    }
+
+    fun cycleActiveMediaPlaybackRate() {
+        val tab = _uiState.value.activeTab ?: return
+        val next = com.fevro.browser.engine.ElementZapperScripts.nextSpeedPreset(tab.mediaPlaybackRate)
+        setActiveMediaPlaybackRate(next)
+    }
+
+    fun seekActiveWebMedia(deltaSeconds: Int) {
+        val tab = _uiState.value.activeTab ?: return
+        if (tab.isStartPage || tab.hasError) return
+        sessionManager.seekWebMedia(tab.id, deltaSeconds)
+    }
+
+    fun saveActivePageWebArchive() {
+        val tab = _uiState.value.activeTab ?: return
+        if (tab.isStartPage || tab.hasError || !tab.url.startsWith("http", ignoreCase = true)) {
+            showMessage("Open a webpage to save offline")
+            return
+        }
+        _uiState.update { it.copy(activeSheet = ActiveBottomSheet.NONE) }
+        val targetFile = webArchiveStore.allocateArchiveFile(tab.title.ifBlank { tab.displayHost })
+        val host = SwiftShieldEngine.normalizeHost(tab.url).ifBlank { tab.displayHost }
+        sessionManager.saveWebArchive(tab.id, targetFile) { savedFile ->
+            if (savedFile == null) {
+                showMessage("Could not save offline page")
+                return@saveWebArchive
+            }
+            viewModelScope.launch(Dispatchers.IO) {
+                val updated = webArchiveStore.registerArchive(
+                    title = tab.title.ifBlank { host },
+                    url = tab.url,
+                    host = host,
+                    file = savedFile
+                )
+                kotlinx.coroutines.withContext(Dispatchers.Main) {
+                    _uiState.update { it.copy(webArchives = updated) }
+                    showMessage("Saved offline page")
+                }
+            }
+        }
+    }
+
+    fun openWebArchive(item: com.fevro.browser.data.WebArchiveItem) {
+        val file = webArchiveStore.resolveArchiveFile(item.fileName)
+        if (file == null || !file.exists()) {
+            showMessage("Archive file missing")
+            deleteWebArchive(item.id)
+            return
+        }
+        val active = _uiState.value.activeTab ?: createNewTab(isIncognito = false)
+        val targetTab = if (active.isStartPage) active else createNewTab(isIncognito = active.isIncognito)
+        _uiState.update {
+            it.copy(
+                activeOverlay = ActiveOverlay.NONE,
+                activeSheet = ActiveBottomSheet.NONE
+            )
+        }
+        updateTab(targetTab.id) {
+            it.copy(
+                url = item.url.ifBlank { "file://${file.name}" },
+                title = item.title,
+                isLoading = false,
+                hasError = false,
+                isOfflineError = false
+            )
+        }
+        sessionManager.loadWebArchiveFile(
+            tabId = targetTab.id,
+            isIncognito = targetTab.isIncognito,
+            isDesktopMode = targetTab.isDesktopMode,
+            textZoomPercent = targetTab.textZoomPercent,
+            archiveFile = file
+        )
+    }
+
+    fun shareWebArchive(activityContext: Context, item: com.fevro.browser.data.WebArchiveItem) {
+        val file = webArchiveStore.resolveArchiveFile(item.fileName)
+        if (file == null || !file.exists()) {
+            showMessage("Archive file missing")
+            return
+        }
+        val shared = runCatching {
+            val uri = androidx.core.content.FileProvider.getUriForFile(
+                activityContext,
+                "${activityContext.packageName}.fileprovider",
+                file
+            )
+            val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                type = "multipart/related"
+                putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                putExtra(android.content.Intent.EXTRA_SUBJECT, item.title)
+                addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            activityContext.startActivity(
+                android.content.Intent.createChooser(intent, "Share Offline Page")
+            )
+            true
+        }.getOrDefault(false)
+        if (!shared) {
+            showMessage("Could not share archive")
+        }
+    }
+
+    fun deleteWebArchive(id: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val updated = webArchiveStore.deleteArchive(id)
+            kotlinx.coroutines.withContext(Dispatchers.Main) {
+                _uiState.update { it.copy(webArchives = updated) }
+            }
+        }
+    }
+
+    fun clearAllWebArchives() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val updated = webArchiveStore.clearAllArchives()
+            kotlinx.coroutines.withContext(Dispatchers.Main) {
+                _uiState.update { it.copy(webArchives = updated) }
+                showMessage("Offline pages cleared")
+            }
+        }
+    }
+
+    fun openPageMediaExtractor() {
+        val tab = _uiState.value.activeTab ?: return
+        if (tab.isStartPage || tab.hasError || !tab.url.startsWith("http", ignoreCase = true)) {
+            showMessage("Open a webpage to inspect media")
+            return
+        }
+        _uiState.update {
+            it.copy(
+                activeSheet = ActiveBottomSheet.NONE,
+                activeOverlay = ActiveOverlay.PAGE_MEDIA,
+                extractedPageMedia = emptyList(),
+                isExtractingPageMedia = true
+            )
+        }
+        sessionManager.extractPageMedia(tab.id) { media ->
+            _uiState.update {
+                it.copy(
+                    extractedPageMedia = media,
+                    isExtractingPageMedia = false
+                )
+            }
+        }
+    }
+
+    fun refreshPageMediaExtractor() {
+        val tab = _uiState.value.activeTab ?: return
+        if (tab.isStartPage || tab.hasError) return
+        _uiState.update { it.copy(isExtractingPageMedia = true) }
+        sessionManager.extractPageMedia(tab.id) { media ->
+            _uiState.update {
+                it.copy(
+                    extractedPageMedia = media,
+                    isExtractingPageMedia = false
+                )
+            }
+        }
+    }
+
+    fun downloadExtractedMedia(media: com.fevro.browser.engine.ExtractedPageMedia) {
+        val mime = when (media.kind) {
+            com.fevro.browser.engine.ExtractedMediaKind.IMAGE -> "image/*"
+            com.fevro.browser.engine.ExtractedMediaKind.VIDEO -> "video/*"
+            com.fevro.browser.engine.ExtractedMediaKind.AUDIO -> "audio/*"
+        }
+        startManualDownload(url = media.url, mimeType = mime)
     }
 
     fun printActivePage(activityContext: Context) {
@@ -3621,25 +4735,27 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun importPasswordsFromCsv(csv: String) {
-        val parsed = ImportExportHelper.parsePasswordsCsv(csv)
-        if (parsed.isEmpty()) {
-            showMessage("No valid Chrome/Firefox password entries found in CSV")
-            return
-        }
-        var importedCount = 0
-        parsed.forEach { item ->
-            val saved = passwordStore.upsertCredential(
-                hostOrUrl = item.host,
-                originUrl = item.originUrl,
-                username = item.username,
-                password = item.password
-            )
-            if (saved != null) importedCount++
-        }
-        if (importedCount > 0) {
-            showMessage("Imported $importedCount password${if (importedCount == 1) "" else "s"} into encrypted vault")
-        } else {
-            showMessage(_uiState.value.passwordVaultError ?: "Could not import passwords into vault")
+        viewModelScope.launch(Dispatchers.IO) {
+            val parsed = ImportExportHelper.parsePasswordsCsv(csv)
+            if (parsed.isEmpty()) {
+                showMessage("No valid Chrome/Firefox password entries found in CSV")
+                return@launch
+            }
+            var importedCount = 0
+            parsed.forEach { item ->
+                val saved = passwordStore.upsertCredential(
+                    hostOrUrl = item.host,
+                    originUrl = item.originUrl,
+                    username = item.username,
+                    password = item.password
+                )
+                if (saved != null) importedCount++
+            }
+            if (importedCount > 0) {
+                showMessage("Imported $importedCount password${if (importedCount == 1) "" else "s"} into encrypted vault")
+            } else {
+                showMessage(_uiState.value.passwordVaultError ?: "Could not import passwords into vault")
+            }
         }
     }
 
@@ -3776,10 +4892,21 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     override fun onPageStarted(tabId: String, url: String) {
         clearMediaStateForTab(tabId)
+        if (_uiState.value.elementZapper.isActive && _uiState.value.elementZapper.tabId == tabId) {
+            _uiState.update { it.copy(elementZapper = ElementZapperState()) }
+        }
+        if (_uiState.value.autoScroll.isActive && _uiState.value.autoScroll.tabId == tabId) {
+            _uiState.update { it.copy(autoScroll = AutoScrollState()) }
+        }
         synchronized(pendingTabBlockedIncrements) {
             pendingTabBlockedIncrements.remove(tabId)
             pendingTabBlockedHosts.remove(tabId)
             pendingTabTrackerEvents.remove(tabId)
+        }
+        val prevTabUrl = _uiState.value.tabs.firstOrNull { it.id == tabId }?.url
+        if (prevTabUrl != url) {
+            synchronized(pendingNetworkLogsByTab) { pendingNetworkLogsByTab.remove(tabId) }
+            _uiState.update { it.copy(devNetworkEntriesByTab = it.devNetworkEntriesByTab - tabId) }
         }
         updateTab(tabId) {
             val isSameUrl = it.url == url
@@ -3787,6 +4914,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 url = url,
                 isLoading = true,
                 progress = 15,
+                mediaPlaybackRate = if (isSameUrl) it.mediaPlaybackRate else 1.0f,
                 blockedCount = if (isSameUrl) it.blockedCount else 0,
                 blockedHosts = if (isSameUrl) it.blockedHosts else emptyMap(),
                 trackerRecords = if (isSameUrl) it.trackerRecords else emptyMap(),
@@ -3884,6 +5012,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 if (state.preferences.openLinksInBackground) {
                     showMessage("Opened in background tab")
                 }
+            }
+            WebTextSelectionAction.CLIP_TO_NOTES -> {
+                addQuoteToSiteNotes(
+                    host = activeTab?.displayHost,
+                    quote = trimmed,
+                    sourceUrl = activeTab?.url.orEmpty()
+                )
             }
         }
     }
@@ -4436,6 +5571,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         videoHeight: Int
     ) {
         val tab = _uiState.value.tabs.firstOrNull { it.id == tabId }
+        val isIncognitoTab = tab?.isIncognito == true
         val resolvedTitle = title.ifBlank { tab?.title.orEmpty() }.ifBlank { "Web Media" }
         val resolvedSubtitle = subtitle.ifBlank { tab?.displayHost.orEmpty() }.ifBlank { "Fevro Browser" }
         if (isEnded) {
@@ -4445,7 +5581,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update {
             it.copy(
                 activeMediaTabId = tabId,
-                activeMediaTitle = resolvedTitle,
+                activeMediaTitle = if (isIncognitoTab) "Private media" else resolvedTitle,
                 isWebMediaPlaying = isPlaying,
                 isWebVideoPlaying = isPlaying && isVideo,
                 activeVideoWidth = if (isVideo && videoWidth > 0) videoWidth else if (!isPlaying) it.activeVideoWidth else 0,
@@ -4459,12 +5595,82 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             title = resolvedTitle,
             subtitle = resolvedSubtitle,
             isPlaying = isPlaying,
-            supportsSkip = true
+            supportsSkip = true,
+            isIncognito = isIncognitoTab
         )
+    }
+
+    override fun onConsoleMessageLogged(
+        tabId: String,
+        level: DevConsoleLevel,
+        message: String,
+        source: String,
+        lineNumber: Int
+    ) {
+        appendDevConsoleEntry(
+            tabId = tabId,
+            entry = DevConsoleEntry(
+                level = level,
+                message = message,
+                source = source,
+                lineNumber = lineNumber
+            )
+        )
+    }
+
+    override fun onElementZapperSelection(
+        tabId: String,
+        selector: String,
+        matchCount: Int,
+        hiddenCount: Int
+    ) {
+        _uiState.update { state ->
+            if (!state.elementZapper.isActive || state.elementZapper.tabId != tabId) {
+                state
+            } else {
+                state.copy(
+                    elementZapper = state.elementZapper.copy(
+                        selectedSelector = selector,
+                        matchCount = matchCount,
+                        hiddenCount = hiddenCount
+                    )
+                )
+            }
+        }
+    }
+
+    override fun onNetworkRequestLogged(tabId: String, entry: com.fevro.browser.engine.DevNetworkEntry) {
+        synchronized(pendingNetworkLogsByTab) {
+            val list = pendingNetworkLogsByTab.getOrPut(tabId) { mutableListOf() }
+            if (list.size < 250) list.add(entry)
+        }
+        if (networkLogFlushJob?.isActive != true) {
+            networkLogFlushJob = viewModelScope.launch {
+                delay(220)
+                val snapshot = synchronized(pendingNetworkLogsByTab) {
+                    if (pendingNetworkLogsByTab.isEmpty()) emptyMap()
+                    else pendingNetworkLogsByTab.mapValues { it.value.toList() }.also {
+                        pendingNetworkLogsByTab.clear()
+                    }
+                }
+                if (snapshot.isNotEmpty()) {
+                    _uiState.update { state ->
+                        val merged = state.devNetworkEntriesByTab.toMutableMap()
+                        snapshot.forEach { (tid, batch) ->
+                            val existing = merged[tid].orEmpty()
+                            merged[tid] = (existing + batch).takeLast(220)
+                        }
+                        state.copy(devNetworkEntriesByTab = merged)
+                    }
+                }
+            }
+        }
     }
 
     override fun onCleared() {
         super.onCleared()
+        autoRefreshJobsByTab.values.forEach { it.cancel() }
+        autoRefreshJobsByTab.clear()
         networkMonitor.release()
         downloadEngine.release()
         readerTtsController.release()
@@ -4528,6 +5734,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     }
                 }
                 if (blocks.isEmpty()) return null
+                val rawLeadImage = obj.optString("leadImageUrl", "").trim()
+                val safeLeadImage = if (SecureDnsResolver.isPublicRemoteHttpsUrl(rawLeadImage)) rawLeadImage else ""
                 ReaderArticle(
                     title = obj.optString("title").ifBlank { fallbackTitle },
                     byline = obj.optString("byline", ""),
@@ -4536,7 +5744,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     wordCount = obj.optInt("wordCount", blocks.sumOf { it.text.split(Regex("\\s+")).size }),
                     blocks = blocks,
                     publishedDate = obj.optString("publishedDate", ""),
-                    leadImageUrl = obj.optString("leadImageUrl", ""),
+                    leadImageUrl = safeLeadImage,
                     strippedClutterCount = obj.optInt("strippedClutterCount", 0)
                 )
             }.getOrNull()

@@ -15,12 +15,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -140,7 +142,8 @@ fun StartPageView(
     isOnline: Boolean = true,
     onOpenNetworkSettings: () -> Unit = {},
     applyTopStatusBarPadding: Boolean = false,
-    showTopModeBar: Boolean = true
+    showTopModeBar: Boolean = true,
+    renderWallpaperBackdrop: Boolean = true
 ) {
     var showAddDialog by remember { mutableStateOf(false) }
     var editingBookmark by remember { mutableStateOf<BookmarkEntity?>(null) }
@@ -177,13 +180,22 @@ fun StartPageView(
     val hasWallpaper = !isIncognito && preferences.startPageWallpaper != StartPageWallpaper.NONE
     val dimAlpha = (preferences.wallpaperDimAmount / 100f).coerceIn(0f, 0.85f)
 
+    val topStatusInset = if (applyTopStatusBarPadding) {
+        WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    } else {
+        0.dp
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
+            .background(
+                if (hasWallpaper && !renderWallpaperBackdrop) Color.Transparent
+                else MaterialTheme.colorScheme.background
+            ),
         contentAlignment = Alignment.TopCenter
     ) {
-        if (hasWallpaper) {
+        if (hasWallpaper && renderWallpaperBackdrop) {
             StartPageWallpaperBackdrop(
                 wallpaper = preferences.startPageWallpaper,
                 customUri = preferences.customWallpaperUri,
@@ -195,9 +207,13 @@ fun StartPageView(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .then(if (applyTopStatusBarPadding) Modifier.statusBarsPadding() else Modifier)
                 .widthIn(max = 640.dp),
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
+            contentPadding = PaddingValues(
+                start = 20.dp,
+                end = 20.dp,
+                top = topStatusInset + 10.dp,
+                bottom = 14.dp
+            ),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             // 1. Minimalist Top Utility Bar: Mode Switcher + Settings (shown only when using Bottom Bar)

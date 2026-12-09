@@ -53,13 +53,17 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOff
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.ViewList
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.VolumeOff
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -104,8 +108,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import com.fevro.browser.data.BrowserWorkspace
 import com.fevro.browser.data.TabLayoutMode
 import com.fevro.browser.localization.LocalAppStrings
+import com.fevro.browser.ui.components.IncognitoLockVeil
 import com.fevro.browser.ui.theme.ShieldEmerald
 import com.fevro.browser.viewmodel.TabGroup
 import com.fevro.browser.viewmodel.TabGroupColor
@@ -163,11 +169,30 @@ fun TabSwitcherScreen(
     onToggleGroupCollapsed: (groupId: String) -> Unit,
     onUngroupCategory: (groupId: String) -> Unit,
     onCloseGroup: (groupId: String) -> Unit,
+    onTogglePinTab: (tabId: String) -> Unit = {},
+    onDuplicateTab: (tabId: String) -> Unit = {},
+    onToggleMuteTab: (tabId: String) -> Unit = {},
+    workspaces: List<BrowserWorkspace> = listOf(BrowserWorkspace.DEFAULT),
+    activeWorkspaceId: String = BrowserWorkspace.DEFAULT_ID,
+    onSelectWorkspace: (String) -> Unit = {},
+    onCreateWorkspace: (String, TabGroupColor) -> Unit = { _, _ -> },
+    onDeleteWorkspace: (String) -> Unit = {},
+    activeWebViewPoolCount: Int = 0,
+    onHibernateIdleTabs: () -> Unit = {},
+    isIncognitoLocked: Boolean = false,
+    onUnlockIncognito: () -> Unit = {},
+    onCloseAllIncognitoFromLock: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val strings = LocalAppStrings.current
-    val allSegmentTabs = remember(tabs, isIncognitoSegment) {
-        tabs.filter { it.isIncognito == isIncognitoSegment && !it.isArchived }.sortedBy { it.orderIndex }
+    val allSegmentTabs = remember(tabs, isIncognitoSegment, activeWorkspaceId) {
+        tabs
+            .filter {
+                it.isIncognito == isIncognitoSegment &&
+                    !it.isArchived &&
+                    (isIncognitoSegment || it.workspaceId == activeWorkspaceId)
+            }
+            .sortedWith(compareByDescending<TabSession> { it.isPinned }.thenBy { it.orderIndex })
     }
     val duplicateCount = remember(allSegmentTabs) {
         val urls = allSegmentTabs
@@ -216,6 +241,9 @@ fun TabSwitcherScreen(
     var moveTabTarget by remember { mutableStateOf<TabSession?>(null) }
     var showConfirmCloseAllDialog by remember { mutableStateOf(false) }
     var isArchivedSectionExpanded by remember { mutableStateOf(false) }
+    var showCreateWorkspaceDialog by remember { mutableStateOf(false) }
+    var newWorkspaceName by remember { mutableStateOf("") }
+    var newWorkspaceColor by remember { mutableStateOf(TabGroupColor.EMERALD) }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -223,11 +251,13 @@ fun TabSwitcherScreen(
             Surface(
                 color = MaterialTheme.colorScheme.background,
                 tonalElevation = 0.dp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -357,6 +387,90 @@ fun TabSwitcherScreen(
                                 modifier = Modifier.testTag("tab_switcher_close")
                             ) {
                                 Icon(Icons.Filled.Close, contentDescription = "Close tab switcher")
+                            }
+                        }
+                    }
+
+                    // Workspaces Switcher Bar (Normal segment)
+                    if (!isIncognitoSegment) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 14.dp)
+                                .padding(bottom = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            workspaces.forEach { ws ->
+                                val selected = ws.id == activeWorkspaceId
+                                val count = tabs.count { !it.isIncognito && !it.isArchived && it.workspaceId == ws.id }
+                                Surface(
+                                    onClick = { onSelectWorkspace(ws.id) },
+                                    shape = RoundedCornerShape(50),
+                                    color = if (selected) ws.color.color.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                    border = BorderStroke(
+                                        if (selected) 1.dp else 0.75.dp,
+                                        if (selected) ws.color.color else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                                    ),
+                                    modifier = Modifier.testTag("workspace_chip_${ws.id}")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(7.dp)
+                                                .clip(CircleShape)
+                                                .background(ws.color.color)
+                                        )
+                                        Text(
+                                            text = "${ws.name} ($count)",
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                            ),
+                                            color = if (selected) ws.color.color else MaterialTheme.colorScheme.onSurface
+                                        )
+                                        if (!ws.isDefault && selected) {
+                                            IconButton(
+                                                onClick = { onDeleteWorkspace(ws.id) },
+                                                modifier = Modifier.size(18.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Close,
+                                                    contentDescription = "Delete workspace",
+                                                    tint = ws.color.color,
+                                                    modifier = Modifier.size(13.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            Surface(
+                                onClick = {
+                                    newWorkspaceName = ""
+                                    showCreateWorkspaceDialog = true
+                                },
+                                shape = RoundedCornerShape(50),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+                                modifier = Modifier.testTag("workspace_add_chip")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(Icons.Filled.Add, contentDescription = "New Workspace", modifier = Modifier.size(14.dp))
+                                    Text(
+                                        text = "Space",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
                         }
                     }
@@ -552,6 +666,35 @@ fun TabSwitcherScreen(
                                 }
                             }
                         }
+
+                        // One-tap RAM Booster / Hibernate Idle Tabs chip
+                        if (activeWebViewPoolCount > 1) {
+                            Surface(
+                                onClick = onHibernateIdleTabs,
+                                shape = RoundedCornerShape(50),
+                                color = ShieldEmerald.copy(alpha = 0.14f),
+                                border = BorderStroke(0.75.dp, ShieldEmerald.copy(alpha = 0.4f)),
+                                modifier = Modifier.testTag("tab_hibernate_ram_chip")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Memory,
+                                        contentDescription = "Hibernate idle tabs",
+                                        tint = ShieldEmerald,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = "Free RAM ($activeWebViewPoolCount)",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = ShieldEmerald
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     HorizontalDivider(
@@ -683,7 +826,14 @@ fun TabSwitcherScreen(
             }
         }
     ) { innerPadding ->
-        if (segmentTabs.isEmpty() && normalizedQuery.isNotEmpty()) {
+        if (isIncognitoSegment && isIncognitoLocked) {
+            IncognitoLockVeil(
+                privateTabCount = incognitoCount,
+                onUnlocked = onUnlockIncognito,
+                onClosePrivateTabs = onCloseAllIncognitoFromLock,
+                modifier = Modifier.padding(innerPadding)
+            )
+        } else if (segmentTabs.isEmpty() && normalizedQuery.isNotEmpty()) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1036,6 +1186,59 @@ fun TabSwitcherScreen(
         }
     }
 
+    if (showCreateWorkspaceDialog) {
+        AlertDialog(
+            onDismissRequest = { showCreateWorkspaceDialog = false },
+            title = { Text("New Workspace") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedTextField(
+                        value = newWorkspaceName,
+                        onValueChange = { newWorkspaceName = it.take(24) },
+                        placeholder = { Text("Work, Research, Dev…") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("workspace_name_input")
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TabGroupColor.entries.forEach { option ->
+                            val selected = newWorkspaceColor == option
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .background(option.color)
+                                    .then(
+                                        if (selected) Modifier.border(2.5.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
+                                        else Modifier
+                                    )
+                                    .clickable { newWorkspaceColor = option }
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (newWorkspaceName.isNotBlank()) {
+                            onCreateWorkspace(newWorkspaceName, newWorkspaceColor)
+                            showCreateWorkspaceDialog = false
+                        }
+                    },
+                    modifier = Modifier.testTag("workspace_create_confirm")
+                ) { Text("Create") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreateWorkspaceDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
     // Confirm Close All Tabs Dialog (when enabled in Preferences)
     if (showConfirmCloseAllDialog) {
         AlertDialog(
@@ -1117,6 +1320,64 @@ fun TabSwitcherScreen(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                onTogglePinTab(tab.id)
+                                moveTabTarget = null
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("dialog_toggle_pin_tab_${tab.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.PushPin,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(if (tab.isPinned) "Unpin" else "Pin Tab", maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                onDuplicateTab(tab.id)
+                                moveTabTarget = null
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("dialog_duplicate_tab_${tab.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.ContentCopy,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text("Duplicate", maxLines = 1)
+                        }
+                    }
+                    if (!tab.isStartPage) {
+                        OutlinedButton(
+                            onClick = {
+                                onToggleMuteTab(tab.id)
+                                moveTabTarget = null
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("dialog_toggle_mute_tab_${tab.id}")
+                        ) {
+                            Icon(
+                                imageVector = if (tab.isMuted) Icons.Filled.VolumeUp else Icons.Filled.VolumeOff,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (tab.isMuted) "Unmute Tab" else "Mute Tab", maxLines = 1)
+                        }
+                    }
                     Surface(
                         onClick = {
                             onAssignTabToGroup(tab.id, null)
@@ -1526,6 +1787,14 @@ private fun TabGridCard(
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(Modifier.width(6.dp))
+                } else if (tab.isPinned) {
+                    Icon(
+                        imageVector = Icons.Filled.PushPin,
+                        contentDescription = "Pinned tab",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
                 } else {
                     Icon(
                         imageVector = Icons.Filled.DragIndicator,
@@ -1543,6 +1812,16 @@ private fun TabGridCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
+
+                if (tab.isMuted) {
+                    Icon(
+                        imageVector = Icons.Filled.VolumeOff,
+                        contentDescription = "Muted",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Spacer(Modifier.width(2.dp))
+                }
 
                 if (!isMultiSelectMode) {
                     IconButton(
@@ -1744,6 +2023,14 @@ private fun TabListRowCard(
                         GroupMembershipBadge(
                             group = group,
                             modifier = Modifier.testTag("tab_list_group_badge_${tab.id}")
+                        )
+                    }
+                    if (tab.isMuted) {
+                        Icon(
+                            imageVector = Icons.Filled.VolumeOff,
+                            contentDescription = "Muted",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(13.dp)
                         )
                     }
                     Text(
