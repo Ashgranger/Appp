@@ -29,6 +29,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -63,6 +64,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -143,7 +146,8 @@ fun StartPageView(
     onOpenNetworkSettings: () -> Unit = {},
     applyTopStatusBarPadding: Boolean = false,
     showTopModeBar: Boolean = true,
-    renderWallpaperBackdrop: Boolean = true
+    renderWallpaperBackdrop: Boolean = true,
+    onScrollPositionChanged: (firstVisibleIndex: Int, scrollOffsetPx: Int) -> Unit = { _, _ -> }
 ) {
     var showAddDialog by remember { mutableStateOf(false) }
     var editingBookmark by remember { mutableStateOf<BookmarkEntity?>(null) }
@@ -204,7 +208,17 @@ fun StartPageView(
                 modifier = Modifier.fillMaxSize()
             )
         }
+        val listState = rememberLazyListState()
+        val scrollPosition by remember {
+            derivedStateOf {
+                listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+            }
+        }
+        LaunchedEffect(scrollPosition) {
+            onScrollPositionChanged(scrollPosition.first, scrollPosition.second)
+        }
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 640.dp),

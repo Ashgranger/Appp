@@ -101,6 +101,7 @@ interface WebViewSessionListener {
     fun onSitePermissionPromptRequested(prompt: PendingSitePermissionPrompt)
     fun onFindResult(tabId: String, activeMatchOrdinal: Int, numberOfMatches: Int)
     fun onScrollDirectionChanged(scrollingDown: Boolean)
+    fun onWebScrollChanged(tabId: String, scrollY: Int) {}
     fun onContextMenuRequested(payload: ContextMenuPayload)
     fun onDownloadRequested(url: String, userAgent: String?, contentDisposition: String?, mimeType: String?)
     fun onFullscreenShow(view: View, callback: WebChromeClient.CustomViewCallback)
@@ -344,6 +345,8 @@ class WebViewSessionManager(
     }
 
     fun hasWebView(tabId: String): Boolean = pool.containsKey(tabId)
+
+    fun isTabScrolledToTop(tabId: String): Boolean = (pool[tabId]?.scrollY ?: 0) <= 12
 
     fun updateSitePermissions(permissions: Map<String, SitePermissionEntity>) {
         sitePermissionsByHost.clear()
@@ -2248,6 +2251,7 @@ class WebViewSessionManager(
 
         var lastScrollY = 0
         webView.setOnScrollChangeListener { _, _, scrollY, _, _ ->
+            listener.onWebScrollChanged(tabId, scrollY)
             val delta = scrollY - lastScrollY
             if (delta > 20 && scrollY > 64) {
                 listener.onScrollDirectionChanged(true)

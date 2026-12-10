@@ -477,8 +477,9 @@ data class BrowserUiState(
     val isTabMultiSelectMode: Boolean = false,
     val selectedTabIds: Set<String> = emptySet(),
     val tabLayoutOverride: TabLayoutMode? = null,
-    // Toolbar auto-hide visibility
+    // Toolbar auto-hide visibility & scroll-reactive top status strip
     val isChromeVisible: Boolean = true,
+    val isViewportAtTop: Boolean = true,
     // Filter list update status
     val isUpdatingFilterLists: Boolean = false,
     val activeRuleCount: Int = 0,

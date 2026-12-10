@@ -19,8 +19,10 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
@@ -40,9 +42,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -69,6 +73,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -108,6 +113,7 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.fevro.browser.data.DarkWebpageMode
 import com.fevro.browser.data.DownloadStatus
+import com.fevro.browser.data.ThemeMode
 import com.fevro.browser.data.ImageLoadingPolicy
 import com.fevro.browser.data.OmniboxPosition
 import com.fevro.browser.data.SitePermissionEntity
@@ -658,13 +664,54 @@ fun BrowserRootScreen(
                 }
             },
             topBar = {
-                if (!isBottomBar && !isInPictureInPictureMode) omniboxBarContent()
+                if (!isInPictureInPictureMode) {
+                    if (!isBottomBar) {
+                        omniboxBarContent()
+                    } else {
+                        val isStaticTopScreen = activeTab.hasError || state.splitScreen.isActive
+                        val showTopStatusStrip = state.activeOverlay == ActiveOverlay.NONE &&
+                            (isStaticTopScreen || state.isViewportAtTop)
+                        val topStripColor = when {
+                            activeTab.isIncognito -> MaterialTheme.colorScheme.background
+                            state.preferences.themeMode == ThemeMode.AMOLED -> MaterialTheme.colorScheme.background
+                            isDarkTheme -> MaterialTheme.colorScheme.background
+                            else -> MaterialTheme.colorScheme.surface
+                        }
+                        AnimatedVisibility(
+                            visible = showTopStatusStrip,
+                            enter = expandVertically(tween(180, easing = FastOutSlowInEasing)) + fadeIn(tween(140)),
+                            exit = shrinkVertically(tween(160, easing = FastOutSlowInEasing)) + fadeOut(tween(110))
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .windowInsetsTopHeight(WindowInsets.statusBars)
+                                    .background(topStripColor)
+                                    .testTag("theme_top_status_strip")
+                            ) {
+                                if (!isDarkTheme && !activeTab.isStartPage) {
+                                    HorizontalDivider(
+                                        thickness = 0.5.dp,
+                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f),
+                                        modifier = Modifier.align(Alignment.BottomCenter)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             },
             bottomBar = {
                 if (isBottomBar && !isInPictureInPictureMode) omniboxBarContent()
             }
         ) { innerPadding ->
-            val topSafeInset = !isInPictureInPictureMode && (isBottomBar || (!state.isChromeVisible && !state.findInPage.isActive))
+            val topStripActive = !isInPictureInPictureMode &&
+                isBottomBar &&
+                state.activeOverlay == ActiveOverlay.NONE &&
+                (activeTab.hasError || state.splitScreen.isActive || state.isViewportAtTop)
+            val topSafeInset = !isInPictureInPictureMode &&
+                !topStripActive &&
+                (isBottomBar || (!state.isChromeVisible && !state.findInPage.isActive))
             val bottomSafeInset = !isInPictureInPictureMode && !isBottomBar && activeTab.isStartPage
             val showAutofillBar = !isInPictureInPictureMode &&
                 !activeTab.isStartPage &&
@@ -781,9 +828,12 @@ fun BrowserRootScreen(
                                 onOpenSettings = { viewModel.openSettings(SettingsSection.GENERAL) },
                                 isOnline = state.isOnline,
                                 onOpenNetworkSettings = { openDeviceNetworkSettings(context) },
-                                applyTopStatusBarPadding = topSafeInset,
+                                applyTopStatusBarPadding = false,
                                 showTopModeBar = isBottomBar,
-                                renderWallpaperBackdrop = false
+                                renderWallpaperBackdrop = false,
+                                onScrollPositionChanged = { idx, offset ->
+                                    viewModel.onStartPageScrollChanged(idx, offset)
+                                }
                             )
                         }
                         activeTab.hasError && activeTab.isSafeBrowsingWarning -> {

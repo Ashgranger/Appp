@@ -1191,6 +1191,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 activeOverlay = ActiveOverlay.NONE,
                 activeSheet = ActiveBottomSheet.NONE,
                 isChromeVisible = true,
+                isViewportAtTop = true,
                 findInPage = FindInPageState(),
                 autofillBannerDismissedForHost = null,
                 tabs = state.tabs.map {
@@ -1238,6 +1239,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 activeOverlay = ActiveOverlay.NONE,
                 activeSheet = ActiveBottomSheet.NONE,
                 isChromeVisible = true,
+                isViewportAtTop = true,
                 findInPage = FindInPageState(),
                 autofillMatchesForActiveTab = emptyList(),
                 autofillBannerDismissedForHost = null,
@@ -1328,6 +1330,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 activeOverlay = ActiveOverlay.NONE,
                 activeSheet = ActiveBottomSheet.NONE,
                 isChromeVisible = true,
+                isViewportAtTop = true,
                 autofillMatchesForActiveTab = emptyList(),
                 autofillBannerDismissedForHost = null,
                 tabs = state.tabs.map {
@@ -1683,7 +1686,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 findInPage = FindInPageState(),
                 autofillBannerDismissedForHost = null,
                 tabTransitionDirection = computedDirection,
-                isChromeVisible = true
+                isChromeVisible = true,
+                isViewportAtTop = state.tabs.firstOrNull { it.id == tabId }?.let { target ->
+                    if (target.isStartPage) true else sessionManager.isTabScrolledToTop(tabId)
+                } ?: true
             )
             updated.copy(autofillMatchesForActiveTab = computeAutofillMatches(updated))
         }
@@ -4898,6 +4904,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         if (_uiState.value.autoScroll.isActive && _uiState.value.autoScroll.tabId == tabId) {
             _uiState.update { it.copy(autoScroll = AutoScrollState()) }
         }
+        if (_uiState.value.activeTabId == tabId && !_uiState.value.isViewportAtTop) {
+            _uiState.update { it.copy(isViewportAtTop = true) }
+        }
         synchronized(pendingTabBlockedIncrements) {
             pendingTabBlockedIncrements.remove(tabId)
             pendingTabBlockedHosts.remove(tabId)
@@ -5360,6 +5369,32 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val shouldShow = !scrollingDown
         if (state.isChromeVisible != shouldShow) {
             _uiState.update { it.copy(isChromeVisible = shouldShow) }
+        }
+    }
+
+    override fun onWebScrollChanged(tabId: String, scrollY: Int) {
+        val state = _uiState.value
+        if (state.activeTabId != tabId) return
+        val nextAtTop = when {
+            scrollY <= 12 -> true
+            scrollY >= 96 -> false
+            else -> state.isViewportAtTop
+        }
+        if (state.isViewportAtTop != nextAtTop) {
+            _uiState.update { it.copy(isViewportAtTop = nextAtTop) }
+        }
+    }
+
+    fun onStartPageScrollChanged(firstVisibleItemIndex: Int, firstVisibleItemScrollOffset: Int) {
+        val state = _uiState.value
+        if (state.activeTab?.isStartPage != true) return
+        val nextAtTop = when {
+            firstVisibleItemIndex == 0 && firstVisibleItemScrollOffset <= 12 -> true
+            firstVisibleItemIndex > 0 || firstVisibleItemScrollOffset >= 96 -> false
+            else -> state.isViewportAtTop
+        }
+        if (state.isViewportAtTop != nextAtTop) {
+            _uiState.update { it.copy(isViewportAtTop = nextAtTop) }
         }
     }
 
