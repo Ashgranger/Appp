@@ -270,43 +270,4 @@ class Wave4And5FeaturesTest {
         val stopJs = TabMemorySaver.buildAutoScrollScript(active = false, speedMultiplier = 2.0f, reverse = false)
         assertTrue(stopJs.contains("cancelAnimationFrame"))
     }
-
-    @Test
-    fun `bottom quick actions defaults serialization toggle and reorder work cleanly`() {
-        val defaults = ToolbarShortcutAction.DEFAULT_BOTTOM_QUICK_ACTIONS
-        assertEquals(ToolbarShortcutAction.BOOKMARKS, defaults[0])
-        assertEquals(ToolbarShortcutAction.HISTORY, defaults[1])
-        assertEquals(ToolbarShortcutAction.DOWNLOADS, defaults[2])
-
-        val serialized = ToolbarShortcutAction.serializeQuickActions(
-            listOf(ToolbarShortcutAction.DOWNLOADS, ToolbarShortcutAction.BOOKMARKS, ToolbarShortcutAction.NONE, ToolbarShortcutAction.DOWNLOADS)
-        )
-        assertEquals("DOWNLOADS,BOOKMARKS", serialized)
-        assertEquals(
-            listOf(ToolbarShortcutAction.DOWNLOADS, ToolbarShortcutAction.BOOKMARKS),
-            ToolbarShortcutAction.parseQuickActions(serialized)
-        )
-        assertEquals(defaults, ToolbarShortcutAction.parseQuickActions("INVALID_ACTION,NONE"))
-
-        val toggledOff = ToolbarShortcutAction.toggleQuickAction(
-            listOf(ToolbarShortcutAction.BOOKMARKS, ToolbarShortcutAction.HISTORY),
-            ToolbarShortcutAction.HISTORY
-        )
-        assertEquals(listOf(ToolbarShortcutAction.BOOKMARKS), toggledOff)
-        // Cannot remove the last remaining quick action
-        assertEquals(
-            listOf(ToolbarShortcutAction.BOOKMARKS),
-            ToolbarShortcutAction.toggleQuickAction(toggledOff, ToolbarShortcutAction.BOOKMARKS)
-        )
-
-        val reordered = ToolbarShortcutAction.moveQuickAction(
-            listOf(ToolbarShortcutAction.BOOKMARKS, ToolbarShortcutAction.HISTORY, ToolbarShortcutAction.DOWNLOADS),
-            ToolbarShortcutAction.DOWNLOADS,
-            -1
-        )
-        assertEquals(
-            listOf(ToolbarShortcutAction.BOOKMARKS, ToolbarShortcutAction.DOWNLOADS, ToolbarShortcutAction.HISTORY),
-            reordered
-        )
-    }
 }

@@ -129,7 +129,6 @@ import com.fevro.browser.ui.components.IncognitoLockVeil
 import com.fevro.browser.ui.components.NetworkStatusBanner
 import com.fevro.browser.ui.components.OmniboxSearchOverlay
 import com.fevro.browser.ui.components.QrShareDialog
-import com.fevro.browser.ui.components.QuickActionsCustomizerSheet
 import com.fevro.browser.ui.components.SplitScreenViewport
 import com.fevro.browser.ui.components.WebViewViewportWithRefreshAndProgress
 import com.fevro.browser.ui.screens.CommandPaletteOverlay
@@ -514,22 +513,9 @@ fun BrowserRootScreen(
         }
     }
 
-    var quickActionsMenuExpanded by remember { mutableStateOf(false) }
-    var showQuickActionsCustomizer by remember { mutableStateOf(false) }
-
-    LaunchedEffect(state.activeOverlay, state.activeSheet, state.isChromeVisible) {
-        if (state.activeOverlay != ActiveOverlay.NONE ||
-            state.activeSheet != ActiveBottomSheet.NONE ||
-            !state.isChromeVisible
-        ) {
-            quickActionsMenuExpanded = false
-        }
-    }
-
-    // Predictive Back Handler hierarchy: Fullscreen -> Sheets -> Quick Actions -> Overlays -> Zapper -> Find -> WebView Back / Return to Parent Tab
+    // Predictive Back Handler hierarchy: Fullscreen -> Sheets -> Overlays -> Zapper -> Find -> WebView Back / Return to Parent Tab
     val shouldInterceptBack = fullscreenPair != null ||
         state.activeSheet != ActiveBottomSheet.NONE ||
-        quickActionsMenuExpanded ||
         state.activeOverlay != ActiveOverlay.NONE ||
         state.elementZapper.isActive ||
         state.autoScroll.isActive ||
@@ -541,7 +527,6 @@ fun BrowserRootScreen(
         when {
             fullscreenPair != null -> viewModel.dismissFullscreenVideo()
             state.activeSheet != ActiveBottomSheet.NONE -> viewModel.setBottomSheet(ActiveBottomSheet.NONE)
-            quickActionsMenuExpanded -> quickActionsMenuExpanded = false
             state.activeOverlay != ActiveOverlay.NONE -> viewModel.setOverlay(ActiveOverlay.NONE)
             state.elementZapper.isActive -> viewModel.exitElementZapper()
             state.autoScroll.isActive -> viewModel.stopAutoScroll()
@@ -625,16 +610,7 @@ fun BrowserRootScreen(
             swipeUpUrlBarForTabs = state.preferences.swipeUpUrlBarForTabs,
             quickAction1 = state.preferences.toolbarQuickAction1,
             quickAction2 = state.preferences.toolbarQuickAction2,
-            bottomQuickActions = state.preferences.bottomQuickActions,
-            quickActionsMenuExpanded = quickActionsMenuExpanded,
-            pinQuickActionsBar = state.preferences.pinQuickActionsBar,
-            onToggleQuickActionsMenu = { quickActionsMenuExpanded = !quickActionsMenuExpanded },
-            onOpenQuickActionsCustomizer = {
-                quickActionsMenuExpanded = false
-                showQuickActionsCustomizer = true
-            },
             onQuickActionClick = { action ->
-                quickActionsMenuExpanded = false
                 when (action) {
                     ToolbarShortcutAction.BOOKMARKS -> viewModel.openLibrary(LibraryTab.BOOKMARKS)
                     ToolbarShortcutAction.HISTORY -> viewModel.openLibrary(LibraryTab.HISTORY)
@@ -1742,44 +1718,6 @@ fun BrowserRootScreen(
             }
             ActiveOverlay.NONE -> Unit
             }
-        }
-
-        // Bottom Quick Actions Customizer Sheet
-        if (showQuickActionsCustomizer) {
-            QuickActionsCustomizerSheet(
-                selectedActions = state.preferences.bottomQuickActions,
-                pinQuickActionsBar = state.preferences.pinQuickActionsBar,
-                onToggleAction = { action ->
-                    viewModel.updatePreferences { prefs ->
-                        prefs.copy(
-                            bottomQuickActions = ToolbarShortcutAction.toggleQuickAction(
-                                prefs.bottomQuickActions,
-                                action
-                            )
-                        )
-                    }
-                },
-                onMoveAction = { action, delta ->
-                    viewModel.updatePreferences { prefs ->
-                        prefs.copy(
-                            bottomQuickActions = ToolbarShortcutAction.moveQuickAction(
-                                prefs.bottomQuickActions,
-                                action,
-                                delta
-                            )
-                        )
-                    }
-                },
-                onTogglePinBar = { pinned ->
-                    viewModel.updatePreferences { it.copy(pinQuickActionsBar = pinned) }
-                },
-                onResetDefaults = {
-                    viewModel.updatePreferences {
-                        it.copy(bottomQuickActions = ToolbarShortcutAction.DEFAULT_BOTTOM_QUICK_ACTIONS)
-                    }
-                },
-                onDismiss = { showQuickActionsCustomizer = false }
-            )
         }
 
         // Bottom Sheets
