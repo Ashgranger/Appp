@@ -96,16 +96,6 @@ class AppAnalyticsTracker(
             sdkCollectionSyncSink?.invoke(effectiveEnabled)
             runCatching {
                 firebaseAnalytics?.setAnalyticsCollectionEnabled(effectiveEnabled)
-                firebaseAnalytics?.setConsent(
-                    mapOf(
-                        FirebaseAnalytics.ConsentType.ANALYTICS_STORAGE to
-                            if (effectiveEnabled) FirebaseAnalytics.ConsentStatus.GRANTED
-                            else FirebaseAnalytics.ConsentStatus.DENIED,
-                        FirebaseAnalytics.ConsentType.AD_STORAGE to FirebaseAnalytics.ConsentStatus.DENIED,
-                        FirebaseAnalytics.ConsentType.AD_USER_DATA to FirebaseAnalytics.ConsentStatus.DENIED,
-                        FirebaseAnalytics.ConsentType.AD_PERSONALIZATION to FirebaseAnalytics.ConsentStatus.DENIED
-                    )
-                )
             }.onFailure { error ->
                 Log.w(TAG, "Failed to sync FirebaseAnalytics collection state", error)
             }

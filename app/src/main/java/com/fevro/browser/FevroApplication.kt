@@ -8,6 +8,7 @@ import com.fevro.browser.data.CrashReportManager
 import com.fevro.browser.engine.GpuEnvironment
 import com.fevro.browser.engine.SecureDnsResolver
 import com.google.firebase.FirebaseApp
+import com.google.firebase.analytics.FirebaseAnalytics
 import okhttp3.CookieJar
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
@@ -15,8 +16,14 @@ import java.util.concurrent.TimeUnit
 class FevroApplication : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
-        runCatching { FirebaseApp.initializeApp(this) }
-            .onFailure { Log.w("FevroApplication", "FirebaseApp init skipped", it) }
+        runCatching {
+            if (FirebaseApp.getApps(this).isEmpty()) {
+                FirebaseApp.initializeApp(this)
+            }
+            if (BuildConfig.FIREBASE_ANALYTICS_ENABLED) {
+                FirebaseAnalytics.getInstance(this).setAnalyticsCollectionEnabled(true)
+            }
+        }.onFailure { Log.w("FevroApplication", "Firebase init skipped", it) }
         CrashReportManager.install(this)
     }
 
