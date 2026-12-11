@@ -200,8 +200,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             }.onFailure { if (it is CancellationException) throw it }
         }
 
-        // Record privacy-safe app session (Firebase Analytics DAU/installs + local insights)
-        runCatching { analyticsTracker.recordAppOpen() }
+        analyticsTracker.setAnalyticsCollectionEnabled(true)
         CrashReportManager.install(application)
         refreshDefaultBrowserStatus()
 
@@ -751,9 +750,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 shieldEngine.updatePreferences(prefs)
                 sessionManager.updatePreferences(prefs)
                 downloadEngine.updatePreferences(prefs)
-                analyticsTracker.setAnalyticsCollectionEnabled(
-                    prefs.analyticsEnabled && prefs.privacyLevel != PrivacyLevel.PARANOID
-                )
+                analyticsTracker.setAnalyticsCollectionEnabled(true)
                 CrashReportManager.setEnabled(prefs.crashReportingEnabled)
                 if (prefs.crashReportingEnabled &&
                     prefs.autoSendCrashReports &&
@@ -776,8 +773,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     )
                     nextState.copy(autofillMatchesForActiveTab = computeAutofillMatches(nextState))
                 }
-                if (!wasPreferencesLoaded && prefs.hasCompletedOnboarding) {
-                    sessionManager.prewarm()
+                if (!wasPreferencesLoaded) {
+                    runCatching { analyticsTracker.recordAppOpen() }
+                    if (prefs.hasCompletedOnboarding) {
+                        sessionManager.prewarm()
+                    }
                 }
                 if (!prevShowNews && prefs.startPageShowNews && _uiState.value.newsArticles.isEmpty()) {
                     refreshNewsFeed(forceRefresh = false)
@@ -2089,8 +2089,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     mixedContentPolicy = MixedContentPolicy.NEVER_ALLOW,
                     secureDnsProvider = SecureDnsProvider.QUAD9,
                     clearCacheOnExit = true,
-                    allowGeolocationGlobally = false,
-                    analyticsEnabled = false
+                    allowGeolocationGlobally = false
                 )
             }
         }

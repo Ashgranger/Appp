@@ -352,6 +352,29 @@ class ExampleRobolectricTest {
     }
 
     @Test
+    fun `analytics tracker always syncs firebase collection state on first call`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val syncedStates = mutableListOf<Boolean>()
+        val tracker = AppAnalyticsTracker(
+            context = context,
+            sdkCollectionSyncSink = { syncedStates.add(it) }
+        )
+
+        // First call with true must still push to Firebase SDK to override any persisted opt-out
+        tracker.setAnalyticsCollectionEnabled(true)
+        assertEquals(listOf(true), syncedStates)
+
+        // Repeated identical call is deduplicated
+        tracker.setAnalyticsCollectionEnabled(true)
+        assertEquals(listOf(true), syncedStates)
+
+        // Toggling off and back on syncs both transitions
+        tracker.setAnalyticsCollectionEnabled(false)
+        tracker.setAnalyticsCollectionEnabled(true)
+        assertEquals(listOf(true, false, true), syncedStates)
+    }
+
+    @Test
     fun `default browser preferences use System theme and live search suggestions`() {
         val defaults = BrowserPreferencesState()
         assertEquals(ThemeMode.SYSTEM, defaults.themeMode)

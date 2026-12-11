@@ -67,11 +67,13 @@ import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.EditNote
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LocalFireDepartment
@@ -177,6 +179,11 @@ fun BrowserOmniboxBar(
     swipeUpUrlBarForTabs: Boolean = true,
     quickAction1: ToolbarShortcutAction = ToolbarShortcutAction.NONE,
     quickAction2: ToolbarShortcutAction = ToolbarShortcutAction.NONE,
+    bottomQuickActions: List<ToolbarShortcutAction> = ToolbarShortcutAction.DEFAULT_BOTTOM_QUICK_ACTIONS,
+    quickActionsMenuExpanded: Boolean = false,
+    pinQuickActionsBar: Boolean = false,
+    onToggleQuickActionsMenu: () -> Unit = {},
+    onOpenQuickActionsCustomizer: () -> Unit = {},
     onQuickActionClick: (ToolbarShortcutAction) -> Unit = {},
     isTransparentBackground: Boolean = false
 ) {
@@ -217,6 +224,14 @@ fun BrowserOmniboxBar(
                         thickness = 0.5.dp,
                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
                     )
+                    if (!findInPage.isActive) {
+                        BottomQuickActionsDock(
+                            visible = quickActionsMenuExpanded || pinQuickActionsBar,
+                            actions = bottomQuickActions,
+                            onActionClick = onQuickActionClick,
+                            onCustomizeClick = onOpenQuickActionsCustomizer
+                        )
+                    }
                 }
 
                 if (findInPage.isActive) {
@@ -533,30 +548,7 @@ fun BrowserOmniboxBar(
 
                         // Customizable 1-2 Quick Action Shortcuts next to the URL bar
                         activeQuickActions.forEach { action ->
-                            val icon = when (action) {
-                                ToolbarShortcutAction.NEW_TAB -> Icons.Rounded.Add
-                                ToolbarShortcutAction.READER_MODE -> Icons.Filled.Article
-                                ToolbarShortcutAction.SHARE -> Icons.Rounded.Share
-                                ToolbarShortcutAction.TRANSLATE -> Icons.Rounded.Translate
-                                ToolbarShortcutAction.BURN_SESSION -> Icons.Rounded.LocalFireDepartment
-                                ToolbarShortcutAction.HOME -> Icons.Rounded.Home
-                                ToolbarShortcutAction.BOOKMARK -> Icons.Filled.Bookmark
-                                ToolbarShortcutAction.DOWNLOADS -> Icons.Rounded.Download
-                                ToolbarShortcutAction.FIND_IN_PAGE -> Icons.Rounded.Search
-                                ToolbarShortcutAction.INCOGNITO -> Icons.Rounded.VisibilityOff
-                                ToolbarShortcutAction.EYE_CARE -> Icons.Rounded.Bedtime
-                                ToolbarShortcutAction.DEV_TOOLS -> Icons.Rounded.Terminal
-                                ToolbarShortcutAction.QR_SHARE -> Icons.Rounded.QrCode2
-                                ToolbarShortcutAction.SCREENSHOT -> Icons.Rounded.PhotoCamera
-                                ToolbarShortcutAction.ELEMENT_ZAPPER -> Icons.Rounded.Block
-                                ToolbarShortcutAction.PAGE_MEDIA -> Icons.Rounded.PermMedia
-                                ToolbarShortcutAction.SAVE_ARCHIVE -> Icons.Rounded.SaveAlt
-                                ToolbarShortcutAction.COMMAND_PALETTE -> Icons.Rounded.Bolt
-                                ToolbarShortcutAction.SPLIT_SCREEN -> Icons.Rounded.ViewAgenda
-                                ToolbarShortcutAction.SITE_NOTES -> Icons.Rounded.EditNote
-                                ToolbarShortcutAction.AUTO_SCROLL -> Icons.Rounded.UnfoldMore
-                                ToolbarShortcutAction.NONE -> Icons.Rounded.Add
-                            }
+                            val icon = iconForToolbarAction(action)
                             val tint = when (action) {
                                 ToolbarShortcutAction.BURN_SESSION -> MaterialTheme.colorScheme.error
                                 ToolbarShortcutAction.READER_MODE -> if (tab.isReaderEligible) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
@@ -573,6 +565,39 @@ fun BrowserOmniboxBar(
                                     imageVector = icon,
                                     contentDescription = action.label,
                                     tint = tint,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                        }
+
+                        // Bottom toolbar customizable Quick Actions Menu trigger (tap: toggle, long-press: customize)
+                        if (isBottom && !pinQuickActionsBar) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (quickActionsMenuExpanded) {
+                                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                                        } else {
+                                            Color.Transparent
+                                        }
+                                    )
+                                    .combinedClickable(
+                                        onClick = onToggleQuickActionsMenu,
+                                        onLongClick = onOpenQuickActionsCustomizer
+                                    )
+                                    .testTag("quick_actions_menu_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (quickActionsMenuExpanded) Icons.Rounded.ExpandMore else Icons.Rounded.Apps,
+                                    contentDescription = "Quick actions menu",
+                                    tint = if (quickActionsMenuExpanded) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
                                     modifier = Modifier.size(19.dp)
                                 )
                             }
@@ -736,6 +761,38 @@ fun BrowserOmniboxBar(
                                 },
                                 modifier = Modifier.size(20.dp)
                             )
+                        }
+
+                        if (!pinQuickActionsBar) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (quickActionsMenuExpanded) {
+                                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                                        } else {
+                                            Color.Transparent
+                                        }
+                                    )
+                                    .combinedClickable(
+                                        onClick = onToggleQuickActionsMenu,
+                                        onLongClick = onOpenQuickActionsCustomizer
+                                    )
+                                    .testTag("quick_actions_menu_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (quickActionsMenuExpanded) Icons.Rounded.ExpandMore else Icons.Rounded.Apps,
+                                    contentDescription = "Quick actions menu",
+                                    tint = if (quickActionsMenuExpanded) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                                    modifier = Modifier.size(21.dp)
+                                )
+                            }
                         }
 
                         IconButton(

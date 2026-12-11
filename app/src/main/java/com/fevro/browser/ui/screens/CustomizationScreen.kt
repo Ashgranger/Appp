@@ -110,6 +110,7 @@ import com.fevro.browser.data.TabOpenPosition
 import com.fevro.browser.data.ThemeMode
 import com.fevro.browser.data.ToolbarShortcutAction
 import com.fevro.browser.localization.LocalAppStrings
+import com.fevro.browser.ui.components.iconForToolbarAction
 import com.fevro.browser.ui.theme.AccentPreset
 import com.fevro.browser.ui.theme.LocalIsDarkTheme
 import com.fevro.browser.ui.theme.MonoCodeStyle
@@ -895,6 +896,73 @@ fun CustomizationScreen(
                             )
                         }
 
+                        item { SettingsSectionTitle("Bottom Quick Actions Menu") }
+                        item {
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "Always show above bottom bar",
+                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Switch(
+                                            checked = preferences.pinQuickActionsBar,
+                                            onCheckedChange = { v ->
+                                                onUpdatePreferences { it.copy(pinQuickActionsBar = v) }
+                                            },
+                                            modifier = Modifier.testTag("custom_pin_quick_actions_bar")
+                                        )
+                                    }
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState())
+                                    ) {
+                                        ToolbarShortcutAction.QUICK_MENU_CANDIDATES.forEach { action ->
+                                            val selected = action in preferences.bottomQuickActions
+                                            FilterChip(
+                                                selected = selected,
+                                                onClick = {
+                                                    onUpdatePreferences { prefs ->
+                                                        prefs.copy(
+                                                            bottomQuickActions = ToolbarShortcutAction.toggleQuickAction(
+                                                                prefs.bottomQuickActions,
+                                                                action
+                                                            )
+                                                        )
+                                                    }
+                                                },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        imageVector = iconForToolbarAction(action),
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                },
+                                                label = { Text(action.label) },
+                                                modifier = Modifier.testTag("custom_quick_menu_${action.name.lowercase()}")
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         item { SettingsSectionTitle("Toolbar Quick Action Shortcuts") }
                         item {
                             Surface(
@@ -907,32 +975,6 @@ fun CustomizationScreen(
                                     modifier = Modifier.padding(14.dp),
                                     verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    val iconForAction: (ToolbarShortcutAction) -> ImageVector = { action ->
-                                        when (action) {
-                                            ToolbarShortcutAction.NONE -> Icons.Rounded.Block
-                                            ToolbarShortcutAction.NEW_TAB -> Icons.Rounded.Add
-                                            ToolbarShortcutAction.READER_MODE -> Icons.Rounded.AutoStories
-                                            ToolbarShortcutAction.SHARE -> Icons.Rounded.Share
-                                            ToolbarShortcutAction.TRANSLATE -> Icons.Rounded.Translate
-                                            ToolbarShortcutAction.BURN_SESSION -> Icons.Rounded.LocalFireDepartment
-                                            ToolbarShortcutAction.HOME -> Icons.Rounded.Home
-                                            ToolbarShortcutAction.BOOKMARK -> Icons.Rounded.Bookmark
-                                            ToolbarShortcutAction.DOWNLOADS -> Icons.Rounded.Download
-                                            ToolbarShortcutAction.FIND_IN_PAGE -> Icons.Rounded.Search
-                                            ToolbarShortcutAction.INCOGNITO -> Icons.Rounded.VisibilityOff
-                                            ToolbarShortcutAction.EYE_CARE -> Icons.Rounded.Bedtime
-                                            ToolbarShortcutAction.DEV_TOOLS -> Icons.Rounded.Terminal
-                                            ToolbarShortcutAction.QR_SHARE -> Icons.Rounded.QrCode2
-                                            ToolbarShortcutAction.SCREENSHOT -> Icons.Rounded.PhotoCamera
-                                            ToolbarShortcutAction.ELEMENT_ZAPPER -> Icons.Rounded.Block
-                                            ToolbarShortcutAction.PAGE_MEDIA -> Icons.Rounded.PermMedia
-                                            ToolbarShortcutAction.SAVE_ARCHIVE -> Icons.Rounded.SaveAlt
-                                            ToolbarShortcutAction.COMMAND_PALETTE -> Icons.Rounded.Bolt
-                                            ToolbarShortcutAction.SPLIT_SCREEN -> Icons.Rounded.ViewAgenda
-                                            ToolbarShortcutAction.SITE_NOTES -> Icons.Rounded.EditNote
-                                            ToolbarShortcutAction.AUTO_SCROLL -> Icons.Rounded.UnfoldMore
-                                        }
-                                    }
                                     Text(
                                         text = "Button 1 • ${preferences.toolbarQuickAction1.label}",
                                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
@@ -950,7 +992,7 @@ fun CustomizationScreen(
                                                 onClick = { onUpdatePreferences { it.copy(toolbarQuickAction1 = action) } },
                                                 leadingIcon = {
                                                     Icon(
-                                                        imageVector = iconForAction(action),
+                                                        imageVector = iconForToolbarAction(action),
                                                         contentDescription = null,
                                                         modifier = Modifier.size(16.dp)
                                                     )
@@ -977,7 +1019,7 @@ fun CustomizationScreen(
                                                 onClick = { onUpdatePreferences { it.copy(toolbarQuickAction2 = action) } },
                                                 leadingIcon = {
                                                     Icon(
-                                                        imageVector = iconForAction(action),
+                                                        imageVector = iconForToolbarAction(action),
                                                         contentDescription = null,
                                                         modifier = Modifier.size(16.dp)
                                                     )

@@ -138,7 +138,7 @@ internal fun LazyListScope.advancedSettingsSection(
         }
     }
 
-    item { SettingsSectionTitle("Telemetry, Permissions & Developer Tools") }
+    item { SettingsSectionTitle("Diagnostics, Permissions & Developer Tools") }
     item {
         Surface(
             onClick = onOpenUserScripts,
@@ -178,14 +178,6 @@ internal fun LazyListScope.advancedSettingsSection(
                 )
             }
         }
-    }
-    item {
-        SettingSwitchRow(
-            title = "Anonymous Usage Telemetry",
-            checked = preferences.analyticsEnabled,
-            onCheckedChange = { v -> onUpdatePreferences { it.copy(analyticsEnabled = v) } },
-            tag = "adv_analytics_enabled"
-        )
     }
     item {
         Surface(

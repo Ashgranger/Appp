@@ -2,6 +2,7 @@ package com.fevro.browser.data
 
 import android.content.Context
 import android.os.Bundle
+import android.util.Log
 import com.fevro.browser.BuildConfig
 import com.google.firebase.FirebaseApp
 import com.google.firebase.analytics.FirebaseAnalytics
@@ -50,6 +51,7 @@ data class AppUsageMetrics(
  */
 class AppAnalyticsTracker(
     context: Context,
+    private val sdkCollectionSyncSink: ((Boolean) -> Unit)? = null,
     private val eventSink: ((String, Bundle?) -> Unit)? = null
 ) {
 
@@ -60,7 +62,12 @@ class AppAnalyticsTracker(
 
     private val firebaseAnalytics: FirebaseAnalytics? = if (isBuildAnalyticsEnabled) {
         runCatching {
+            if (FirebaseApp.getApps(appContext).isEmpty()) {
+                FirebaseApp.initializeApp(appContext)
+            }
             FirebaseAnalytics.getInstance(appContext)
+        }.onFailure { error ->
+            Log.w(TAG, "Failed to initialize FirebaseAnalytics", error)
         }.getOrNull()
     } else {
         null
@@ -74,6 +81,7 @@ class AppAnalyticsTracker(
     private var pendingBlockedMilestoneCount: Long = 0L
     @Volatile
     private var analyticsCollectionEnabled: Boolean = isBuildAnalyticsEnabled
+    private var hasSyncedSdkCollectionState: Boolean = false
 
     private val _metricsFlow = MutableStateFlow(loadMetrics(System.currentTimeMillis()))
     val metricsFlow: StateFlow<AppUsageMetrics> = _metricsFlow.asStateFlow()
@@ -81,11 +89,25 @@ class AppAnalyticsTracker(
     @Synchronized
     fun setAnalyticsCollectionEnabled(enabled: Boolean) {
         val effectiveEnabled = enabled && isBuildAnalyticsEnabled
-        if (analyticsCollectionEnabled == effectiveEnabled) return
+        if (hasSyncedSdkCollectionState && analyticsCollectionEnabled == effectiveEnabled) return
+        hasSyncedSdkCollectionState = true
         analyticsCollectionEnabled = effectiveEnabled
         if (isBuildAnalyticsEnabled) {
+            sdkCollectionSyncSink?.invoke(effectiveEnabled)
             runCatching {
                 firebaseAnalytics?.setAnalyticsCollectionEnabled(effectiveEnabled)
+                firebaseAnalytics?.setConsent(
+                    mapOf(
+                        FirebaseAnalytics.ConsentType.ANALYTICS_STORAGE to
+                            if (effectiveEnabled) FirebaseAnalytics.ConsentStatus.GRANTED
+                            else FirebaseAnalytics.ConsentStatus.DENIED,
+                        FirebaseAnalytics.ConsentType.AD_STORAGE to FirebaseAnalytics.ConsentStatus.DENIED,
+                        FirebaseAnalytics.ConsentType.AD_USER_DATA to FirebaseAnalytics.ConsentStatus.DENIED,
+                        FirebaseAnalytics.ConsentType.AD_PERSONALIZATION to FirebaseAnalytics.ConsentStatus.DENIED
+                    )
+                )
+            }.onFailure { error ->
+                Log.w(TAG, "Failed to sync FirebaseAnalytics collection state", error)
             }
         }
         _metricsFlow.value = loadMetrics(System.currentTimeMillis())
@@ -262,6 +284,8 @@ class AppAnalyticsTracker(
         eventSink?.invoke(name, params)
         runCatching {
             firebaseAnalytics?.logEvent(name, params)
+        }.onFailure { error ->
+            Log.w(TAG, "Failed to log Firebase event '$name'", error)
         }
     }
 
@@ -364,6 +388,7 @@ class AppAnalyticsTracker(
     }
 
     companion object {
+        private const val TAG = "FevroAnalytics"
         private const val PREFS_NAME = "browser_usage_analytics_v1"
         private const val KEY_FIRST_INSTALLED_AT = "first_installed_at"
         private const val KEY_TOTAL_SESSIONS = "total_sessions"

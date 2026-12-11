@@ -94,16 +94,22 @@ enum class SecureDnsProvider(val label: String, val subtitle: String, val dohEnd
 
 enum class ToolbarShortcutAction(val label: String) {
     NONE("None"),
+    BOOKMARKS("Bookmarks"),
+    HISTORY("History"),
+    DOWNLOADS("Downloads"),
+    READING_LIST("Reading List"),
     NEW_TAB("New Tab"),
+    INCOGNITO("Incognito"),
+    BOOKMARK("Bookmark Page"),
     READER_MODE("Reader Mode"),
     SHARE("Share"),
     TRANSLATE("Translate"),
-    BURN_SESSION("Burn Session"),
-    HOME("Home"),
-    BOOKMARK("Bookmark"),
-    DOWNLOADS("Downloads"),
     FIND_IN_PAGE("Find in Page"),
-    INCOGNITO("Incognito"),
+    HOME("Home"),
+    SPLIT_SCREEN("Split Screen"),
+    SITE_NOTES("Site Notes"),
+    COMMAND_PALETTE("Command Palette"),
+    AUTO_SCROLL("Auto-Scroll"),
     EYE_CARE("Eye-Care Filter"),
     DEV_TOOLS("DevTools"),
     QR_SHARE("QR Share"),
@@ -111,10 +117,63 @@ enum class ToolbarShortcutAction(val label: String) {
     ELEMENT_ZAPPER("Block Element"),
     PAGE_MEDIA("Page Media"),
     SAVE_ARCHIVE("Save Offline"),
-    COMMAND_PALETTE("Command Palette"),
-    SPLIT_SCREEN("Split Screen"),
-    SITE_NOTES("Site Notes"),
-    AUTO_SCROLL("Auto-Scroll")
+    BURN_SESSION("Burn Session");
+
+    companion object {
+        val DEFAULT_BOTTOM_QUICK_ACTIONS: List<ToolbarShortcutAction> = listOf(
+            BOOKMARKS,
+            HISTORY,
+            DOWNLOADS,
+            READING_LIST,
+            NEW_TAB,
+            INCOGNITO
+        )
+
+        val QUICK_MENU_CANDIDATES: List<ToolbarShortcutAction> = entries.filter { it != NONE }
+
+        fun parseQuickActions(raw: String?): List<ToolbarShortcutAction> {
+            if (raw.isNullOrBlank()) return DEFAULT_BOTTOM_QUICK_ACTIONS
+            val parsed = raw.split(',')
+                .mapNotNull { token ->
+                    val name = token.trim()
+                    if (name.isEmpty()) null else runCatching { valueOf(name) }.getOrNull()
+                }
+                .filter { it != NONE }
+                .distinct()
+            return parsed.ifEmpty { DEFAULT_BOTTOM_QUICK_ACTIONS }
+        }
+
+        fun serializeQuickActions(actions: List<ToolbarShortcutAction>): String {
+            return actions.filter { it != NONE }.distinct().joinToString(",") { it.name }
+        }
+
+        fun toggleQuickAction(
+            current: List<ToolbarShortcutAction>,
+            action: ToolbarShortcutAction
+        ): List<ToolbarShortcutAction> {
+            if (action == NONE) return current
+            return if (action in current) {
+                if (current.size <= 1) current else current.filterNot { it == action }
+            } else {
+                (current + action).take(10)
+            }
+        }
+
+        fun moveQuickAction(
+            current: List<ToolbarShortcutAction>,
+            action: ToolbarShortcutAction,
+            delta: Int
+        ): List<ToolbarShortcutAction> {
+            val idx = current.indexOf(action)
+            if (idx < 0) return current
+            val target = (idx + delta).coerceIn(0, current.lastIndex)
+            if (target == idx) return current
+            val mutable = current.toMutableList()
+            mutable.removeAt(idx)
+            mutable.add(target, action)
+            return mutable
+        }
+    }
 }
 
 enum class UserAgentProfile(val label: String, val subtitle: String) {
@@ -242,6 +301,8 @@ data class BrowserPreferencesState(
     val tabAutoArchivePeriod: TabAutoArchivePeriod = TabAutoArchivePeriod.DAYS_14,
     val toolbarQuickAction1: ToolbarShortcutAction = ToolbarShortcutAction.NONE,
     val toolbarQuickAction2: ToolbarShortcutAction = ToolbarShortcutAction.NONE,
+    val bottomQuickActions: List<ToolbarShortcutAction> = ToolbarShortcutAction.DEFAULT_BOTTOM_QUICK_ACTIONS,
+    val pinQuickActionsBar: Boolean = false,
     // Speed & Rendering Engine
     val turboModeEnabled: Boolean = true,
     val imageLoadingPolicy: ImageLoadingPolicy = ImageLoadingPolicy.LAZY_OPTIMIZED,
@@ -443,6 +504,8 @@ class BrowserPreferencesStore(private val context: Context) {
         val LOCK_INCOGNITO_TABS = booleanPreferencesKey("lock_incognito_tabs")
         val MEMORY_SAVER_ENABLED = booleanPreferencesKey("memory_saver_enabled")
         val TAB_SLEEP_TIMEOUT = stringPreferencesKey("tab_sleep_timeout")
+        val BOTTOM_QUICK_ACTIONS = stringPreferencesKey("bottom_quick_actions")
+        val PIN_QUICK_ACTIONS_BAR = booleanPreferencesKey("pin_quick_actions_bar")
         val TOTAL_BLOCKED = longPreferencesKey("total_blocked")
     }
 
@@ -486,6 +549,8 @@ class BrowserPreferencesStore(private val context: Context) {
         tabAutoArchivePeriod = p[Keys.TAB_AUTO_ARCHIVE_PERIOD]?.let { runCatching { TabAutoArchivePeriod.valueOf(it) }.getOrNull() } ?: TabAutoArchivePeriod.DAYS_14,
         toolbarQuickAction1 = p[Keys.TOOLBAR_QUICK_ACTION_1]?.let { runCatching { ToolbarShortcutAction.valueOf(it) }.getOrNull() } ?: ToolbarShortcutAction.NONE,
         toolbarQuickAction2 = p[Keys.TOOLBAR_QUICK_ACTION_2]?.let { runCatching { ToolbarShortcutAction.valueOf(it) }.getOrNull() } ?: ToolbarShortcutAction.NONE,
+        bottomQuickActions = ToolbarShortcutAction.parseQuickActions(p[Keys.BOTTOM_QUICK_ACTIONS]),
+        pinQuickActionsBar = p[Keys.PIN_QUICK_ACTIONS_BAR] ?: false,
         turboModeEnabled = p[Keys.TURBO_MODE] ?: true,
         imageLoadingPolicy = p[Keys.IMAGE_POLICY]?.let { runCatching { ImageLoadingPolicy.valueOf(it) }.getOrNull() } ?: ImageLoadingPolicy.LAZY_OPTIMIZED,
         cssPerfOptimizationEnabled = p[Keys.CSS_PERF_OPT] ?: true,
@@ -680,6 +745,8 @@ class BrowserPreferencesStore(private val context: Context) {
             p[Keys.LOCK_INCOGNITO_TABS] = updated.lockIncognitoTabs
             p[Keys.MEMORY_SAVER_ENABLED] = updated.memorySaverEnabled
             p[Keys.TAB_SLEEP_TIMEOUT] = updated.tabSleepTimeout.name
+            p[Keys.BOTTOM_QUICK_ACTIONS] = ToolbarShortcutAction.serializeQuickActions(updated.bottomQuickActions)
+            p[Keys.PIN_QUICK_ACTIONS_BAR] = updated.pinQuickActionsBar
             p[Keys.TOTAL_BLOCKED] = updated.totalTrackersBlocked
         }
     }
