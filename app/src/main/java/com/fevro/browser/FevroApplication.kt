@@ -5,8 +5,10 @@ import android.util.Log
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import com.fevro.browser.data.CrashReportManager
+import com.fevro.browser.data.RegionDetector
 import com.fevro.browser.engine.GpuEnvironment
 import com.fevro.browser.engine.SecureDnsResolver
+import com.fevro.browser.ui.components.PrivacyConsentStore
 import com.google.firebase.FirebaseApp
 import com.google.firebase.analytics.FirebaseAnalytics
 import okhttp3.CookieJar
@@ -16,14 +18,19 @@ import java.util.concurrent.TimeUnit
 class FevroApplication : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
-        runCatching {
-            if (FirebaseApp.getApps(this).isEmpty()) {
-                FirebaseApp.initializeApp(this)
-            }
-            if (BuildConfig.FIREBASE_ANALYTICS_ENABLED) {
+        val isChinaMainland = RegionDetector.init(this)
+        val requiresConsentGate = BuildConfig.APPGALLERY_EDITION || BuildConfig.CHINA_MAINLAND_EDITION
+        val canCollectAnalyticsNow = BuildConfig.FIREBASE_ANALYTICS_ENABLED &&
+            !isChinaMainland &&
+            (!requiresConsentGate || PrivacyConsentStore.isAccepted(this))
+        if (canCollectAnalyticsNow) {
+            runCatching {
+                if (FirebaseApp.getApps(this).isEmpty()) {
+                    FirebaseApp.initializeApp(this)
+                }
                 FirebaseAnalytics.getInstance(this).setAnalyticsCollectionEnabled(true)
-            }
-        }.onFailure { Log.w("FevroApplication", "Firebase init skipped", it) }
+            }.onFailure { Log.w("FevroApplication", "Firebase init skipped", it) }
+        }
         CrashReportManager.install(this)
     }
 

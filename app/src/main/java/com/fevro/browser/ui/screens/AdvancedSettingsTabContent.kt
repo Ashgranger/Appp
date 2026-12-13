@@ -18,8 +18,10 @@ import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.FileUpload
+import androidx.compose.material.icons.rounded.PrivacyTip
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -53,6 +55,7 @@ internal fun LazyListScope.advancedSettingsSection(
     activeUserScriptsCount: Int = 0,
     onOpenCrashReports: () -> Unit = {},
     onReplayOnboarding: () -> Unit = {},
+    onOpenPrivacyPolicy: () -> Unit = {},
     onExportSettingsBackup: () -> Unit = {},
     onImportSettingsBackup: () -> Unit = {},
     onRequestResetSitePermissions: () -> Unit,
@@ -410,29 +413,83 @@ internal fun LazyListScope.advancedSettingsSection(
                 .fillMaxWidth()
                 .testTag("adv_about_fevro_card")
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "Fevro Browser",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                )
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = MaterialTheme.colorScheme.primaryContainer
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text(
-                        text = "v${com.fevro.browser.BuildConfig.VERSION_NAME} (${com.fevro.browser.BuildConfig.VERSION_CODE})",
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = com.fevro.browser.ui.components.PrivacyPolicyConfig.APP_NAME_EN,
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                        )
+                        Text(
+                            text = "Developer: ${com.fevro.browser.ui.components.PrivacyPolicyConfig.DEVELOPER_NAME}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("adv_about_developer_text")
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.primaryContainer
+                    ) {
+                        val editionTag = when {
+                            com.fevro.browser.data.RegionDetector.isChinaMainland -> " CN"
+                            com.fevro.browser.BuildConfig.APPGALLERY_EDITION -> " AG"
+                            else -> ""
+                        }
+                        Text(
+                            text = "v${com.fevro.browser.BuildConfig.VERSION_NAME} (${com.fevro.browser.BuildConfig.VERSION_CODE})$editionTag",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                                .testTag("adv_about_version_badge")
+                        )
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                Surface(
+                    onClick = onOpenPrivacyPolicy,
+                    color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("adv_about_privacy_policy_row")
+                ) {
+                    Row(
                         modifier = Modifier
-                            .padding(horizontal = 10.dp, vertical = 4.dp)
-                            .testTag("adv_about_version_badge")
-                    )
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PrivacyTip,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Privacy Policy / 隐私政策",
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                            Text(
+                                text = com.fevro.browser.ui.components.PrivacyPolicyConfig.PRIVACY_POLICY_URL,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Filled.ChevronRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
         }

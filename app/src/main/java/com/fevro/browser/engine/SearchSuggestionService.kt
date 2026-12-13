@@ -98,12 +98,18 @@ class SearchSuggestionService(
         fun buildSuggestionUrl(query: String, engineId: String): String {
             val encoded = URLEncoder.encode(query.trim(), Charsets.UTF_8.name()).replace("+", "%20")
             return when (engineId.lowercase()) {
+                "baidu" -> "https://suggestion.baidu.com/su?wd=$encoded&action=opensearch"
+                "bing_cn", "sogou", "so360", "bilibili" -> "https://cn.bing.com/osjson.aspx?query=$encoded"
                 "google" -> "https://suggestqueries.google.com/complete/search?client=firefox&q=$encoded"
                 "duckduckgo" -> "https://duckduckgo.com/ac/?q=$encoded&type=list"
                 "bing" -> "https://api.bing.com/osjson.aspx?query=$encoded"
                 "brave" -> "https://search.brave.com/api/suggest?q=$encoded"
                 "wikipedia" -> "https://en.wikipedia.org/w/api.php?action=opensearch&search=$encoded&limit=8&namespace=0&format=json"
-                else -> "https://duckduckgo.com/ac/?q=$encoded&type=list"
+                else -> if (com.fevro.browser.data.RegionDetector.isChinaMainland) {
+                    "https://cn.bing.com/osjson.aspx?query=$encoded"
+                } else {
+                    "https://duckduckgo.com/ac/?q=$encoded&type=list"
+                }
             }
         }
 

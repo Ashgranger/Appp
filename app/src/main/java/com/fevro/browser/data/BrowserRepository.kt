@@ -8,6 +8,7 @@ import com.fevro.browser.engine.TrackerCategory
 import com.fevro.browser.viewmodel.SearchEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import com.fevro.browser.engine.SecureDnsResolver
@@ -95,8 +96,12 @@ class BrowserRepository(
     val siteTrackerExceptionsFlow: Flow<List<SiteTrackerExceptionEntity>> = siteTrackerDao.observeAllExceptions()
     val newsFeedSourcesFlow: Flow<List<NewsFeedSourceEntity>> = newsFeedSourceDao.observeAll()
 
-    val allSearchEnginesFlow: Flow<List<SearchEngine>> = customEngineDao.observeAll().map { custom ->
-        BUILT_IN_SEARCH_ENGINES + custom.map {
+    val allSearchEnginesFlow: Flow<List<SearchEngine>> = combine(
+        customEngineDao.observeAll(),
+        RegionDetector.isChinaMainlandFlow
+    ) { custom, isChina ->
+        val builtIn = if (isChina) CHINA_SEARCH_ENGINES else GLOBAL_SEARCH_ENGINES
+        builtIn + custom.map {
             SearchEngine(
                 id = it.id,
                 name = it.name,
@@ -118,26 +123,30 @@ class BrowserRepository(
         )
         val isUntouchedLegacySeed = existingBookmarks.size == legacySeedUrls.size &&
             existingBookmarks.all { it.isSpeedDial && it.url in legacySeedUrls }
+        val globalSeedUrls = setOf(
+            "https://www.google.com",
+            "https://m.youtube.com",
+            "https://en.wikipedia.org",
+            "https://www.amazon.com",
+            "https://www.instagram.com",
+            "https://x.com",
+            "https://www.reddit.com"
+        )
+        val isChinaMainland = RegionDetector.isChinaMainland
+        val shouldMigrateGlobalSeedToChina = isChinaMainland &&
+            existingBookmarks.size == globalSeedUrls.size &&
+            existingBookmarks.all { it.isSpeedDial && it.url in globalSeedUrls }
 
-        if (existingBookmarks.isEmpty() || isUntouchedLegacySeed) {
-            if (isUntouchedLegacySeed) {
+        if (existingBookmarks.isEmpty() || isUntouchedLegacySeed || shouldMigrateGlobalSeedToChina) {
+            if (isUntouchedLegacySeed || shouldMigrateGlobalSeedToChina) {
                 existingBookmarks.forEach { bookmarkDao.deleteById(it.id) }
             }
             val now = System.currentTimeMillis()
-            bookmarkDao.insertAll(
-                listOf(
-                    BookmarkEntity(title = "Google", url = "https://www.google.com", folder = "Speed Dial", isSpeedDial = true, createdAt = now - 7000),
-                    BookmarkEntity(title = "YouTube", url = "https://m.youtube.com", folder = "Speed Dial", isSpeedDial = true, createdAt = now - 6000),
-                    BookmarkEntity(title = "Wikipedia", url = "https://en.wikipedia.org", folder = "Speed Dial", isSpeedDial = true, createdAt = now - 5000),
-                    BookmarkEntity(title = "Amazon", url = "https://www.amazon.com", folder = "Speed Dial", isSpeedDial = true, createdAt = now - 4000),
-                    BookmarkEntity(title = "Instagram", url = "https://www.instagram.com", folder = "Speed Dial", isSpeedDial = true, createdAt = now - 3000),
-                    BookmarkEntity(title = "X", url = "https://x.com", folder = "Speed Dial", isSpeedDial = true, createdAt = now - 2000),
-                    BookmarkEntity(title = "Reddit", url = "https://www.reddit.com", folder = "Speed Dial", isSpeedDial = true, createdAt = now - 1000)
-                )
-            )
+            bookmarkDao.insertAll(defaultSpeedDialBookmarks(now, chinaEdition = isChinaMainland))
         }
         if (filterDao.subscriptionCount() == 0) {
             val now = System.currentTimeMillis()
+            val remoteDefaultsEnabled = !isChinaMainland
             filterDao.insertSubscriptions(
                 listOf(
                     FilterSubscriptionEntity(
@@ -145,7 +154,7 @@ class BrowserRepository(
                         name = "Peter Lowe's Ad & Tracking Server List",
                         category = "ADS",
                         sourceUrl = "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=hosts&showintro=0&mimetype=plaintext",
-                        isEnabled = true,
+                        isEnabled = remoteDefaultsEnabled,
                         ruleCount = SwiftShieldEngine.BASELINE_AD_DOMAINS.size,
                         lastUpdatedAt = now,
                         isBuiltIn = true
@@ -165,7 +174,7 @@ class BrowserRepository(
                         name = "Mobile Annoyances & Cookie Banners",
                         category = "ANNOYANCES",
                         sourceUrl = "https://v.firebog.net/hosts/AdguardDNS.txt",
-                        isEnabled = true,
+                        isEnabled = remoteDefaultsEnabled,
                         ruleCount = SwiftShieldEngine.BASELINE_ANNOYANCE_DOMAINS.size,
                         lastUpdatedAt = now,
                         isBuiltIn = true
@@ -174,7 +183,15 @@ class BrowserRepository(
             )
         }
         if (newsFeedSourceDao.count() == 0) {
-            newsFeedSourceDao.insertAll(defaultCuratedNewsSources())
+            newsFeedSourceDao.insertAll(defaultCuratedNewsSources(chinaEdition = isChinaMainland))
+        } else if (isChinaMainland) {
+            val existingSources = newsFeedSourceDao.getAllOnce()
+            val allBuiltInWestern = existingSources.isNotEmpty() &&
+                existingSources.all { it.isBuiltIn && !it.id.startsWith("feed_cn_") }
+            if (allBuiltInWestern) {
+                newsFeedSourceDao.clearAll()
+                newsFeedSourceDao.insertAll(defaultCuratedNewsSources(chinaEdition = true))
+            }
         }
     }
 
@@ -630,135 +647,214 @@ class BrowserRepository(
             return candidate.takeIf { SecureDnsResolver.isPublicRemoteHttpsUrl(it) }
         }
 
-        fun defaultCuratedNewsSources(): List<NewsFeedSourceEntity> = listOf(
-            NewsFeedSourceEntity(
-                id = "feed_bbc_top",
-                name = "BBC News",
-                feedUrl = "https://feeds.bbci.co.uk/news/rss.xml",
-                categoryName = "TOP_STORIES",
-                isEnabled = true,
-                isBuiltIn = true
-            ),
-            NewsFeedSourceEntity(
-                id = "feed_npr_top",
-                name = "NPR News",
-                feedUrl = "https://feeds.npr.org/1001/rss.xml",
-                categoryName = "TOP_STORIES",
-                isEnabled = true,
-                isBuiltIn = true
-            ),
-            NewsFeedSourceEntity(
-                id = "feed_google_top",
-                name = "Google News Top",
-                feedUrl = "https://news.google.com/rss?hl=en-US&gl=US&ceid=US:en",
-                categoryName = "TOP_STORIES",
-                isEnabled = false,
-                isBuiltIn = true
-            ),
-            NewsFeedSourceEntity(
-                id = "feed_bbc_tech",
-                name = "BBC Technology",
-                feedUrl = "https://feeds.bbci.co.uk/news/technology/rss.xml",
-                categoryName = "TECH",
-                isEnabled = true,
-                isBuiltIn = true
-            ),
-            NewsFeedSourceEntity(
-                id = "feed_arstechnica",
-                name = "Ars Technica",
-                feedUrl = "https://feeds.arstechnica.com/arstechnica/index",
-                categoryName = "TECH",
-                isEnabled = true,
-                isBuiltIn = true
-            ),
-            NewsFeedSourceEntity(
-                id = "feed_theverge",
-                name = "The Verge",
-                feedUrl = "https://www.theverge.com/rss/index.xml",
-                categoryName = "TECH",
-                isEnabled = false,
-                isBuiltIn = true
-            ),
-            NewsFeedSourceEntity(
-                id = "feed_hackernews",
-                name = "Hacker News",
-                feedUrl = "https://hnrss.org/frontpage",
-                categoryName = "TECH",
-                isEnabled = false,
-                isBuiltIn = true
-            ),
-            NewsFeedSourceEntity(
-                id = "feed_bbc_world",
-                name = "BBC World",
-                feedUrl = "https://feeds.bbci.co.uk/news/world/rss.xml",
-                categoryName = "WORLD",
-                isEnabled = true,
-                isBuiltIn = true
-            ),
-            NewsFeedSourceEntity(
-                id = "feed_aljazeera",
-                name = "Al Jazeera",
-                feedUrl = "https://www.aljazeera.com/xml/rss/all.xml",
-                categoryName = "WORLD",
-                isEnabled = false,
-                isBuiltIn = true
-            ),
-            NewsFeedSourceEntity(
-                id = "feed_bbc_business",
-                name = "BBC Business",
-                feedUrl = "https://feeds.bbci.co.uk/news/business/rss.xml",
-                categoryName = "BUSINESS",
-                isEnabled = true,
-                isBuiltIn = true
-            ),
-            NewsFeedSourceEntity(
-                id = "feed_cnbc",
-                name = "CNBC Top News",
-                feedUrl = "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=100003114",
-                categoryName = "BUSINESS",
-                isEnabled = false,
-                isBuiltIn = true
-            ),
-            NewsFeedSourceEntity(
-                id = "feed_bbc_science",
-                name = "BBC Science",
-                feedUrl = "https://feeds.bbci.co.uk/news/science_and_environment/rss.xml",
-                categoryName = "SCIENCE",
-                isEnabled = true,
-                isBuiltIn = true
-            ),
-            NewsFeedSourceEntity(
-                id = "feed_nasa",
-                name = "NASA Breaking News",
-                feedUrl = "https://www.nasa.gov/rss/dyn/breaking_news.rss",
-                categoryName = "SCIENCE",
-                isEnabled = false,
-                isBuiltIn = true
-            ),
-            NewsFeedSourceEntity(
-                id = "feed_bbc_sport",
-                name = "BBC Sport",
-                feedUrl = "https://feeds.bbci.co.uk/sport/rss.xml",
-                categoryName = "SPORTS",
-                isEnabled = true,
-                isBuiltIn = true
-            ),
-            NewsFeedSourceEntity(
-                id = "feed_espn",
-                name = "ESPN Headlines",
-                feedUrl = "https://www.espn.com/espn/rss/news",
-                categoryName = "SPORTS",
-                isEnabled = false,
-                isBuiltIn = true
+        fun defaultSpeedDialBookmarks(
+            now: Long = System.currentTimeMillis(),
+            chinaEdition: Boolean = RegionDetector.isChinaMainland
+        ): List<BookmarkEntity> = if (chinaEdition) {
+            listOf(
+                BookmarkEntity(title = "百度", url = "https://m.baidu.com", folder = "Speed Dial", isSpeedDial = true, createdAt = now - 7000),
+                BookmarkEntity(title = "必应", url = "https://cn.bing.com", folder = "Speed Dial", isSpeedDial = true, createdAt = now - 6000),
+                BookmarkEntity(title = "哔哩哔哩", url = "https://m.bilibili.com", folder = "Speed Dial", isSpeedDial = true, createdAt = now - 5000),
+                BookmarkEntity(title = "知乎", url = "https://www.zhihu.com", folder = "Speed Dial", isSpeedDial = true, createdAt = now - 4000),
+                BookmarkEntity(title = "微博", url = "https://m.weibo.cn", folder = "Speed Dial", isSpeedDial = true, createdAt = now - 3000),
+                BookmarkEntity(title = "京东", url = "https://m.jd.com", folder = "Speed Dial", isSpeedDial = true, createdAt = now - 2000),
+                BookmarkEntity(title = "百度百科", url = "https://baike.baidu.com", folder = "Speed Dial", isSpeedDial = true, createdAt = now - 1000)
             )
+        } else {
+            listOf(
+                BookmarkEntity(title = "Google", url = "https://www.google.com", folder = "Speed Dial", isSpeedDial = true, createdAt = now - 7000),
+                BookmarkEntity(title = "YouTube", url = "https://m.youtube.com", folder = "Speed Dial", isSpeedDial = true, createdAt = now - 6000),
+                BookmarkEntity(title = "Wikipedia", url = "https://en.wikipedia.org", folder = "Speed Dial", isSpeedDial = true, createdAt = now - 5000),
+                BookmarkEntity(title = "Amazon", url = "https://www.amazon.com", folder = "Speed Dial", isSpeedDial = true, createdAt = now - 4000),
+                BookmarkEntity(title = "Instagram", url = "https://www.instagram.com", folder = "Speed Dial", isSpeedDial = true, createdAt = now - 3000),
+                BookmarkEntity(title = "X", url = "https://x.com", folder = "Speed Dial", isSpeedDial = true, createdAt = now - 2000),
+                BookmarkEntity(title = "Reddit", url = "https://www.reddit.com", folder = "Speed Dial", isSpeedDial = true, createdAt = now - 1000)
+            )
+        }
+
+        fun defaultCuratedNewsSources(
+            chinaEdition: Boolean = RegionDetector.isChinaMainland
+        ): List<NewsFeedSourceEntity> = if (chinaEdition) {
+            listOf(
+                NewsFeedSourceEntity(
+                    id = "feed_cn_ithome",
+                    name = "IT之家",
+                    feedUrl = "https://www.ithome.com/rss/",
+                    categoryName = "TOP_STORIES",
+                    isEnabled = true,
+                    isBuiltIn = true
+                ),
+                NewsFeedSourceEntity(
+                    id = "feed_cn_36kr",
+                    name = "36氪",
+                    feedUrl = "https://36kr.com/feed",
+                    categoryName = "BUSINESS",
+                    isEnabled = true,
+                    isBuiltIn = true
+                ),
+                NewsFeedSourceEntity(
+                    id = "feed_cn_sspai",
+                    name = "少数派",
+                    feedUrl = "https://sspai.com/feed",
+                    categoryName = "TECH",
+                    isEnabled = true,
+                    isBuiltIn = true
+                ),
+                NewsFeedSourceEntity(
+                    id = "feed_cn_oschina",
+                    name = "开源中国",
+                    feedUrl = "https://www.oschina.net/news/rss",
+                    categoryName = "TECH",
+                    isEnabled = true,
+                    isBuiltIn = true
+                )
+            )
+        } else {
+            listOf(
+                NewsFeedSourceEntity(
+                    id = "feed_bbc_top",
+                    name = "BBC News",
+                    feedUrl = "https://feeds.bbci.co.uk/news/rss.xml",
+                    categoryName = "TOP_STORIES",
+                    isEnabled = true,
+                    isBuiltIn = true
+                ),
+                NewsFeedSourceEntity(
+                    id = "feed_npr_top",
+                    name = "NPR News",
+                    feedUrl = "https://feeds.npr.org/1001/rss.xml",
+                    categoryName = "TOP_STORIES",
+                    isEnabled = true,
+                    isBuiltIn = true
+                ),
+                NewsFeedSourceEntity(
+                    id = "feed_google_top",
+                    name = "Google News Top",
+                    feedUrl = "https://news.google.com/rss?hl=en-US&gl=US&ceid=US:en",
+                    categoryName = "TOP_STORIES",
+                    isEnabled = false,
+                    isBuiltIn = true
+                ),
+                NewsFeedSourceEntity(
+                    id = "feed_bbc_tech",
+                    name = "BBC Technology",
+                    feedUrl = "https://feeds.bbci.co.uk/news/technology/rss.xml",
+                    categoryName = "TECH",
+                    isEnabled = true,
+                    isBuiltIn = true
+                ),
+                NewsFeedSourceEntity(
+                    id = "feed_arstechnica",
+                    name = "Ars Technica",
+                    feedUrl = "https://feeds.arstechnica.com/arstechnica/index",
+                    categoryName = "TECH",
+                    isEnabled = true,
+                    isBuiltIn = true
+                ),
+                NewsFeedSourceEntity(
+                    id = "feed_theverge",
+                    name = "The Verge",
+                    feedUrl = "https://www.theverge.com/rss/index.xml",
+                    categoryName = "TECH",
+                    isEnabled = false,
+                    isBuiltIn = true
+                ),
+                NewsFeedSourceEntity(
+                    id = "feed_hackernews",
+                    name = "Hacker News",
+                    feedUrl = "https://hnrss.org/frontpage",
+                    categoryName = "TECH",
+                    isEnabled = false,
+                    isBuiltIn = true
+                ),
+                NewsFeedSourceEntity(
+                    id = "feed_bbc_world",
+                    name = "BBC World",
+                    feedUrl = "https://feeds.bbci.co.uk/news/world/rss.xml",
+                    categoryName = "WORLD",
+                    isEnabled = true,
+                    isBuiltIn = true
+                ),
+                NewsFeedSourceEntity(
+                    id = "feed_aljazeera",
+                    name = "Al Jazeera",
+                    feedUrl = "https://www.aljazeera.com/xml/rss/all.xml",
+                    categoryName = "WORLD",
+                    isEnabled = false,
+                    isBuiltIn = true
+                ),
+                NewsFeedSourceEntity(
+                    id = "feed_bbc_business",
+                    name = "BBC Business",
+                    feedUrl = "https://feeds.bbci.co.uk/news/business/rss.xml",
+                    categoryName = "BUSINESS",
+                    isEnabled = true,
+                    isBuiltIn = true
+                ),
+                NewsFeedSourceEntity(
+                    id = "feed_cnbc",
+                    name = "CNBC Top News",
+                    feedUrl = "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=100003114",
+                    categoryName = "BUSINESS",
+                    isEnabled = false,
+                    isBuiltIn = true
+                ),
+                NewsFeedSourceEntity(
+                    id = "feed_bbc_science",
+                    name = "BBC Science",
+                    feedUrl = "https://feeds.bbci.co.uk/news/science_and_environment/rss.xml",
+                    categoryName = "SCIENCE",
+                    isEnabled = true,
+                    isBuiltIn = true
+                ),
+                NewsFeedSourceEntity(
+                    id = "feed_nasa",
+                    name = "NASA Breaking News",
+                    feedUrl = "https://www.nasa.gov/rss/dyn/breaking_news.rss",
+                    categoryName = "SCIENCE",
+                    isEnabled = false,
+                    isBuiltIn = true
+                ),
+                NewsFeedSourceEntity(
+                    id = "feed_bbc_sport",
+                    name = "BBC Sport",
+                    feedUrl = "https://feeds.bbci.co.uk/sport/rss.xml",
+                    categoryName = "SPORTS",
+                    isEnabled = true,
+                    isBuiltIn = true
+                ),
+                NewsFeedSourceEntity(
+                    id = "feed_espn",
+                    name = "ESPN Headlines",
+                    feedUrl = "https://www.espn.com/espn/rss/news",
+                    categoryName = "SPORTS",
+                    isEnabled = false,
+                    isBuiltIn = true
+                )
+            )
+        }
+
+        val CHINA_SEARCH_ENGINES = listOf(
+            SearchEngine("baidu", "百度 (Baidu)", "https://m.baidu.com/s?word={query}", false),
+            SearchEngine("bing_cn", "必应 (Bing CN)", "https://cn.bing.com/search?q={query}", false),
+            SearchEngine("sogou", "搜狗 (Sogou)", "https://m.sogou.com/web/searchList.jsp?keyword={query}", false),
+            SearchEngine("so360", "360搜索", "https://m.so.com/s?q={query}", false),
+            SearchEngine("bilibili", "哔哩哔哩", "https://m.bilibili.com/search?keyword={query}", false)
         )
 
-        val BUILT_IN_SEARCH_ENGINES = listOf(
+        val GLOBAL_SEARCH_ENGINES = listOf(
             SearchEngine("google", "Google", "https://www.google.com/search?q={query}", false),
             SearchEngine("duckduckgo", "DuckDuckGo", "https://duckduckgo.com/?q={query}", false),
             SearchEngine("brave", "Brave Search", "https://search.brave.com/search?q={query}", false),
             SearchEngine("bing", "Bing", "https://www.bing.com/search?q={query}", false),
             SearchEngine("wikipedia", "Wikipedia", "https://en.wikipedia.org/w/index.php?search={query}", false)
         )
+
+        val BUILT_IN_SEARCH_ENGINES: List<SearchEngine>
+            get() = if (RegionDetector.isChinaMainland) {
+                CHINA_SEARCH_ENGINES
+            } else {
+                GLOBAL_SEARCH_ENGINES
+            }
     }
 }

@@ -12,6 +12,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.fevro.browser.BuildConfig
 import com.fevro.browser.localization.AppLanguage
 import com.fevro.browser.ui.theme.AccentPreset
 import kotlinx.coroutines.flow.Flow
@@ -217,7 +218,7 @@ data class BrowserPreferencesState(
     val startPageShowHero: Boolean = false,
     val startPageShowStats: Boolean = false,
     val startPageShowMostVisited: Boolean = true,
-    val startPageShowNews: Boolean = true,
+    val startPageShowNews: Boolean = !RegionDetector.isChinaMainland,
     val newsCardStyle: NewsCardStyle = NewsCardStyle.COMPACT,
     val newsShowThumbnails: Boolean = true,
     val newsDisabledCategories: Set<String> = emptySet(),
@@ -280,7 +281,7 @@ data class BrowserPreferencesState(
     val clearHistoryOnExit: Boolean = false,
     val clearCacheOnExit: Boolean = false,
     val clearCookiesOnExit: Boolean = false,
-    val defaultSearchEngineId: String = "google",
+    val defaultSearchEngineId: String = if (RegionDetector.isChinaMainland) "baidu" else "google",
     val searchSuggestionsEnabled: Boolean = true,
     val searchBangsEnabled: Boolean = true,
     // Local Encrypted Password Manager
@@ -316,6 +317,7 @@ data class BrowserPreferencesState(
     val crashReportingEnabled: Boolean = true,
     val autoSendCrashReports: Boolean = false,
     val backgroundAudioEnabled: Boolean = true,
+    val hasAcceptedPrivacyPolicy: Boolean = false,
     val hasCompletedOnboarding: Boolean = false,
     // Reader Defaults
     val readerFontSizeSp: Int = 18,
@@ -426,6 +428,7 @@ class BrowserPreferencesStore(private val context: Context) {
         val CRASH_REPORTING_ENABLED = booleanPreferencesKey("crash_reporting_enabled")
         val AUTO_SEND_CRASH_REPORTS = booleanPreferencesKey("auto_send_crash_reports")
         val BACKGROUND_AUDIO_ENABLED = booleanPreferencesKey("background_audio_enabled")
+        val HAS_ACCEPTED_PRIVACY_POLICY = booleanPreferencesKey("has_accepted_privacy_policy")
         val HAS_COMPLETED_ONBOARDING = booleanPreferencesKey("has_completed_onboarding")
 
         val READER_FONT_SIZE = intPreferencesKey("reader_font_size")
@@ -462,7 +465,7 @@ class BrowserPreferencesStore(private val context: Context) {
         startPageShowHero = p[Keys.START_SHOW_HERO] ?: false,
         startPageShowStats = p[Keys.START_SHOW_STATS] ?: false,
         startPageShowMostVisited = p[Keys.START_SHOW_MOST_VISITED] ?: true,
-        startPageShowNews = p[Keys.START_SHOW_NEWS] ?: true,
+        startPageShowNews = p[Keys.START_SHOW_NEWS] ?: !RegionDetector.isChinaMainland,
         newsCardStyle = p[Keys.NEWS_CARD_STYLE]?.let { runCatching { NewsCardStyle.valueOf(it) }.getOrNull() } ?: NewsCardStyle.COMPACT,
         newsShowThumbnails = p[Keys.NEWS_SHOW_THUMBNAILS] ?: true,
         newsDisabledCategories = p[Keys.NEWS_DISABLED_CATEGORIES] ?: emptySet(),
@@ -520,7 +523,8 @@ class BrowserPreferencesStore(private val context: Context) {
         clearHistoryOnExit = p[Keys.CLEAR_HISTORY_EXIT] ?: false,
         clearCacheOnExit = p[Keys.CLEAR_CACHE_EXIT] ?: false,
         clearCookiesOnExit = p[Keys.CLEAR_COOKIES_EXIT] ?: false,
-        defaultSearchEngineId = p[Keys.DEFAULT_SEARCH_ENGINE] ?: "google",
+        defaultSearchEngineId = p[Keys.DEFAULT_SEARCH_ENGINE]
+            ?: if (RegionDetector.isChinaMainland) "baidu" else "google",
         searchSuggestionsEnabled = p[Keys.SEARCH_SUGGESTIONS_ENABLED] ?: true,
         searchBangsEnabled = p[Keys.SEARCH_BANGS_ENABLED] ?: true,
         passwordManagerEnabled = p[Keys.PASSWORD_MANAGER_ENABLED] ?: true,
@@ -553,6 +557,7 @@ class BrowserPreferencesStore(private val context: Context) {
         crashReportingEnabled = p[Keys.CRASH_REPORTING_ENABLED] ?: true,
         autoSendCrashReports = p[Keys.AUTO_SEND_CRASH_REPORTS] ?: false,
         backgroundAudioEnabled = p[Keys.BACKGROUND_AUDIO_ENABLED] ?: true,
+        hasAcceptedPrivacyPolicy = p[Keys.HAS_ACCEPTED_PRIVACY_POLICY] ?: false,
         hasCompletedOnboarding = p[Keys.HAS_COMPLETED_ONBOARDING] ?: false,
         readerFontSizeSp = (p[Keys.READER_FONT_SIZE] ?: 18).coerceIn(14, 24),
         readerPaperTheme = p[Keys.READER_PAPER]?.let { runCatching { ReaderPaperTheme.valueOf(it) }.getOrNull() } ?: ReaderPaperTheme.LIGHT,
@@ -664,6 +669,7 @@ class BrowserPreferencesStore(private val context: Context) {
             p[Keys.CRASH_REPORTING_ENABLED] = updated.crashReportingEnabled
             p[Keys.AUTO_SEND_CRASH_REPORTS] = updated.autoSendCrashReports
             p[Keys.BACKGROUND_AUDIO_ENABLED] = updated.backgroundAudioEnabled
+            p[Keys.HAS_ACCEPTED_PRIVACY_POLICY] = updated.hasAcceptedPrivacyPolicy
             p[Keys.HAS_COMPLETED_ONBOARDING] = updated.hasCompletedOnboarding
             p[Keys.READER_FONT_SIZE] = updated.readerFontSizeSp.coerceIn(14, 24)
             p[Keys.READER_PAPER] = updated.readerPaperTheme.name
@@ -690,9 +696,11 @@ class BrowserPreferencesStore(private val context: Context) {
     suspend fun resetToDefaults() {
         context.browserDataStore.edit { p ->
             val lifetimeBlocked = p[Keys.TOTAL_BLOCKED] ?: 0L
+            val acceptedPrivacy = p[Keys.HAS_ACCEPTED_PRIVACY_POLICY] ?: false
             val completedOnboarding = p[Keys.HAS_COMPLETED_ONBOARDING] ?: false
             p.clear()
             p[Keys.TOTAL_BLOCKED] = lifetimeBlocked
+            p[Keys.HAS_ACCEPTED_PRIVACY_POLICY] = acceptedPrivacy
             p[Keys.HAS_COMPLETED_ONBOARDING] = completedOnboarding
         }
     }

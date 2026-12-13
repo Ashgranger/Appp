@@ -139,6 +139,13 @@ jobs:
           cp app/build/outputs/apk/release/app-release.apk release-output/fevro-browser-test-no-analytics.apk
           ls -lh release-output/
 
+      - name: Build Huawei AppGallery APK (China Mainland + Global Auto-Detect)
+        shell: bash
+        run: |
+          gradle :app:assembleRelease -PappGalleryEdition=true --no-daemon --stacktrace
+          cp app/build/outputs/apk/release/app-release.apk release-output/fevro-browser-appgallery-release.apk
+          ls -lh release-output/
+
       - name: Upload Release AAB Artifact
         uses: actions/upload-artifact@v4
         with:
@@ -160,17 +167,25 @@ jobs:
           path: release-output/fevro-browser-test-no-analytics.apk
           if-no-files-found: error
 
-      - name: Publish Direct Download AAB, Release APK, and Test APK to GitHub Releases
+      - name: Upload Huawei AppGallery APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fevro-browser-appgallery-release-apk
+          path: release-output/fevro-browser-appgallery-release.apk
+          if-no-files-found: error
+
+      - name: Publish Direct Download AAB, World APK, AppGallery APK, and Test APK to GitHub Releases
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="latest-apk"
-          RELEASE_NOTES="Download fevro-browser-release.aab (Android App Bundle), fevro-browser-release.apk (production APK), or fevro-browser-test-no-analytics.apk (testing APK with Firebase Analytics completely disabled) below."
+          RELEASE_NOTES="Download fevro-browser-release.aab / fevro-browser-release.apk (Main World version with Firebase Analytics and no China rules), fevro-browser-appgallery-release.apk (Huawei AppGallery version supporting both China Mainland & Global users automatically in one APK), or fevro-browser-test-no-analytics.apk (testing APK with Firebase Analytics disabled) below."
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" \
               release-output/fevro-browser-release.aab \
               release-output/fevro-browser-release.apk \
+              release-output/fevro-browser-appgallery-release.apk \
               release-output/fevro-browser-test-no-analytics.apk \
               --clobber
             gh release edit "$TAG" --notes "$RELEASE_NOTES"
@@ -178,6 +193,7 @@ jobs:
             gh release create "$TAG" \
               release-output/fevro-browser-release.aab \
               release-output/fevro-browser-release.apk \
+              release-output/fevro-browser-appgallery-release.apk \
               release-output/fevro-browser-test-no-analytics.apk \
               --title "Fevro Browser Release AAB & APK" \
               --notes "$RELEASE_NOTES"

@@ -441,6 +441,134 @@ class ExampleRobolectricTest {
         assertEquals(5, article.blocks.size)
         assertEquals(3, article.readingMinutes)
     }
+
+    @Test
+    fun `privacy consent store defaults to false and persists acceptance`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        com.fevro.browser.ui.components.PrivacyConsentStore.reset(context)
+        assertFalse(com.fevro.browser.ui.components.PrivacyConsentStore.isAccepted(context))
+
+        com.fevro.browser.ui.components.PrivacyConsentStore.markAccepted(context)
+        assertTrue(com.fevro.browser.ui.components.PrivacyConsentStore.isAccepted(context))
+
+        assertEquals("ashgranger", com.fevro.browser.ui.components.PrivacyPolicyConfig.DEVELOPER_NAME)
+        assertEquals("https://ashgranger.github.io/Pry/", com.fevro.browser.ui.components.PrivacyPolicyConfig.PRIVACY_POLICY_URL)
+        assertTrue(com.fevro.browser.ui.components.PrivacyPolicyConfig.shouldDefaultToChinese(chinaMainlandEdition = true, locale = java.util.Locale.US))
+        assertTrue(com.fevro.browser.ui.components.PrivacyPolicyConfig.shouldDefaultToChinese(chinaMainlandEdition = false, locale = java.util.Locale.SIMPLIFIED_CHINESE))
+        assertFalse(com.fevro.browser.ui.components.PrivacyPolicyConfig.shouldDefaultToChinese(chinaMainlandEdition = false, locale = java.util.Locale.US))
+    }
+
+    @Test
+    fun `china mainland edition defaults use mainland-accessible sites and search engines`() {
+        val cnSpeedDials = com.fevro.browser.data.BrowserRepository.defaultSpeedDialBookmarks(chinaEdition = true)
+        assertTrue(cnSpeedDials.isNotEmpty())
+        assertTrue(cnSpeedDials.any { it.url.contains("baidu.com") })
+        assertTrue(cnSpeedDials.any { it.url.contains("cn.bing.com") })
+        assertFalse(cnSpeedDials.any { it.url.contains("google.com") || it.url.contains("youtube.com") || it.url.contains("reddit.com") })
+
+        val cnEngines = com.fevro.browser.data.BrowserRepository.CHINA_SEARCH_ENGINES
+        assertEquals("baidu", cnEngines.first().id)
+        assertTrue(cnEngines.any { it.id == "bing_cn" })
+        assertTrue(SearchSuggestionService.buildSuggestionUrl("天气", "baidu").contains("suggestion.baidu.com"))
+        assertTrue(SearchSuggestionService.buildSuggestionUrl("天气", "bing_cn").contains("cn.bing.com/osjson.aspx"))
+    }
+
+    @Test
+    fun `region detector distinguishes Chinese Mainland from non-China global users`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        com.fevro.browser.data.RegionDetector.resetForTesting(context)
+
+        // Default Main World build keeps Firebase Analytics active with zero China auto-detect rules
+        assertFalse(BuildConfig.APPGALLERY_EDITION)
+        assertTrue(BuildConfig.FIREBASE_ANALYTICS_ENABLED)
+        assertFalse(com.fevro.browser.data.RegionDetector.isAutoDetectionEnabled)
+        assertFalse(com.fevro.browser.data.RegionDetector.init(context))
+
+        // Mainland China signals (even with English locale on Wi-Fi-only device!)
+        assertTrue(
+            com.fevro.browser.data.RegionDetector.isOfflineChinaMainland(
+                forceBuildFlag = false,
+                simCountryIso = "",
+                networkCountryIso = "",
+                timeZoneId = "Asia/Shanghai",
+                localeCountry = "US"
+            )
+        )
+        assertTrue(
+            com.fevro.browser.data.RegionDetector.isOfflineChinaMainland(
+                forceBuildFlag = false,
+                simCountryIso = "cn",
+                networkCountryIso = "",
+                timeZoneId = "UTC",
+                localeCountry = "US"
+            )
+        )
+        assertTrue(
+            com.fevro.browser.data.RegionDetector.isOfflineChinaMainland(
+                forceBuildFlag = false,
+                simCountryIso = "",
+                networkCountryIso = "",
+                timeZoneId = "UTC",
+                localeCountry = "CN"
+            )
+        )
+
+        // Non-China users (including HK, TW, SG, India, Europe, US) stay on Global defaults
+        assertFalse(
+            com.fevro.browser.data.RegionDetector.isOfflineChinaMainland(
+                forceBuildFlag = false,
+                simCountryIso = "in",
+                networkCountryIso = "in",
+                timeZoneId = "Asia/Kolkata",
+                localeCountry = "IN"
+            )
+        )
+        assertFalse(
+            com.fevro.browser.data.RegionDetector.isOfflineChinaMainland(
+                forceBuildFlag = false,
+                simCountryIso = "hk",
+                networkCountryIso = "hk",
+                timeZoneId = "Asia/Hong_Kong",
+                localeCountry = "HK"
+            )
+        )
+        assertFalse(
+            com.fevro.browser.data.RegionDetector.isOfflineChinaMainland(
+                forceBuildFlag = false,
+                simCountryIso = "tw",
+                networkCountryIso = "tw",
+                timeZoneId = "Asia/Taipei",
+                localeCountry = "TW"
+            )
+        )
+        assertFalse(
+            com.fevro.browser.data.RegionDetector.isOfflineChinaMainland(
+                forceBuildFlag = false,
+                simCountryIso = "sg",
+                networkCountryIso = "sg",
+                timeZoneId = "Asia/Singapore",
+                localeCountry = "SG"
+            )
+        )
+
+        // Runtime flip updates built-in search engines & !tr bang dynamically
+        com.fevro.browser.data.RegionDetector.setChinaMainlandForTesting(context, true)
+        assertEquals("baidu", com.fevro.browser.data.BrowserRepository.BUILT_IN_SEARCH_ENGINES.first().id)
+        assertTrue(
+            com.fevro.browser.engine.OmniboxBangsEngine.parseBangQuery("!tr hello")!!
+                .resolvedUrl.contains("cn.bing.com/translator")
+        )
+
+        com.fevro.browser.data.RegionDetector.setChinaMainlandForTesting(context, false)
+        assertEquals("google", com.fevro.browser.data.BrowserRepository.BUILT_IN_SEARCH_ENGINES.first().id)
+        assertTrue(
+            com.fevro.browser.engine.OmniboxBangsEngine.parseBangQuery("!tr hello")!!
+                .resolvedUrl.contains("translate.google.com")
+        )
+        com.fevro.browser.data.RegionDetector.resetForTesting(context)
+    }
 }
+
+
 
 

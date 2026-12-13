@@ -190,17 +190,26 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             }.onFailure { if (it is CancellationException) throw it }
         }
 
+        com.fevro.browser.data.RegionDetector.init(application)
+
         viewModelScope.launch {
             runCatching {
                 repository.ensureSeeded()
                 val prefs = repository.preferencesFlow.first()
-                if (repository.shouldAutoUpdateFilters(prefs)) {
+                val canAutoUpdateFilters = (!requiresPrivacyConsentPopup() || prefs.hasAcceptedPrivacyPolicy) &&
+                    !com.fevro.browser.data.RegionDetector.isChinaMainland &&
+                    repository.shouldAutoUpdateFilters(prefs)
+                if (canAutoUpdateFilters) {
                     launch { updateFilterListsNow(silent = true) }
                 }
             }.onFailure { if (it is CancellationException) throw it }
         }
 
-        analyticsTracker.setAnalyticsCollectionEnabled(true)
+        analyticsTracker.setAnalyticsCollectionEnabled(
+            isAnalyticsAllowedNow(
+                prefsAccepted = com.fevro.browser.ui.components.PrivacyConsentStore.isAccepted(application)
+            )
+        )
         CrashReportManager.install(application)
         refreshDefaultBrowserStatus()
 
@@ -750,7 +759,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 shieldEngine.updatePreferences(prefs)
                 sessionManager.updatePreferences(prefs)
                 downloadEngine.updatePreferences(prefs)
-                analyticsTracker.setAnalyticsCollectionEnabled(true)
+                val consented = !requiresPrivacyConsentPopup() ||
+                    prefs.hasAcceptedPrivacyPolicy ||
+                    com.fevro.browser.ui.components.PrivacyConsentStore.isAccepted(getApplication())
+                if (prefs.hasAcceptedPrivacyPolicy && !com.fevro.browser.ui.components.PrivacyConsentStore.isAccepted(getApplication())) {
+                    com.fevro.browser.ui.components.PrivacyConsentStore.markAccepted(getApplication())
+                }
+                val isChinaRegion = com.fevro.browser.data.RegionDetector.isChinaMainland
+                analyticsTracker.setAnalyticsCollectionEnabled(consented && !isChinaRegion)
                 CrashReportManager.setEnabled(prefs.crashReportingEnabled)
                 if (prefs.crashReportingEnabled &&
                     prefs.autoSendCrashReports &&
@@ -774,12 +790,17 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     nextState.copy(autofillMatchesForActiveTab = computeAutofillMatches(nextState))
                 }
                 if (!wasPreferencesLoaded) {
-                    runCatching { analyticsTracker.recordAppOpen() }
-                    if (prefs.hasCompletedOnboarding) {
+                    if (consented && !isChinaRegion) {
+                        runCatching { analyticsTracker.recordAppOpen() }
+                        if (com.fevro.browser.data.RegionDetector.isAutoDetectionEnabled) {
+                            runChinaNetworkFallbackProbeIfNeeded()
+                        }
+                    }
+                    if (consented && prefs.hasCompletedOnboarding) {
                         sessionManager.prewarm()
                     }
                 }
-                if (!prevShowNews && prefs.startPageShowNews && _uiState.value.newsArticles.isEmpty()) {
+                if (consented && !prevShowNews && prefs.startPageShowNews && _uiState.value.newsArticles.isEmpty()) {
                     refreshNewsFeed(forceRefresh = false)
                 }
             }
@@ -1054,7 +1075,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun onAppForegrounded() {
-        analyticsTracker.recordForegroundResume()
+        if (isAnalyticsAllowedNow()) {
+            analyticsTracker.recordForegroundResume()
+        }
         refreshDefaultBrowserStatus()
         if (isSessionRestored) {
             autoArchiveStaleTabs()
@@ -2066,7 +2089,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     enableWebRtcProtection = true,
                     enableAntiFingerprinting = true,
                     mixedContentPolicy = MixedContentPolicy.NEVER_ALLOW,
-                    secureDnsProvider = SecureDnsProvider.CLOUDFLARE,
+                    secureDnsProvider = if (com.fevro.browser.data.RegionDetector.isChinaMainland) {
+                        SecureDnsProvider.SYSTEM
+                    } else {
+                        SecureDnsProvider.CLOUDFLARE
+                    },
                     clearCacheOnExit = false
                 )
                 PrivacyLevel.PARANOID -> prefs.copy(
@@ -2087,7 +2114,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     enableAntiFingerprinting = true,
                     safeBrowsingWarningsEnabled = true,
                     mixedContentPolicy = MixedContentPolicy.NEVER_ALLOW,
-                    secureDnsProvider = SecureDnsProvider.QUAD9,
+                    secureDnsProvider = if (com.fevro.browser.data.RegionDetector.isChinaMainland) {
+                        SecureDnsProvider.SYSTEM
+                    } else {
+                        SecureDnsProvider.QUAD9
+                    },
                     clearCacheOnExit = true,
                     allowGeolocationGlobally = false
                 )
@@ -3712,7 +3743,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val selectedLang = AppLanguage.fromTag(state.preferences.appLanguageTag)
         val effectiveLang = AppLanguage.resolveEffective(selectedLang)
         val targetCode = AppLanguage.translateTargetCode(selectedLang)
-        val translatedUrl = "https://translate.google.com/translate?sl=auto&tl=$targetCode&u=${Uri.encode(tab.url)}"
+        val translatedUrl = if (com.fevro.browser.data.RegionDetector.isChinaMainland) {
+            "https://cn.bing.com/translator/?text=${Uri.encode(tab.url)}"
+        } else {
+            "https://translate.google.com/translate?sl=auto&tl=$targetCode&u=${Uri.encode(tab.url)}"
+        }
         navigateActiveTab(translatedUrl)
         showMessage("${effectiveLang.nativeName} • Translate")
     }
@@ -4764,7 +4799,62 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    // --- First-Run Onboarding, Media Quick Controls, & Text Selection Share ---
+    // --- First-Run Privacy Consent, Onboarding, Media Quick Controls, & Text Selection Share ---
+
+    private fun requiresPrivacyConsentPopup(): Boolean {
+        return com.fevro.browser.BuildConfig.APPGALLERY_EDITION ||
+            com.fevro.browser.BuildConfig.CHINA_MAINLAND_EDITION
+    }
+
+    private fun isAnalyticsAllowedNow(
+        prefsAccepted: Boolean = _uiState.value.preferences.hasAcceptedPrivacyPolicy ||
+            com.fevro.browser.ui.components.PrivacyConsentStore.isAccepted(getApplication())
+    ): Boolean {
+        if (!com.fevro.browser.BuildConfig.FIREBASE_ANALYTICS_ENABLED) return false
+        if (com.fevro.browser.data.RegionDetector.isChinaMainland) return false
+        if (!requiresPrivacyConsentPopup()) return true
+        return prefsAccepted
+    }
+
+    fun acceptPrivacyPolicy() {
+        com.fevro.browser.ui.components.PrivacyConsentStore.markAccepted(getApplication())
+        val isChina = com.fevro.browser.data.RegionDetector.isChinaMainland
+        analyticsTracker.setAnalyticsCollectionEnabled(!isChina)
+        if (!isChina) {
+            runCatching { analyticsTracker.recordAppOpen() }
+            if (com.fevro.browser.data.RegionDetector.isAutoDetectionEnabled) {
+                runChinaNetworkFallbackProbeIfNeeded()
+            }
+        }
+        updatePreferences { it.copy(hasAcceptedPrivacyPolicy = true) }
+    }
+
+    private fun runChinaNetworkFallbackProbeIfNeeded() {
+        if (!com.fevro.browser.data.RegionDetector.isAutoDetectionEnabled) return
+        viewModelScope.launch {
+            val detectedChinaNetwork = runCatching {
+                com.fevro.browser.data.RegionDetector.probeNetworkRegionIfNeeded(getApplication())
+            }.getOrDefault(false)
+            if (detectedChinaNetwork) {
+                analyticsTracker.setAnalyticsCollectionEnabled(false)
+                runCatching { repository.ensureSeeded() }
+                updatePreferences { prefs ->
+                    val nextEngine = if (prefs.defaultSearchEngineId == "google" ||
+                        prefs.defaultSearchEngineId == "duckduckgo"
+                    ) {
+                        "baidu"
+                    } else {
+                        prefs.defaultSearchEngineId
+                    }
+                    prefs.copy(
+                        defaultSearchEngineId = nextEngine,
+                        startPageShowNews = false,
+                        secureDnsProvider = SecureDnsProvider.SYSTEM
+                    )
+                }
+            }
+        }
+    }
 
     fun completeOnboarding() {
         updatePreferences { it.copy(hasCompletedOnboarding = true) }
@@ -4990,7 +5080,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             WebTextSelectionAction.TRANSLATE -> {
                 val selectedLang = AppLanguage.fromTag(state.preferences.appLanguageTag)
                 val targetCode = AppLanguage.translateTargetCode(selectedLang)
-                val translateUrl = "https://translate.google.com/?sl=auto&tl=$targetCode&text=${Uri.encode(trimmed)}&op=translate"
+                val translateUrl = if (com.fevro.browser.data.RegionDetector.isChinaMainland) {
+                    "https://cn.bing.com/translator/?text=${Uri.encode(trimmed)}"
+                } else {
+                    "https://translate.google.com/?sl=auto&tl=$targetCode&text=${Uri.encode(trimmed)}&op=translate"
+                }
                 createNewTab(
                     url = translateUrl,
                     isIncognito = isIncognito,

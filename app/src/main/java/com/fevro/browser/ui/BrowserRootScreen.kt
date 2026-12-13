@@ -125,9 +125,12 @@ import com.fevro.browser.ui.components.AutoScrollFloatingBar
 import com.fevro.browser.ui.components.BrowserOmniboxBar
 import com.fevro.browser.ui.components.ElementZapperBar
 import com.fevro.browser.ui.components.EyeCareWarmthOverlay
+import com.fevro.browser.ui.components.FirstLaunchPrivacyDialog
 import com.fevro.browser.ui.components.IncognitoLockVeil
 import com.fevro.browser.ui.components.NetworkStatusBanner
 import com.fevro.browser.ui.components.OmniboxSearchOverlay
+import com.fevro.browser.ui.components.PrivacyPolicyConfig
+import com.fevro.browser.ui.components.PrivacyPolicyFullDialog
 import com.fevro.browser.ui.components.QrShareDialog
 import com.fevro.browser.ui.components.SplitScreenViewport
 import com.fevro.browser.ui.components.WebViewViewportWithRefreshAndProgress
@@ -193,6 +196,7 @@ fun BrowserRootScreen(
     val clipboard = LocalClipboardManager.current
     val snackbarHostState = remember { SnackbarHostState() }
     var pendingRememberSitePermission by remember { mutableStateOf(false) }
+    var showPrivacyPolicyDialog by remember { mutableStateOf(false) }
 
     val runtimePermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -1534,6 +1538,7 @@ fun BrowserRootScreen(
                     onOpenUserScripts = { viewModel.openUserScripts() },
                     activeUserScriptsCount = state.userScriptRules.count { it.enabled },
                     onReplayOnboarding = { viewModel.replayOnboarding() },
+                    onOpenPrivacyPolicy = { showPrivacyPolicyDialog = true },
                     onClearCacheOnly = { viewModel.clearCacheOnly() },
                     onClearAllBrowsingData = { viewModel.clearBrowsingData(true, true, true, 0L) },
                     onResetAllSitePermissions = { viewModel.resetAllSitePermissions() },
@@ -2119,9 +2124,28 @@ fun BrowserRootScreen(
             }
         }
 
+        // First-Launch Privacy Policy Consent Prompt (required for Huawei AppGallery Rule 7.5)
+        val requiresConsentPopup = com.fevro.browser.BuildConfig.APPGALLERY_EDITION ||
+            com.fevro.browser.BuildConfig.CHINA_MAINLAND_EDITION
+        if (requiresConsentPopup &&
+            state.hasLoadedPreferences &&
+            !state.preferences.hasAcceptedPrivacyPolicy &&
+            !isInPictureInPictureMode
+        ) {
+            FirstLaunchPrivacyDialog(
+                onAgree = { viewModel.acceptPrivacyPolicy() },
+                onDisagreeAndExit = { (context as? Activity)?.finishAffinity() },
+                onOpenOnlinePolicy = { url ->
+                    viewModel.completeOnboarding()
+                    viewModel.navigateActiveTab(url)
+                }
+            )
+        }
+
         // First-Run 3-Step Onboarding (Default browser, Search engine, One-handed layout)
         AnimatedVisibility(
             visible = state.hasLoadedPreferences &&
+                (!requiresConsentPopup || state.preferences.hasAcceptedPrivacyPolicy) &&
                 !state.preferences.hasCompletedOnboarding &&
                 !isInPictureInPictureMode,
             enter = fadeIn(tween(200)),
@@ -2138,6 +2162,17 @@ fun BrowserRootScreen(
                     viewModel.updatePreferences { it.copy(omniboxPosition = pos) }
                 },
                 onFinish = { viewModel.completeOnboarding() }
+            )
+        }
+
+        if (showPrivacyPolicyDialog) {
+            PrivacyPolicyFullDialog(
+                onDismiss = { showPrivacyPolicyDialog = false },
+                onOpenOnlinePolicy = {
+                    showPrivacyPolicyDialog = false
+                    viewModel.setOverlay(ActiveOverlay.NONE)
+                    viewModel.navigateActiveTab(PrivacyPolicyConfig.PRIVACY_POLICY_URL)
+                }
             )
         }
 

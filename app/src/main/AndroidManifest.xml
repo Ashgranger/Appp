@@ -49,7 +49,7 @@
             android:value="${firebaseAnalyticsCollectionDeactivated}" />
         <meta-data
             android:name="google_analytics_automatic_screen_reporting_enabled"
-            android:value="${firebaseAnalyticsCollectionEnabled}" />
+            android:value="${googleAnalyticsAutomaticScreenReportingEnabled}" />
         <meta-data
             android:name="android.max_aspect"
             android:value="2.4" />

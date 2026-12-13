@@ -159,6 +159,7 @@ fun SettingsAndFiltersScreen(
     activeUserScriptsCount: Int = 0,
     onOpenCrashReports: () -> Unit = {},
     onReplayOnboarding: () -> Unit = {},
+    onOpenPrivacyPolicy: () -> Unit = {},
     onClearCacheOnly: () -> Unit,
     onClearAllBrowsingData: () -> Unit,
     onResetAllSitePermissions: () -> Unit,
@@ -1970,6 +1971,7 @@ fun SettingsAndFiltersScreen(
                             activeUserScriptsCount = activeUserScriptsCount,
                             onOpenCrashReports = onOpenCrashReports,
                             onReplayOnboarding = onReplayOnboarding,
+                            onOpenPrivacyPolicy = onOpenPrivacyPolicy,
                             onExportSettingsBackup = {
                                 exportSettingsLauncher.launch("fevro-settings-backup.json")
                             },

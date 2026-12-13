@@ -537,7 +537,11 @@ data class BrowserUiState(
     val activeSearchEngine: SearchEngine
         get() = searchEngines.firstOrNull { it.id == preferences.defaultSearchEngineId }
             ?: searchEngines.firstOrNull()
-            ?: SearchEngine("google", "Google", "https://www.google.com/search?q={query}")
+            ?: if (com.fevro.browser.data.RegionDetector.isChinaMainland) {
+                SearchEngine("baidu", "百度 (Baidu)", "https://m.baidu.com/s?word={query}")
+            } else {
+                SearchEngine("google", "Google", "https://www.google.com/search?q={query}")
+            }
 
     val normalTabs: List<TabSession>
         get() = tabs

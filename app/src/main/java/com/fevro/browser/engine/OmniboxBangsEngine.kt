@@ -32,6 +32,10 @@ data class BangMatch(
 object OmniboxBangsEngine {
 
     val builtInBangs: List<SearchBang> = listOf(
+        SearchBang("bd", "百度", "百度", "https://m.baidu.com/s?word={query}", "https://m.baidu.com"),
+        SearchBang("bi", "必应中国", "必应", "https://cn.bing.com/search?q={query}", "https://cn.bing.com"),
+        SearchBang("bl", "哔哩哔哩", "B站", "https://m.bilibili.com/search?keyword={query}", "https://m.bilibili.com"),
+        SearchBang("zh", "知乎", "知乎", "https://www.zhihu.com/search?q={query}", "https://www.zhihu.com"),
         SearchBang("g", "Google", "Google", "https://www.google.com/search?q={query}", "https://www.google.com"),
         SearchBang("ddg", "DuckDuckGo", "DDG", "https://duckduckgo.com/?q={query}", "https://duckduckgo.com"),
         SearchBang("br", "Brave Search", "Brave", "https://search.brave.com/search?q={query}", "https://search.brave.com"),
@@ -48,7 +52,22 @@ object OmniboxBangsEngine {
         SearchBang("kt", "Kotlin Docs", "Kotlin", "https://kotlinlang.org/docs/home.html?q={query}", "https://kotlinlang.org/docs/home.html")
     )
 
-    private val bangMap: Map<String, SearchBang> = builtInBangs.associateBy { it.trigger }
+    private val cnTranslateBang = SearchBang(
+        "tr",
+        "必应翻译",
+        "翻译",
+        "https://cn.bing.com/translator/?text={query}",
+        "https://cn.bing.com/translator"
+    )
+
+    private val baseBangMap: Map<String, SearchBang> = builtInBangs.associateBy { it.trigger }
+
+    private fun lookupBang(trigger: String): SearchBang? {
+        if (trigger == "tr" && com.fevro.browser.data.RegionDetector.isChinaMainland) {
+            return cnTranslateBang
+        }
+        return baseBangMap[trigger]
+    }
 
     /**
      * Parses a user omnibox query for a valid search bang.
@@ -67,7 +86,7 @@ object OmniboxBangsEngine {
             } else {
                 trimmed.substring(1, spaceIdx).lowercase()
             }
-            val bang = bangMap[trigger] ?: return null
+            val bang = lookupBang(trigger) ?: return null
             val query = if (spaceIdx == -1) "" else trimmed.substring(spaceIdx + 1).trim()
             return BangMatch(
                 bang = bang,
@@ -80,7 +99,7 @@ object OmniboxBangsEngine {
         val lastSpace = trimmed.indexOfLast { it.isWhitespace() }
         if (lastSpace > 0 && lastSpace + 1 < trimmed.length && trimmed[lastSpace + 1] == '!') {
             val trigger = trimmed.substring(lastSpace + 2).lowercase()
-            val bang = bangMap[trigger] ?: return null
+            val bang = lookupBang(trigger) ?: return null
             val query = trimmed.substring(0, lastSpace).trim()
             return BangMatch(
                 bang = bang,

@@ -16,15 +16,27 @@ android {
     applicationId = "com.fevro.browser"
     minSdk = 24
     targetSdk = 36
-    versionCode = 5
-    versionName = "1.4"
+    versionCode = 6
+    versionName = "1.5"
 
-    val disableFirebaseAnalytics =
+    val appGalleryEdition =
+      providers.gradleProperty("appGalleryEdition").orNull.equals("true", ignoreCase = true)
+    val chinaMainlandEdition =
+      providers.gradleProperty("chinaMainlandEdition").orNull.equals("true", ignoreCase = true)
+    val disableFirebaseAnalyticsFlag =
       providers.gradleProperty("disableFirebaseAnalytics").orNull.equals("true", ignoreCase = true)
+    val disableFirebaseAnalytics = disableFirebaseAnalyticsFlag || chinaMainlandEdition
     val firebaseAnalyticsEnabled = !disableFirebaseAnalytics
+    val manifestAutoEnableAnalytics = firebaseAnalyticsEnabled && !appGalleryEdition
+    buildConfigField("boolean", "APPGALLERY_EDITION", appGalleryEdition.toString())
+    buildConfigField("boolean", "CHINA_MAINLAND_EDITION", chinaMainlandEdition.toString())
     buildConfigField("boolean", "FIREBASE_ANALYTICS_ENABLED", firebaseAnalyticsEnabled.toString())
-    manifestPlaceholders["firebaseAnalyticsCollectionEnabled"] = firebaseAnalyticsEnabled.toString()
+    // Main World build enables Firebase Analytics immediately on launch;
+    // AppGallery build defers collection until first-launch Privacy Policy consent (Rule 7.5);
+    // No-Analytics / forced-China builds permanently deactivate SDK collection.
+    manifestPlaceholders["firebaseAnalyticsCollectionEnabled"] = manifestAutoEnableAnalytics.toString()
     manifestPlaceholders["firebaseAnalyticsCollectionDeactivated"] = disableFirebaseAnalytics.toString()
+    manifestPlaceholders["googleAnalyticsAutomaticScreenReportingEnabled"] = firebaseAnalyticsEnabled.toString()
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
