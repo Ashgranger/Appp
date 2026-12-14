@@ -37,6 +37,7 @@ import com.fevro.browser.data.SwiftWebDatabase
 import com.fevro.browser.data.TabAutoArchivePeriod
 import com.fevro.browser.data.TabLayoutMode
 import com.fevro.browser.data.TabOpenPosition
+import com.fevro.browser.data.TabSleepTimeout
 import com.fevro.browser.engine.BrowserEngineGuards
 import com.fevro.browser.engine.BrowserMediaCommand
 import com.fevro.browser.engine.BrowserMediaHub
@@ -370,17 +371,26 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 current.tabs.first().isStartPage &&
                 !current.tabs.first().isIncognito
             if (untouchedDefaultTab) {
+                val validWorkspaceIds = current.workspaces.map { it.id }.toSet()
                 val restoredGroups = savedGroups.map { g ->
                     TabGroup(
                         id = g.id,
                         name = g.name,
                         color = TabGroupColor.entries.firstOrNull { it.name == g.colorName } ?: TabGroupColor.COBALT,
                         isCollapsed = g.isCollapsed,
-                        isIncognito = false
+                        isIncognito = false,
+                        workspaceId = g.workspaceId.takeIf { it in validWorkspaceIds }
+                            ?: com.fevro.browser.data.BrowserWorkspace.DEFAULT_ID
                     )
                 }
                 val validGroupIds = restoredGroups.map { it.id }.toSet()
+                val nonArchivedSaved = savedTabs.filterNot { it.isArchived }
+                val activeId = savedTabs.firstOrNull { it.isActive && !it.isArchived }?.id
+                    ?: nonArchivedSaved.firstOrNull()?.id
+                    ?: savedTabs.first().id
                 val restoredTabs = savedTabs.mapIndexed { idx, t ->
+                    val wsId = t.workspaceId.takeIf { it in validWorkspaceIds }
+                        ?: com.fevro.browser.data.BrowserWorkspace.DEFAULT_ID
                     TabSession(
                         id = t.id,
                         orderIndex = idx,
@@ -392,15 +402,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                         textZoomPercent = t.textZoomPercent.coerceIn(50, 200),
                         parentTabId = t.parentTabId,
                         lastActiveAt = t.lastActiveAt.takeIf { it > 0L } ?: System.currentTimeMillis(),
-                        isArchived = t.isArchived
+                        isArchived = t.isArchived,
+                        workspaceId = wsId,
+                        isPinned = t.isPinned,
+                        isSleeping = t.isSleeping && t.id != activeId && !t.isPinned && t.url.isNotBlank() && !t.isArchived
                     )
                 }
-                val nonArchivedRestored = restoredTabs.filterNot { it.isArchived }
-                val activeId = savedTabs.firstOrNull { it.isActive && !it.isArchived }?.id
-                    ?: nonArchivedRestored.firstOrNull()?.id
-                    ?: restoredTabs.first().id
-                val activeRestored = restoredTabs.firstOrNull { it.id == activeId }?.copy(isArchived = false)
-                    ?: restoredTabs.first().copy(isArchived = false)
+                val activeRestored = restoredTabs.firstOrNull { it.id == activeId }?.copy(isArchived = false, isSleeping = false)
+                    ?: restoredTabs.first().copy(isArchived = false, isSleeping = false)
                 val normalizedRestored = restoredTabs.map {
                     if (it.id == activeRestored.id) activeRestored else it
                 }
@@ -409,7 +418,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     state.copy(
                         tabs = normalizedRestored,
                         tabGroups = restoredGroups,
-                        activeTabId = activeRestored.id
+                        activeTabId = activeRestored.id,
+                        activeWorkspaceId = activeRestored.workspaceId
                     )
                 }
                 if (!activeRestored.isStartPage) {
@@ -476,7 +486,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     name = g.name,
                     colorName = g.color.name,
                     isCollapsed = g.isCollapsed,
-                    orderIndex = idx
+                    orderIndex = idx,
+                    workspaceId = g.workspaceId
                 )
             }
         val validGroupIds = normalGroups.map { it.id }.toSet()
@@ -495,7 +506,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     parentTabId = t.parentTabId,
                     isActive = t.id == state.activeTabId,
                     lastActiveAt = t.lastActiveAt,
-                    isArchived = t.isArchived
+                    isArchived = t.isArchived,
+                    workspaceId = t.workspaceId,
+                    isPinned = t.isPinned,
+                    isSleeping = t.isSleeping
                 )
             }
         return normalGroups to normalTabs
@@ -1081,6 +1095,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         refreshDefaultBrowserStatus()
         if (isSessionRestored) {
             autoArchiveStaleTabs()
+            runAutoMemorySaverPass()
         }
     }
 
@@ -1090,6 +1105,19 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun onMemoryPressure(level: Int) {
         sessionManager.trimInactiveWebViews(level)
+        val protectedIds = protectedMemoryTabIds(_uiState.value)
+        _uiState.update { state ->
+            state.copy(
+                tabs = state.tabs.map { tab ->
+                    if (!tab.isStartPage && !tab.isArchived && tab.id !in protectedIds && !sessionManager.hasWebView(tab.id)) {
+                        tab.copy(isSleeping = true, isLoading = false)
+                    } else {
+                        tab
+                    }
+                },
+                activeWebViewPoolCount = sessionManager.activePoolCount()
+            )
+        }
     }
 
     fun refreshDefaultBrowserStatus() {
@@ -1532,7 +1560,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val state = _uiState.value
         if (!state.preferences.swipeTabsEnabled) return
         val active = state.activeTab ?: return
-        val siblings = state.tabs.filter { it.isIncognito == active.isIncognito }.sortedBy { it.orderIndex }
+        val siblings = state.tabs
+            .filter {
+                it.isIncognito == active.isIncognito &&
+                    !it.isArchived &&
+                    (active.isIncognito || it.workspaceId == active.workspaceId)
+            }
+            .sortedWith(compareByDescending<TabSession> { it.isPinned }.thenBy { it.orderIndex })
         if (siblings.size <= 1) return
         val currentIdx = siblings.indexOfFirst { it.id == active.id }
         if (currentIdx == -1) return
@@ -1544,20 +1578,39 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     // --- Tab Management: Switcher, Groups, Drag-and-Drop Reorder, Multi-Select Bulk Close ---
 
-    fun openTabSwitcher() {
+    fun openTabSwitcher(filterGroupId: String? = null) {
         analyticsTracker.recordFeatureUsed("tab_switcher")
         captureActiveTabThumbnail()
+        runAutoMemorySaverPass()
         val isIncognito = _uiState.value.activeTab?.isIncognito ?: false
         _uiState.update {
             it.copy(
                 activeOverlay = ActiveOverlay.TAB_SWITCHER,
                 activeSheet = ActiveBottomSheet.NONE,
                 tabSwitcherIncognitoSegment = isIncognito,
+                activeTabGroupFilterId = filterGroupId,
                 tabSearchQuery = "",
                 isTabMultiSelectMode = false,
                 selectedTabIds = emptySet(),
                 isChromeVisible = true,
                 activeWebViewPoolCount = sessionManager.activePoolCount()
+            )
+        }
+    }
+
+    fun setAllGroupsCollapsed(isIncognitoSegment: Boolean, collapsed: Boolean) {
+        val activeWsId = _uiState.value.activeWorkspaceId
+        _uiState.update { state ->
+            state.copy(
+                tabGroups = state.tabGroups.map { group ->
+                    if (group.isIncognito == isIncognitoSegment &&
+                        (isIncognitoSegment || group.workspaceId == activeWsId)
+                    ) {
+                        group.copy(isCollapsed = collapsed)
+                    } else {
+                        group
+                    }
+                }
             )
         }
     }
@@ -1962,27 +2015,43 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun createTabGroup(name: String, color: TabGroupColor, tabIds: Set<String>, isIncognito: Boolean) {
         val cleanName = name.trim().ifBlank { "Category" }
-        val group = TabGroup(name = cleanName, color = color, isIncognito = isIncognito)
+        val targetWorkspaceId = if (isIncognito) {
+            com.fevro.browser.data.BrowserWorkspace.DEFAULT_ID
+        } else {
+            _uiState.value.activeWorkspaceId
+        }
+        val group = TabGroup(
+            name = cleanName,
+            color = color,
+            isIncognito = isIncognito,
+            workspaceId = targetWorkspaceId
+        )
         _uiState.update { state ->
             state.copy(
                 tabGroups = state.tabGroups + group,
                 tabs = state.tabs.map { if (it.id in tabIds) it.copy(groupId = group.id) else it },
                 isTabMultiSelectMode = false,
                 selectedTabIds = emptySet(),
-                snackbarMessage = "Created category \"$cleanName\"",
+                snackbarMessage = "Created group \"$cleanName\"",
                 canUndoClosedTabs = false
             )
         }
     }
 
     /**
-     * Automatically organizes ungrouped tabs in the current segment (Normal or Incognito)
+     * Automatically organizes ungrouped tabs in the current segment & active workspace
      * into color-coded tab groups by registrable site (2+ tabs sharing the same domain, or
      * matching an existing site group).
      */
     fun autoGroupTabsBySite(isIncognitoSegment: Boolean) {
         val state = _uiState.value
-        val segmentTabs = state.tabs.filter { it.isIncognito == isIncognitoSegment && !it.isStartPage }
+        val activeWsId = if (isIncognitoSegment) com.fevro.browser.data.BrowserWorkspace.DEFAULT_ID else state.activeWorkspaceId
+        val segmentTabs = state.tabs.filter {
+            it.isIncognito == isIncognitoSegment &&
+                !it.isArchived &&
+                !it.isStartPage &&
+                (isIncognitoSegment || it.workspaceId == activeWsId)
+        }
         if (segmentTabs.isEmpty()) {
             showMessage("No open web tabs to auto-group")
             return
@@ -2002,7 +2071,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
 
         val existingGroupsByLowerName = state.tabGroups
-            .filter { it.isIncognito == isIncognitoSegment }
+            .filter { it.isIncognito == isIncognitoSegment && (isIncognitoSegment || it.workspaceId == activeWsId) }
             .associateBy { it.name.lowercase() }
 
         val ungroupedBySite = segmentTabs
@@ -2024,7 +2093,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 val group = TabGroup(
                     name = siteName,
                     color = color,
-                    isIncognito = isIncognitoSegment
+                    isIncognito = isIncognitoSegment,
+                    workspaceId = activeWsId
                 )
                 newGroups.add(group)
                 siteTabs.forEach { assignments[it.id] = group.id }
@@ -2913,53 +2983,247 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     // ─── Wave 5: Workspaces, Smart Tab Sleep, Incognito Lock & Auto-Scroll ────
 
-    fun selectWorkspace(workspaceId: String) {
+    fun selectWorkspace(workspaceId: String, stayInTabSwitcher: Boolean = false) {
         val state = _uiState.value
-        if (state.workspaces.none { it.id == workspaceId }) return
-        if (state.splitScreen.isActive) exitSplitScreen()
-        val existingInWorkspace = state.tabs
+        val targetWorkspace = state.workspaces.firstOrNull { it.id == workspaceId } ?: return
+        val previousWorkspaceId = state.activeWorkspaceId
+        val previousWorkspace = state.workspaces.firstOrNull { it.id == previousWorkspaceId }
+
+        // Auto-suspend tabs in the workspace we're leaving if configured by the user
+        if (previousWorkspace != null && previousWorkspace.id != workspaceId && previousWorkspace.autoSuspendOnSwitch) {
+            val autoProtected = buildSet {
+                state.activeMediaTabId?.let { add(it) }
+            }
+            val toSuspend = com.fevro.browser.engine.TabMemorySaver.findWorkspaceTabsToSleep(
+                tabs = state.tabs,
+                workspaceId = previousWorkspace.id,
+                isIncognito = false,
+                protectedTabIds = autoProtected
+            )
+            if (toSuspend.isNotEmpty()) {
+                val sleptIds = toSuspend.map { it.id }.toSet()
+                toSuspend.forEach { sessionManager.hibernateTab(it.id) }
+                _uiState.update { cur ->
+                    cur.copy(
+                        tabs = cur.tabs.map { if (it.id in sleptIds) it.copy(isSleeping = true, isLoading = false) else it },
+                        activeWebViewPoolCount = sessionManager.activePoolCount()
+                    )
+                }
+            }
+        }
+
+        if (stayInTabSwitcher) {
+            _uiState.update {
+                it.copy(
+                    activeWorkspaceId = workspaceId,
+                    tabSwitcherIncognitoSegment = false,
+                    activeTabGroupFilterId = null,
+                    isTabMultiSelectMode = false,
+                    selectedTabIds = emptySet()
+                )
+            }
+            return
+        }
+        if (_uiState.value.splitScreen.isActive) exitSplitScreen()
+        val latest = _uiState.value
+        val existingInWorkspace = latest.tabs
             .filter { !it.isIncognito && !it.isArchived && it.workspaceId == workspaceId }
             .sortedByDescending { it.lastActiveAt }
         if (existingInWorkspace.isNotEmpty()) {
             val target = existingInWorkspace.first()
-            _uiState.update { it.copy(activeWorkspaceId = workspaceId, tabSwitcherIncognitoSegment = false) }
+            _uiState.update {
+                it.copy(
+                    activeWorkspaceId = workspaceId,
+                    tabSwitcherIncognitoSegment = false,
+                    activeTabGroupFilterId = null
+                )
+            }
             selectTab(target.id)
         } else {
-            _uiState.update { it.copy(activeWorkspaceId = workspaceId, tabSwitcherIncognitoSegment = false) }
-            createNewTab(url = "", isIncognito = false, switchToTab = true)
+            _uiState.update {
+                it.copy(
+                    activeWorkspaceId = workspaceId,
+                    tabSwitcherIncognitoSegment = false,
+                    activeTabGroupFilterId = null
+                )
+            }
+            createNewTab(
+                url = targetWorkspace.defaultHomeUrl,
+                isIncognito = false,
+                switchToTab = true
+            )
         }
     }
 
-    fun createWorkspace(name: String, color: TabGroupColor) {
+    fun createWorkspace(
+        name: String,
+        color: TabGroupColor,
+        icon: com.fevro.browser.data.WorkspaceIcon = com.fevro.browser.data.WorkspaceIcon.PERSONAL,
+        autoSuspendOnSwitch: Boolean = false,
+        defaultHomeUrl: String = "",
+        stayInTabSwitcher: Boolean = false
+    ) {
         val (nextList, created) = com.fevro.browser.data.WorkspaceStore.createWorkspace(
             existing = _uiState.value.workspaces,
             name = name,
-            color = color
+            color = color,
+            icon = icon,
+            autoSuspendOnSwitch = autoSuspendOnSwitch,
+            defaultHomeUrl = defaultHomeUrl
         )
         if (created == null) return
         _uiState.update { it.copy(workspaces = nextList) }
         viewModelScope.launch(Dispatchers.IO) { workspaceStore.saveWorkspaces(nextList) }
-        selectWorkspace(created.id)
+        selectWorkspace(created.id, stayInTabSwitcher = stayInTabSwitcher)
         showMessage("Workspace \"${created.name}\" created")
+    }
+
+    fun updateWorkspace(
+        workspaceId: String,
+        name: String,
+        color: TabGroupColor,
+        icon: com.fevro.browser.data.WorkspaceIcon,
+        autoSuspendOnSwitch: Boolean? = null,
+        defaultHomeUrl: String? = null
+    ) {
+        val nextList = com.fevro.browser.data.WorkspaceStore.updateWorkspace(
+            existing = _uiState.value.workspaces,
+            id = workspaceId,
+            name = name,
+            color = color,
+            icon = icon,
+            autoSuspendOnSwitch = autoSuspendOnSwitch,
+            defaultHomeUrl = defaultHomeUrl
+        )
+        val updated = nextList.firstOrNull { it.id == workspaceId } ?: return
+        _uiState.update { it.copy(workspaces = nextList) }
+        viewModelScope.launch(Dispatchers.IO) { workspaceStore.saveWorkspaces(nextList) }
+        showMessage("Updated workspace \"${updated.name}\"")
+    }
+
+    fun suspendInactiveWorkspaces() {
+        val state = _uiState.value
+        val candidates = com.fevro.browser.engine.TabMemorySaver.findOtherWorkspaceTabsToSleep(
+            tabs = state.tabs,
+            activeWorkspaceId = state.activeWorkspaceId,
+            protectedTabIds = protectedMemoryTabIds(state)
+        )
+        if (candidates.isEmpty()) {
+            showMessage("All background workspace tabs are already suspended")
+            return
+        }
+        val sleptIds = candidates.map { it.id }.toSet()
+        candidates.forEach { sessionManager.hibernateTab(it.id) }
+        _uiState.update { s ->
+            s.copy(
+                tabs = s.tabs.map { if (it.id in sleptIds) it.copy(isSleeping = true, isLoading = false) else it },
+                activeWebViewPoolCount = sessionManager.activePoolCount()
+            )
+        }
+        val savedMb = com.fevro.browser.engine.TabMemorySaver.estimateSavedMemoryMb(sleptIds.size)
+        showMessage("Suspended ${sleptIds.size} tabs in other spaces (~${savedMb} MB freed)")
     }
 
     fun deleteWorkspace(workspaceId: String) {
         if (workspaceId == com.fevro.browser.data.BrowserWorkspace.DEFAULT_ID) return
+        val deletedName = _uiState.value.workspaces.firstOrNull { it.id == workspaceId }?.name
         val nextList = com.fevro.browser.data.WorkspaceStore.deleteWorkspace(_uiState.value.workspaces, workspaceId)
         _uiState.update { state ->
+            val wasActiveWorkspace = state.activeWorkspaceId == workspaceId
             state.copy(
                 workspaces = nextList,
-                activeWorkspaceId = if (state.activeWorkspaceId == workspaceId) {
+                activeWorkspaceId = if (wasActiveWorkspace) {
                     com.fevro.browser.data.BrowserWorkspace.DEFAULT_ID
                 } else state.activeWorkspaceId,
+                activeTabGroupFilterId = if (wasActiveWorkspace) null else state.activeTabGroupFilterId,
+                tabGroups = state.tabGroups.map { group ->
+                    if (group.workspaceId == workspaceId) {
+                        group.copy(workspaceId = com.fevro.browser.data.BrowserWorkspace.DEFAULT_ID)
+                    } else group
+                },
                 tabs = state.tabs.map { tab ->
-                    if (tab.workspaceId == workspaceId) tab.copy(workspaceId = com.fevro.browser.data.BrowserWorkspace.DEFAULT_ID)
-                    else tab
+                    if (tab.workspaceId == workspaceId) {
+                        tab.copy(workspaceId = com.fevro.browser.data.BrowserWorkspace.DEFAULT_ID)
+                    } else tab
                 }
             )
         }
         viewModelScope.launch(Dispatchers.IO) { workspaceStore.saveWorkspaces(nextList) }
-        showMessage("Workspace removed")
+        showMessage(if (deletedName != null) "Moved tabs to Personal and deleted \"$deletedName\"" else "Workspace removed")
+    }
+
+    fun moveTabToWorkspace(tabId: String, targetWorkspaceId: String) {
+        val state = _uiState.value
+        val workspace = state.workspaces.firstOrNull { it.id == targetWorkspaceId } ?: return
+        val tab = state.tabs.firstOrNull { it.id == tabId } ?: return
+        if (tab.isIncognito || tab.workspaceId == targetWorkspaceId) return
+        val tabGroupWs = tab.groupId?.let { gid -> state.tabGroups.firstOrNull { it.id == gid }?.workspaceId }
+        val clearGroup = tabGroupWs != null && tabGroupWs != targetWorkspaceId
+        _uiState.update { cur ->
+            cur.copy(
+                tabs = cur.tabs.map { t ->
+                    if (t.id == tabId) {
+                        t.copy(
+                            workspaceId = targetWorkspaceId,
+                            groupId = if (clearGroup) null else t.groupId
+                        )
+                    } else t
+                },
+                snackbarMessage = "Moved tab to \"${workspace.name}\"",
+                canUndoClosedTabs = false
+            )
+        }
+    }
+
+    fun moveTabsToWorkspace(tabIds: Set<String>, targetWorkspaceId: String) {
+        val state = _uiState.value
+        val workspace = state.workspaces.firstOrNull { it.id == targetWorkspaceId } ?: return
+        val movableIds = state.tabs
+            .filter { it.id in tabIds && !it.isIncognito && it.workspaceId != targetWorkspaceId }
+            .map { it.id }
+            .toSet()
+        if (movableIds.isEmpty()) {
+            _uiState.update { it.copy(isTabMultiSelectMode = false, selectedTabIds = emptySet()) }
+            return
+        }
+        val groupWsById = state.tabGroups.associate { it.id to it.workspaceId }
+        _uiState.update { cur ->
+            cur.copy(
+                tabs = cur.tabs.map { t ->
+                    if (t.id in movableIds) {
+                        val clearGroup = t.groupId != null && groupWsById[t.groupId] != targetWorkspaceId
+                        t.copy(
+                            workspaceId = targetWorkspaceId,
+                            groupId = if (clearGroup) null else t.groupId
+                        )
+                    } else t
+                },
+                isTabMultiSelectMode = false,
+                selectedTabIds = emptySet(),
+                snackbarMessage = "Moved ${movableIds.size} ${if (movableIds.size == 1) "tab" else "tabs"} to \"${workspace.name}\"",
+                canUndoClosedTabs = false
+            )
+        }
+    }
+
+    fun moveGroupToWorkspace(groupId: String, targetWorkspaceId: String) {
+        val state = _uiState.value
+        val workspace = state.workspaces.firstOrNull { it.id == targetWorkspaceId } ?: return
+        val group = state.tabGroups.firstOrNull { it.id == groupId } ?: return
+        if (group.isIncognito || group.workspaceId == targetWorkspaceId) return
+        _uiState.update { cur ->
+            cur.copy(
+                tabGroups = cur.tabGroups.map { g ->
+                    if (g.id == groupId) g.copy(workspaceId = targetWorkspaceId) else g
+                },
+                tabs = cur.tabs.map { t ->
+                    if (t.groupId == groupId && !t.isIncognito) t.copy(workspaceId = targetWorkspaceId) else t
+                },
+                activeTabGroupFilterId = if (cur.activeTabGroupFilterId == groupId) null else cur.activeTabGroupFilterId,
+                snackbarMessage = "Moved \"${group.name}\" to \"${workspace.name}\"",
+                canUndoClosedTabs = false
+            )
+        }
     }
 
     private fun protectedMemoryTabIds(state: BrowserUiState): Set<String> = buildSet {
@@ -2981,19 +3245,15 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             idleThresholdMillis = threshold
         )
         if (eligible.isEmpty()) return
-        val sleptIds = mutableSetOf<String>()
+        val sleptIds = eligible.map { it.id }.toSet()
         eligible.forEach { tab ->
-            if (sessionManager.hibernateTab(tab.id)) {
-                sleptIds += tab.id
-            }
+            sessionManager.hibernateTab(tab.id)
         }
-        if (sleptIds.isNotEmpty()) {
-            _uiState.update { s ->
-                s.copy(
-                    tabs = s.tabs.map { if (it.id in sleptIds) it.copy(isSleeping = true, isLoading = false) else it },
-                    activeWebViewPoolCount = sessionManager.activePoolCount()
-                )
-            }
+        _uiState.update { s ->
+            s.copy(
+                tabs = s.tabs.map { if (it.id in sleptIds) it.copy(isSleeping = true, isLoading = false) else it },
+                activeWebViewPoolCount = sessionManager.activePoolCount()
+            )
         }
     }
 
@@ -3003,11 +3263,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             tabs = state.tabs,
             protectedTabIds = protectedMemoryTabIds(state)
         )
-        val sleptIds = mutableSetOf<String>()
+        if (candidates.isEmpty()) {
+            showMessage("No active background tabs to suspend")
+            return
+        }
+        val sleptIds = candidates.map { it.id }.toSet()
         candidates.forEach { tab ->
-            if (sessionManager.hibernateTab(tab.id)) {
-                sleptIds += tab.id
-            }
+            sessionManager.hibernateTab(tab.id)
         }
         _uiState.update { s ->
             s.copy(
@@ -3015,10 +3277,147 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 activeWebViewPoolCount = sessionManager.activePoolCount()
             )
         }
-        if (sleptIds.isNotEmpty()) {
-            showMessage("Hibernated ${sleptIds.size} idle ${if (sleptIds.size == 1) "tab" else "tabs"}")
+        val savedMb = com.fevro.browser.engine.TabMemorySaver.estimateSavedMemoryMb(sleptIds.size)
+        showMessage("Suspended ${sleptIds.size} ${if (sleptIds.size == 1) "tab" else "tabs"} (~${savedMb} MB freed)")
+    }
+
+    fun suspendTab(tabId: String) {
+        val state = _uiState.value
+        val tab = state.tabs.firstOrNull { it.id == tabId } ?: return
+        if (tab.isSleeping) {
+            showMessage("Tab is already suspended")
+            return
+        }
+        if (!com.fevro.browser.engine.TabMemorySaver.canSuspendTab(tab, protectedMemoryTabIds(state))) {
+            val reason = when {
+                tab.id == state.activeTabId -> "Active tab cannot be suspended"
+                tab.isPinned -> "Unpin tab first to suspend it"
+                tab.isStartPage -> "Start Page does not use web memory"
+                else -> "Protected media or split-screen tab cannot be suspended"
+            }
+            showMessage(reason)
+            return
+        }
+        sessionManager.hibernateTab(tabId)
+        _uiState.update { s ->
+            s.copy(
+                tabs = s.tabs.map { if (it.id == tabId) it.copy(isSleeping = true, isLoading = false) else it },
+                activeWebViewPoolCount = sessionManager.activePoolCount()
+            )
+        }
+        showMessage("Suspended \"${tab.title.ifBlank { tab.displayHost }}\"")
+    }
+
+    fun suspendTabs(tabIds: Set<String>) {
+        val state = _uiState.value
+        val protectedIds = protectedMemoryTabIds(state)
+        val candidates = state.tabs.filter {
+            it.id in tabIds && com.fevro.browser.engine.TabMemorySaver.canSuspendTab(it, protectedIds)
+        }
+        if (candidates.isEmpty()) {
+            _uiState.update { it.copy(isTabMultiSelectMode = false, selectedTabIds = emptySet()) }
+            showMessage("Selected tabs are already suspended or protected")
+            return
+        }
+        val sleptIds = candidates.map { it.id }.toSet()
+        candidates.forEach { sessionManager.hibernateTab(it.id) }
+        _uiState.update { s ->
+            s.copy(
+                tabs = s.tabs.map { if (it.id in sleptIds) it.copy(isSleeping = true, isLoading = false) else it },
+                isTabMultiSelectMode = false,
+                selectedTabIds = emptySet(),
+                activeWebViewPoolCount = sessionManager.activePoolCount()
+            )
+        }
+        val savedMb = com.fevro.browser.engine.TabMemorySaver.estimateSavedMemoryMb(sleptIds.size)
+        showMessage("Suspended ${sleptIds.size} ${if (sleptIds.size == 1) "tab" else "tabs"} (~${savedMb} MB freed)")
+    }
+
+    fun suspendGroupTabs(groupId: String) {
+        val state = _uiState.value
+        val groupName = state.tabGroups.firstOrNull { it.id == groupId }?.name ?: "group"
+        val candidates = com.fevro.browser.engine.TabMemorySaver.findGroupTabsToSleep(
+            tabs = state.tabs,
+            groupId = groupId,
+            protectedTabIds = protectedMemoryTabIds(state)
+        )
+        if (candidates.isEmpty()) {
+            showMessage("No suspendable tabs in \"$groupName\"")
+            return
+        }
+        val sleptIds = candidates.map { it.id }.toSet()
+        candidates.forEach { sessionManager.hibernateTab(it.id) }
+        _uiState.update { s ->
+            s.copy(
+                tabs = s.tabs.map { if (it.id in sleptIds) it.copy(isSleeping = true, isLoading = false) else it },
+                activeWebViewPoolCount = sessionManager.activePoolCount()
+            )
+        }
+        showMessage("Suspended ${sleptIds.size} ${if (sleptIds.size == 1) "tab" else "tabs"} in \"$groupName\"")
+    }
+
+    fun wakeTab(tabId: String) {
+        val tab = _uiState.value.tabs.firstOrNull { it.id == tabId } ?: return
+        if (!tab.isSleeping) return
+        val now = System.currentTimeMillis()
+        _uiState.update { s ->
+            s.copy(
+                tabs = s.tabs.map {
+                    if (it.id == tabId) it.copy(isSleeping = false, lastActiveAt = now) else it
+                }
+            )
+        }
+        if (!tab.isStartPage && !sessionManager.hasWebView(tabId)) {
+            sessionManager.loadUrl(
+                tabId = tab.id,
+                url = tab.url,
+                isIncognito = tab.isIncognito,
+                isDesktopMode = tab.isDesktopMode,
+                textZoomPercent = tab.textZoomPercent
+            )
+        }
+        _uiState.update { it.copy(activeWebViewPoolCount = sessionManager.activePoolCount()) }
+        showMessage("Woke \"${tab.title.ifBlank { tab.displayHost }}\"")
+    }
+
+    fun wakeAllSuspendedTabs(isIncognitoSegment: Boolean) {
+        val state = _uiState.value
+        val activeWsId = state.activeWorkspaceId
+        val suspended = state.tabs.filter {
+            it.isSleeping &&
+                !it.isArchived &&
+                it.isIncognito == isIncognitoSegment &&
+                (isIncognitoSegment || it.workspaceId == activeWsId)
+        }
+        if (suspended.isEmpty()) {
+            showMessage("No suspended tabs to wake")
+            return
+        }
+        val wakeIds = suspended.map { it.id }.toSet()
+        val now = System.currentTimeMillis()
+        _uiState.update { s ->
+            s.copy(
+                tabs = s.tabs.map {
+                    if (it.id in wakeIds) it.copy(isSleeping = false, lastActiveAt = now) else it
+                }
+            )
+        }
+        showMessage("Marked ${wakeIds.size} ${if (wakeIds.size == 1) "tab" else "tabs"} ready to resume")
+    }
+
+    fun setMemorySaverConfig(enabled: Boolean, timeout: TabSleepTimeout) {
+        val effectiveEnabled = enabled && timeout != TabSleepTimeout.OFF
+        updatePreferences { prefs ->
+            prefs.copy(
+                memorySaverEnabled = effectiveEnabled,
+                tabSleepTimeout = if (effectiveEnabled) timeout else TabSleepTimeout.OFF
+            )
+        }
+        if (effectiveEnabled) {
+            runAutoMemorySaverPass()
+            showMessage("Memory Saver set to ${timeout.label}")
         } else {
-            showMessage("No idle tabs to hibernate")
+            showMessage("Auto-suspend turned off")
         }
     }
 

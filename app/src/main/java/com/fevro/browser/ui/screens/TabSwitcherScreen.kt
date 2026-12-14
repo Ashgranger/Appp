@@ -38,8 +38,9 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
-import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Bedtime
+import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
@@ -47,6 +48,7 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.DragIndicator
+import androidx.compose.material.icons.filled.DriveFileMove
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
@@ -60,6 +62,7 @@ import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.ViewList
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.VolumeOff
@@ -110,6 +113,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.fevro.browser.data.BrowserWorkspace
 import com.fevro.browser.data.TabLayoutMode
+import com.fevro.browser.data.TabSleepTimeout
+import com.fevro.browser.data.WorkspaceIcon
 import com.fevro.browser.localization.LocalAppStrings
 import com.fevro.browser.ui.components.IncognitoLockVeil
 import com.fevro.browser.ui.theme.ShieldEmerald
@@ -167,6 +172,7 @@ fun TabSwitcherScreen(
     onAssignTabToGroup: (tabId: String, groupId: String?) -> Unit,
     onRenameRecolorGroup: (groupId: String, name: String, color: TabGroupColor) -> Unit,
     onToggleGroupCollapsed: (groupId: String) -> Unit,
+    onSetAllGroupsCollapsed: (isIncognito: Boolean, collapsed: Boolean) -> Unit = { _, _ -> },
     onUngroupCategory: (groupId: String) -> Unit,
     onCloseGroup: (groupId: String) -> Unit,
     onTogglePinTab: (tabId: String) -> Unit = {},
@@ -175,16 +181,32 @@ fun TabSwitcherScreen(
     workspaces: List<BrowserWorkspace> = listOf(BrowserWorkspace.DEFAULT),
     activeWorkspaceId: String = BrowserWorkspace.DEFAULT_ID,
     onSelectWorkspace: (String) -> Unit = {},
-    onCreateWorkspace: (String, TabGroupColor) -> Unit = { _, _ -> },
+    onCreateWorkspace: (String, TabGroupColor, WorkspaceIcon, Boolean, String) -> Unit = { _, _, _, _, _ -> },
+    onUpdateWorkspace: (String, String, TabGroupColor, WorkspaceIcon, Boolean, String) -> Unit = { _, _, _, _, _, _ -> },
     onDeleteWorkspace: (String) -> Unit = {},
+    onMoveTabToWorkspace: (String, String) -> Unit = { _, _ -> },
+    onMoveTabsToWorkspace: (Set<String>, String) -> Unit = { _, _ -> },
+    onMoveGroupToWorkspace: (String, String) -> Unit = { _, _ -> },
     activeWebViewPoolCount: Int = 0,
+    memorySaverEnabled: Boolean = true,
+    tabSleepTimeout: TabSleepTimeout = TabSleepTimeout.MIN_30,
+    onMemorySaverConfigChange: (Boolean, TabSleepTimeout) -> Unit = { _, _ -> },
     onHibernateIdleTabs: () -> Unit = {},
+    onSuspendOtherWorkspaces: () -> Unit = {},
+    onSuspendTab: (String) -> Unit = {},
+    onSuspendTabs: (Set<String>) -> Unit = {},
+    onSuspendGroupTabs: (String) -> Unit = {},
+    onWakeTab: (String) -> Unit = {},
+    onWakeAllSuspendedTabs: (Boolean) -> Unit = {},
     isIncognitoLocked: Boolean = false,
     onUnlockIncognito: () -> Unit = {},
     onCloseAllIncognitoFromLock: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val strings = LocalAppStrings.current
+    val activeWorkspace = remember(workspaces, activeWorkspaceId) {
+        workspaces.firstOrNull { it.id == activeWorkspaceId } ?: BrowserWorkspace.DEFAULT
+    }
     val allSegmentTabs = remember(tabs, isIncognitoSegment, activeWorkspaceId) {
         tabs
             .filter {
@@ -200,16 +222,53 @@ fun TabSwitcherScreen(
             .map { it.url.trim().lowercase().trimEnd('/') }
         urls.size - urls.toSet().size
     }
-    val segmentGroups = remember(tabGroups, isIncognitoSegment) {
-        tabGroups.filter { it.isIncognito == isIncognitoSegment }
+    val segmentGroups = remember(tabGroups, isIncognitoSegment, activeWorkspaceId) {
+        tabGroups.filter {
+            it.isIncognito == isIncognitoSegment &&
+                (isIncognitoSegment || it.workspaceId == activeWorkspaceId)
+        }
     }
+    val suspendedSegmentCount = remember(allSegmentTabs) {
+        allSegmentTabs.count { it.isSleeping }
+    }
+    val pinnedSegmentCount = remember(allSegmentTabs) {
+        allSegmentTabs.count { it.isPinned }
+    }
+    val liveSegmentCount = remember(allSegmentTabs, activeWebViewPoolCount) {
+        val nonSleepingWebTabs = allSegmentTabs.count { !it.isSleeping && !it.isStartPage }
+        if (nonSleepingWebTabs > 0) nonSleepingWebTabs else activeWebViewPoolCount.coerceAtMost(allSegmentTabs.size)
+    }
+    val suspendableSegmentCount = remember(allSegmentTabs, activeTabId) {
+        allSegmentTabs.count { !it.isSleeping && !it.isPinned && !it.isStartPage && it.id != activeTabId }
+    }
+    val otherWorkspaceSuspendableCount = remember(tabs, activeWorkspaceId, activeTabId, isIncognitoSegment) {
+        if (isIncognitoSegment) 0
+        else tabs.count {
+            !it.isIncognito &&
+                !it.isArchived &&
+                !it.isSleeping &&
+                !it.isPinned &&
+                !it.isStartPage &&
+                it.id != activeTabId &&
+                it.workspaceId != activeWorkspaceId
+        }
+    }
+
+    // Optional quick status filter: null = all, "sleeping" = suspended tabs only, "pinned" = pinned tabs only
+    var statusFilter by remember(isIncognitoSegment, activeWorkspaceId) { mutableStateOf<String?>(null) }
+
     val normalizedQuery = remember(searchQuery) { searchQuery.trim() }
-    val segmentTabs = remember(allSegmentTabs, segmentGroups, normalizedQuery) {
+    val segmentTabs = remember(allSegmentTabs, segmentGroups, normalizedQuery, statusFilter) {
+        val statusFiltered = when (statusFilter) {
+            "sleeping" -> allSegmentTabs.filter { it.isSleeping }
+            "pinned" -> allSegmentTabs.filter { it.isPinned }
+            else -> allSegmentTabs
+        }
         if (normalizedQuery.isEmpty()) {
-            allSegmentTabs
+            statusFiltered
         } else {
             val groupNamesById = segmentGroups.associate { it.id to it.name }
-            allSegmentTabs.filter { tab ->
+            statusFiltered.filter { tab ->
                 tab.title.contains(normalizedQuery, ignoreCase = true) ||
                     tab.displayHost.contains(normalizedQuery, ignoreCase = true) ||
                     tab.url.contains(normalizedQuery, ignoreCase = true) ||
@@ -217,10 +276,10 @@ fun TabSwitcherScreen(
             }
         }
     }
-    val visibleGroups = remember(segmentGroups, segmentTabs, activeGroupFilterId, normalizedQuery) {
+    val visibleGroups = remember(segmentGroups, segmentTabs, activeGroupFilterId, normalizedQuery, statusFilter) {
         val base = if (activeGroupFilterId == null) segmentGroups
         else segmentGroups.filter { it.id == activeGroupFilterId }
-        if (normalizedQuery.isEmpty()) base
+        if (normalizedQuery.isEmpty() && statusFilter == null) base
         else base.filter { grp -> segmentTabs.any { it.groupId == grp.id } }
     }
     val ungroupedTabs = remember(segmentTabs, segmentGroups, activeGroupFilterId) {
@@ -238,12 +297,14 @@ fun TabSwitcherScreen(
     var showCreateGroupDialog by remember { mutableStateOf(false) }
     var createGroupTargetTabIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var editingGroup by remember { mutableStateOf<TabGroup?>(null) }
+    var moveGroupToWorkspaceTarget by remember { mutableStateOf<TabGroup?>(null) }
     var moveTabTarget by remember { mutableStateOf<TabSession?>(null) }
+    var showBulkMoveWorkspaceDialog by remember { mutableStateOf(false) }
+    var showMemorySaverDialog by remember { mutableStateOf(false) }
     var showConfirmCloseAllDialog by remember { mutableStateOf(false) }
     var isArchivedSectionExpanded by remember { mutableStateOf(false) }
-    var showCreateWorkspaceDialog by remember { mutableStateOf(false) }
-    var newWorkspaceName by remember { mutableStateOf("") }
-    var newWorkspaceColor by remember { mutableStateOf(TabGroupColor.EMERALD) }
+    var showWorkspaceEditor by remember { mutableStateOf(false) }
+    var editingWorkspaceTarget by remember { mutableStateOf<BrowserWorkspace?>(null) }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -339,6 +400,34 @@ fun TabSwitcherScreen(
                                             onAutoGroupBySite(isIncognitoSegment)
                                         }
                                     )
+                                    if (segmentGroups.isNotEmpty()) {
+                                        val allCollapsed = segmentGroups.all { it.isCollapsed }
+                                        DropdownMenuItem(
+                                            text = { Text(if (allCollapsed) "Expand All Groups" else "Collapse All Groups") },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = if (allCollapsed) Icons.Filled.ExpandMore else Icons.Filled.ExpandLess,
+                                                    contentDescription = null
+                                                )
+                                            },
+                                            onClick = {
+                                                showOverflowMenu = false
+                                                onSetAllGroupsCollapsed(isIncognitoSegment, !allCollapsed)
+                                            },
+                                            modifier = Modifier.testTag("tab_menu_toggle_all_groups")
+                                        )
+                                    }
+                                    if (!isIncognitoSegment && otherWorkspaceSuspendableCount > 0) {
+                                        DropdownMenuItem(
+                                            text = { Text("Suspend Other Workspaces ($otherWorkspaceSuspendableCount)") },
+                                            leadingIcon = { Icon(Icons.Filled.Bedtime, contentDescription = null) },
+                                            onClick = {
+                                                showOverflowMenu = false
+                                                onSuspendOtherWorkspaces()
+                                            },
+                                            modifier = Modifier.testTag("tab_menu_suspend_other_spaces")
+                                        )
+                                    }
                                     DropdownMenuItem(
                                         text = {
                                             Text(
@@ -391,7 +480,7 @@ fun TabSwitcherScreen(
                         }
                     }
 
-                    // Workspaces Switcher Bar (Normal segment)
+                    // Customizable Workspaces Switcher Bar (Normal segment)
                     if (!isIncognitoSegment) {
                         Row(
                             modifier = Modifier
@@ -410,21 +499,26 @@ fun TabSwitcherScreen(
                                     shape = RoundedCornerShape(50),
                                     color = if (selected) ws.color.color.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
                                     border = BorderStroke(
-                                        if (selected) 1.dp else 0.75.dp,
+                                        if (selected) 1.25.dp else 0.75.dp,
                                         if (selected) ws.color.color else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
                                     ),
                                     modifier = Modifier.testTag("workspace_chip_${ws.id}")
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        modifier = Modifier.padding(
+                                            start = 10.dp,
+                                            end = if (selected) 6.dp else 11.dp,
+                                            top = 6.dp,
+                                            bottom = 6.dp
+                                        ),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(7.dp)
-                                                .clip(CircleShape)
-                                                .background(ws.color.color)
+                                        Icon(
+                                            imageVector = workspaceIconVector(ws.icon),
+                                            contentDescription = null,
+                                            tint = ws.color.color,
+                                            modifier = Modifier.size(15.dp)
                                         )
                                         Text(
                                             text = "${ws.name} ($count)",
@@ -433,16 +527,21 @@ fun TabSwitcherScreen(
                                             ),
                                             color = if (selected) ws.color.color else MaterialTheme.colorScheme.onSurface
                                         )
-                                        if (!ws.isDefault && selected) {
+                                        if (selected) {
                                             IconButton(
-                                                onClick = { onDeleteWorkspace(ws.id) },
-                                                modifier = Modifier.size(18.dp)
+                                                onClick = {
+                                                    editingWorkspaceTarget = ws
+                                                    showWorkspaceEditor = true
+                                                },
+                                                modifier = Modifier
+                                                    .size(22.dp)
+                                                    .testTag("workspace_edit_${ws.id}")
                                             ) {
                                                 Icon(
-                                                    imageVector = Icons.Filled.Close,
-                                                    contentDescription = "Delete workspace",
+                                                    imageVector = Icons.Filled.Tune,
+                                                    contentDescription = "Customize workspace",
                                                     tint = ws.color.color,
-                                                    modifier = Modifier.size(13.dp)
+                                                    modifier = Modifier.size(14.dp)
                                                 )
                                             }
                                         }
@@ -451,8 +550,8 @@ fun TabSwitcherScreen(
                             }
                             Surface(
                                 onClick = {
-                                    newWorkspaceName = ""
-                                    showCreateWorkspaceDialog = true
+                                    editingWorkspaceTarget = null
+                                    showWorkspaceEditor = true
                                 },
                                 shape = RoundedCornerShape(50),
                                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
@@ -556,10 +655,43 @@ fun TabSwitcherScreen(
                             count = allSegmentTabs.size,
                             accentColor = MaterialTheme.colorScheme.primary,
                             showDot = false,
-                            selected = activeGroupFilterId == null,
+                            selected = activeGroupFilterId == null && statusFilter == null,
                             tag = "category_filter_all",
-                            onClick = { onFilterGroupChange(null) }
+                            onClick = {
+                                statusFilter = null
+                                onFilterGroupChange(null)
+                            }
                         )
+
+                        if (suspendedSegmentCount > 0) {
+                            CategoryFilterPill(
+                                label = "Sleeping",
+                                count = suspendedSegmentCount,
+                                accentColor = ShieldEmerald,
+                                showDot = true,
+                                selected = statusFilter == "sleeping",
+                                tag = "category_filter_sleeping",
+                                onClick = {
+                                    statusFilter = if (statusFilter == "sleeping") null else "sleeping"
+                                    onFilterGroupChange(null)
+                                }
+                            )
+                        }
+
+                        if (pinnedSegmentCount > 0) {
+                            CategoryFilterPill(
+                                label = "Pinned",
+                                count = pinnedSegmentCount,
+                                accentColor = MaterialTheme.colorScheme.tertiary,
+                                showDot = true,
+                                selected = statusFilter == "pinned",
+                                tag = "category_filter_pinned",
+                                onClick = {
+                                    statusFilter = if (statusFilter == "pinned") null else "pinned"
+                                    onFilterGroupChange(null)
+                                }
+                            )
+                        }
 
                         segmentGroups.forEach { group ->
                             val count = allSegmentTabs.count { it.groupId == group.id }
@@ -568,9 +700,12 @@ fun TabSwitcherScreen(
                                 count = count,
                                 accentColor = group.color.color,
                                 showDot = true,
-                                selected = activeGroupFilterId == group.id,
+                                selected = activeGroupFilterId == group.id && statusFilter == null,
                                 tag = "category_filter_${group.id}",
-                                onClick = { onFilterGroupChange(group.id) }
+                                onClick = {
+                                    statusFilter = null
+                                    onFilterGroupChange(group.id)
+                                }
                             )
                         }
 
@@ -667,32 +802,35 @@ fun TabSwitcherScreen(
                             }
                         }
 
-                        // One-tap RAM Booster / Hibernate Idle Tabs chip
-                        if (activeWebViewPoolCount > 1) {
-                            Surface(
-                                onClick = onHibernateIdleTabs,
-                                shape = RoundedCornerShape(50),
-                                color = ShieldEmerald.copy(alpha = 0.14f),
-                                border = BorderStroke(0.75.dp, ShieldEmerald.copy(alpha = 0.4f)),
-                                modifier = Modifier.testTag("tab_hibernate_ram_chip")
+                        // Quick Memory Saver Settings chip
+                        Surface(
+                            onClick = { showMemorySaverDialog = true },
+                            shape = RoundedCornerShape(50),
+                            color = if (suspendedSegmentCount > 0) ShieldEmerald.copy(alpha = 0.14f)
+                            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.48f),
+                            border = BorderStroke(
+                                0.75.dp,
+                                if (suspendedSegmentCount > 0) ShieldEmerald.copy(alpha = 0.4f)
+                                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                            ),
+                            modifier = Modifier.testTag("tab_memory_saver_chip")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Memory,
-                                        contentDescription = "Hibernate idle tabs",
-                                        tint = ShieldEmerald,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Text(
-                                        text = "Free RAM ($activeWebViewPoolCount)",
-                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                        color = ShieldEmerald
-                                    )
-                                }
+                                Icon(
+                                    imageVector = Icons.Filled.Memory,
+                                    contentDescription = "Memory Saver settings",
+                                    tint = if (suspendedSegmentCount > 0) ShieldEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = if (suspendedSegmentCount > 0) "Sleeping ($suspendedSegmentCount)" else "Memory",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (suspendedSegmentCount > 0) ShieldEmerald else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         }
                     }
@@ -717,17 +855,19 @@ fun TabSwitcherScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
                             .padding(horizontal = 14.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         OutlinedButton(
                             onClick = onSelectAll,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                             modifier = Modifier.testTag("bulk_select_all_button")
                         ) {
-                            Icon(Icons.Filled.SelectAll, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Filled.SelectAll, contentDescription = null, modifier = Modifier.size(17.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("All")
+                            Text("All", maxLines = 1)
                         }
                         OutlinedButton(
                             onClick = {
@@ -735,21 +875,45 @@ fun TabSwitcherScreen(
                                 showCreateGroupDialog = true
                             },
                             enabled = selectedTabIds.isNotEmpty(),
-                            modifier = Modifier.weight(1f).testTag("bulk_group_button")
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier.testTag("bulk_group_button")
                         ) {
-                            Icon(Icons.Filled.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Categorize (${selectedTabIds.size})")
+                            Icon(Icons.Filled.CreateNewFolder, contentDescription = null, modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("Group", maxLines = 1)
+                        }
+                        if (!isIncognitoSegment && workspaces.size > 1) {
+                            OutlinedButton(
+                                onClick = { showBulkMoveWorkspaceDialog = true },
+                                enabled = selectedTabIds.isNotEmpty(),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                modifier = Modifier.testTag("bulk_move_workspace_button")
+                            ) {
+                                Icon(Icons.Filled.DriveFileMove, contentDescription = null, modifier = Modifier.size(17.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text("Space", maxLines = 1)
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = { onSuspendTabs(selectedTabIds) },
+                            enabled = selectedTabIds.isNotEmpty(),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier.testTag("bulk_suspend_button")
+                        ) {
+                            Icon(Icons.Filled.Bedtime, contentDescription = null, modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("Sleep", maxLines = 1)
                         }
                         Button(
                             onClick = onCloseSelected,
                             enabled = selectedTabIds.isNotEmpty(),
                             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                            modifier = Modifier.weight(1f).testTag("bulk_close_button")
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                            modifier = Modifier.testTag("bulk_close_button")
                         ) {
-                            Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(17.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("Close (${selectedTabIds.size})")
+                            Text("Close (${selectedTabIds.size})", maxLines = 1)
                         }
                     }
                 }
@@ -878,20 +1042,20 @@ fun TabSwitcherScreen(
                     modifier = Modifier.padding(32.dp)
                 ) {
                     Icon(
-                        imageVector = if (isIncognitoSegment) Icons.Filled.VisibilityOff else Icons.Filled.Public,
+                        imageVector = if (isIncognitoSegment) Icons.Filled.VisibilityOff else workspaceIconVector(activeWorkspace.icon),
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = if (isIncognitoSegment) MaterialTheme.colorScheme.primary else activeWorkspace.color.color,
                         modifier = Modifier.size(56.dp)
                     )
                     Text(
-                        text = if (isIncognitoSegment) "No Private Tabs Open" else "No Open Tabs",
+                        text = if (isIncognitoSegment) "No Private Tabs Open" else "No Tabs in ${activeWorkspace.name}",
                         style = MaterialTheme.typography.titleLarge
                     )
                     Text(
                         text = if (isIncognitoSegment) {
                             "Tap below to open a private tab that leaves no history or cookies behind."
                         } else {
-                            "Start a new browsing session or organize tabs into named categories."
+                            "Open a new tab here, or move tabs and groups into ${activeWorkspace.name} from other workspaces."
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -911,16 +1075,38 @@ fun TabSwitcherScreen(
                 contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 96.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                // 0. Memory Saver Telemetry & One-Tap Suspension Strip
+                if (normalizedQuery.isEmpty() && allSegmentTabs.isNotEmpty()) {
+                    item(key = "memory_saver_strip") {
+                        MemorySaverControlCard(
+                            liveTabCount = liveSegmentCount,
+                            suspendedTabCount = suspendedSegmentCount,
+                            suspendableCount = suspendableSegmentCount,
+                            memorySaverEnabled = memorySaverEnabled,
+                            tabSleepTimeout = tabSleepTimeout,
+                            onSuspendIdleNow = onHibernateIdleTabs,
+                            onOpenSettings = { showMemorySaverDialog = true }
+                        )
+                    }
+                }
+
                 // 1. Named Color-Coded Collapsible Tab Categories / Groups
                 visibleGroups.forEach { group ->
                     val groupTabs = segmentTabs.filter { it.groupId == group.id }
+                    val groupSuspendedCount = groupTabs.count { it.isSleeping }
+                    val groupCanSuspend = groupTabs.any { !it.isSleeping && !it.isPinned && !it.isStartPage && it.id != activeTabId }
                     item(key = "group_header_${group.id}") {
                         TabGroupHeaderCard(
                             group = group,
                             tabCount = groupTabs.size,
+                            suspendedCount = groupSuspendedCount,
+                            canSuspendTabs = groupCanSuspend,
+                            canMoveToWorkspace = !isIncognitoSegment && workspaces.size > 1,
                             onToggleCollapse = { onToggleGroupCollapsed(group.id) },
                             onAddTabInGroup = { onCreateNewTab(isIncognitoSegment, group.id) },
                             onEditGroup = { editingGroup = group },
+                            onSuspendGroup = { onSuspendGroupTabs(group.id) },
+                            onMoveGroupToWorkspace = { moveGroupToWorkspaceTarget = group },
                             onUngroup = { onUngroupCategory(group.id) },
                             onCloseGroup = { onCloseGroup(group.id) }
                         )
@@ -1186,56 +1372,68 @@ fun TabSwitcherScreen(
         }
     }
 
-    if (showCreateWorkspaceDialog) {
-        AlertDialog(
-            onDismissRequest = { showCreateWorkspaceDialog = false },
-            title = { Text("New Workspace") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    OutlinedTextField(
-                        value = newWorkspaceName,
-                        onValueChange = { newWorkspaceName = it.take(24) },
-                        placeholder = { Text("Work, Research, Dev…") },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("workspace_name_input")
-                    )
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        TabGroupColor.entries.forEach { option ->
-                            val selected = newWorkspaceColor == option
-                            Box(
-                                modifier = Modifier
-                                    .size(28.dp)
-                                    .clip(CircleShape)
-                                    .background(option.color)
-                                    .then(
-                                        if (selected) Modifier.border(2.5.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
-                                        else Modifier
-                                    )
-                                    .clickable { newWorkspaceColor = option }
-                            )
-                        }
-                    }
+    if (showWorkspaceEditor) {
+        val target = editingWorkspaceTarget
+        WorkspaceEditorDialog(
+            editingWorkspace = target,
+            onDismiss = {
+                showWorkspaceEditor = false
+                editingWorkspaceTarget = null
+            },
+            onSave = { name, color, icon, autoSuspendOnSwitch, defaultHomeUrl ->
+                if (target != null) {
+                    onUpdateWorkspace(target.id, name, color, icon, autoSuspendOnSwitch, defaultHomeUrl)
+                } else {
+                    onCreateWorkspace(name, color, icon, autoSuspendOnSwitch, defaultHomeUrl)
                 }
             },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        if (newWorkspaceName.isNotBlank()) {
-                            onCreateWorkspace(newWorkspaceName, newWorkspaceColor)
-                            showCreateWorkspaceDialog = false
-                        }
-                    },
-                    modifier = Modifier.testTag("workspace_create_confirm")
-                ) { Text("Create") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showCreateWorkspaceDialog = false }) { Text("Cancel") }
+            onDelete = if (target != null && !target.isDefault) {
+                { onDeleteWorkspace(target.id) }
+            } else {
+                null
             }
+        )
+    }
+
+    if (showMemorySaverDialog) {
+        MemorySaverConfigDialog(
+            liveTabCount = liveSegmentCount,
+            suspendedTabCount = suspendedSegmentCount,
+            suspendableCount = suspendableSegmentCount,
+            otherWorkspaceSuspendableCount = otherWorkspaceSuspendableCount,
+            memorySaverEnabled = memorySaverEnabled,
+            tabSleepTimeout = tabSleepTimeout,
+            onUpdateConfig = onMemorySaverConfigChange,
+            onSuspendIdleNow = onHibernateIdleTabs,
+            onSuspendOtherWorkspaces = onSuspendOtherWorkspaces,
+            onWakeAllSuspended = { onWakeAllSuspendedTabs(isIncognitoSegment) },
+            onDismiss = { showMemorySaverDialog = false }
+        )
+    }
+
+    if (showBulkMoveWorkspaceDialog && !isIncognitoSegment && workspaces.size > 1) {
+        MoveToWorkspaceDialog(
+            title = "Move ${selectedTabIds.size} ${if (selectedTabIds.size == 1) "Tab" else "Tabs"}",
+            subtitle = "Choose a workspace to move the selected tabs into.",
+            workspaces = workspaces,
+            currentWorkspaceId = activeWorkspaceId,
+            onSelectWorkspace = { targetWsId ->
+                onMoveTabsToWorkspace(selectedTabIds, targetWsId)
+            },
+            onDismiss = { showBulkMoveWorkspaceDialog = false }
+        )
+    }
+
+    moveGroupToWorkspaceTarget?.let { group ->
+        MoveToWorkspaceDialog(
+            title = "Move \"${group.name}\"",
+            subtitle = "Move this tab group and all its tabs to another workspace.",
+            workspaces = workspaces,
+            currentWorkspaceId = group.workspaceId,
+            onSelectWorkspace = { targetWsId ->
+                onMoveGroupToWorkspace(group.id, targetWsId)
+            },
+            onDismiss = { moveGroupToWorkspaceTarget = null }
         )
     }
 
@@ -1306,152 +1504,25 @@ fun TabSwitcherScreen(
         )
     }
 
-    // Assign Tab to Category Dialog
+    // Organize Tab Dialog (Pin, Suspend/Wake, Workspace, Tab Group)
     moveTabTarget?.let { tab ->
-        AlertDialog(
-            onDismissRequest = { moveTabTarget = null },
-            title = { Text("Organize Tab Category") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = tab.title.ifBlank { tab.displayHost },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = {
-                                onTogglePinTab(tab.id)
-                                moveTabTarget = null
-                            },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("dialog_toggle_pin_tab_${tab.id}")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.PushPin,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text(if (tab.isPinned) "Unpin" else "Pin Tab", maxLines = 1)
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                onDuplicateTab(tab.id)
-                                moveTabTarget = null
-                            },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("dialog_duplicate_tab_${tab.id}")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.ContentCopy,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text("Duplicate", maxLines = 1)
-                        }
-                    }
-                    if (!tab.isStartPage) {
-                        OutlinedButton(
-                            onClick = {
-                                onToggleMuteTab(tab.id)
-                                moveTabTarget = null
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("dialog_toggle_mute_tab_${tab.id}")
-                        ) {
-                            Icon(
-                                imageVector = if (tab.isMuted) Icons.Filled.VolumeUp else Icons.Filled.VolumeOff,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(if (tab.isMuted) "Unmute Tab" else "Mute Tab", maxLines = 1)
-                        }
-                    }
-                    Surface(
-                        onClick = {
-                            onAssignTabToGroup(tab.id, null)
-                            moveTabTarget = null
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (tab.groupId == null) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
-                        else MaterialTheme.colorScheme.surfaceVariant,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(text = "Ungrouped", style = MaterialTheme.typography.bodyMedium)
-                            if (tab.groupId == null) {
-                                Text("Current", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                            }
-                        }
-                    }
-                    segmentGroups.forEach { group ->
-                        val isMember = tab.groupId == group.id
-                        Surface(
-                            onClick = {
-                                onAssignTabToGroup(tab.id, group.id)
-                                moveTabTarget = null
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            color = group.color.color.copy(alpha = if (isMember) 0.24f else 0.13f),
-                            border = if (isMember) BorderStroke(1.5.dp, group.color.color) else null,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(12.dp)
-                                        .clip(CircleShape)
-                                        .background(group.color.color)
-                                )
-                                Text(
-                                    text = group.name,
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        fontWeight = if (isMember) FontWeight.Bold else FontWeight.Medium
-                                    ),
-                                    modifier = Modifier.weight(1f)
-                                )
-                                if (isMember) {
-                                    Text("Current", style = MaterialTheme.typography.labelSmall, color = group.color.color)
-                                }
-                            }
-                        }
-                    }
-                    TextButton(
-                        onClick = {
-                            createGroupTargetTabIds = setOf(tab.id)
-                            moveTabTarget = null
-                            showCreateGroupDialog = true
-                        },
-                        modifier = Modifier.testTag("dialog_create_new_category_button")
-                    ) {
-                        Icon(Icons.Filled.CreateNewFolder, contentDescription = null)
-                        Spacer(Modifier.width(6.dp))
-                        Text("Create New Category")
-                    }
-                }
+        TabQuickOrganizeDialog(
+            tab = tab,
+            isActiveTab = tab.id == activeTabId,
+            segmentGroups = segmentGroups,
+            workspaces = workspaces,
+            onTogglePin = { onTogglePinTab(tab.id) },
+            onDuplicate = { onDuplicateTab(tab.id) },
+            onToggleMute = { onToggleMuteTab(tab.id) },
+            onSuspendTab = { onSuspendTab(tab.id) },
+            onWakeTab = { onWakeTab(tab.id) },
+            onMoveToWorkspace = { wsId -> onMoveTabToWorkspace(tab.id, wsId) },
+            onAssignToGroup = { groupId -> onAssignTabToGroup(tab.id, groupId) },
+            onCreateNewGroup = {
+                createGroupTargetTabIds = setOf(tab.id)
+                showCreateGroupDialog = true
             },
-            confirmButton = {
-                TextButton(onClick = { moveTabTarget = null }) { Text("Close") }
-            }
+            onDismiss = { moveTabTarget = null }
         )
     }
 }
@@ -1541,12 +1612,19 @@ private fun SegmentTabPill(
 private fun TabGroupHeaderCard(
     group: TabGroup,
     tabCount: Int,
+    suspendedCount: Int,
+    canSuspendTabs: Boolean,
+    canMoveToWorkspace: Boolean,
     onToggleCollapse: () -> Unit,
     onAddTabInGroup: () -> Unit,
     onEditGroup: () -> Unit,
+    onSuspendGroup: () -> Unit,
+    onMoveGroupToWorkspace: () -> Unit,
     onUngroup: () -> Unit,
     onCloseGroup: () -> Unit
 ) {
+    var showGroupMenu by remember { mutableStateOf(false) }
+
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = group.color.color.copy(alpha = 0.14f),
@@ -1559,7 +1637,7 @@ private fun TabGroupHeaderCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable(onClick = onToggleCollapse)
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
@@ -1577,6 +1655,31 @@ private fun TabGroupHeaderCard(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
+            if (suspendedCount > 0) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Bedtime,
+                            contentDescription = "Suspended tabs in group",
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.size(11.dp)
+                        )
+                        Text(
+                            text = "$suspendedCount",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    }
+                }
+                Spacer(Modifier.width(6.dp))
+            }
             Surface(
                 shape = CircleShape,
                 color = group.color.color.copy(alpha = 0.25f)
@@ -1588,21 +1691,84 @@ private fun TabGroupHeaderCard(
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                 )
             }
-            IconButton(onClick = onAddTabInGroup, modifier = Modifier.size(34.dp)) {
-                Icon(Icons.Filled.Add, contentDescription = "Add tab to category", modifier = Modifier.size(18.dp))
+            IconButton(
+                onClick = onAddTabInGroup,
+                modifier = Modifier
+                    .size(36.dp)
+                    .testTag("tab_group_add_${group.id}")
+            ) {
+                Icon(Icons.Filled.Add, contentDescription = "Add tab to group", modifier = Modifier.size(18.dp))
             }
-            IconButton(onClick = onEditGroup, modifier = Modifier.size(34.dp)) {
-                Icon(Icons.Filled.Edit, contentDescription = "Rename or recolor category", modifier = Modifier.size(17.dp))
-            }
-            IconButton(onClick = onUngroup, modifier = Modifier.size(34.dp)) {
-                Icon(Icons.Filled.FolderOff, contentDescription = "Ungroup category and keep tabs open", modifier = Modifier.size(17.dp))
-            }
-            IconButton(onClick = onCloseGroup, modifier = Modifier.size(34.dp)) {
-                Icon(Icons.Filled.Close, contentDescription = "Close all tabs in category", modifier = Modifier.size(18.dp))
+            Box {
+                IconButton(
+                    onClick = { showGroupMenu = true },
+                    modifier = Modifier
+                        .size(36.dp)
+                        .testTag("tab_group_more_${group.id}")
+                ) {
+                    Icon(Icons.Filled.MoreVert, contentDescription = "Group options", modifier = Modifier.size(18.dp))
+                }
+                DropdownMenu(
+                    expanded = showGroupMenu,
+                    onDismissRequest = { showGroupMenu = false }
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Edit Name & Color") },
+                        leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },
+                        onClick = {
+                            showGroupMenu = false
+                            onEditGroup()
+                        }
+                    )
+                    if (canSuspendTabs) {
+                        DropdownMenuItem(
+                            text = { Text("Suspend Group Tabs") },
+                            leadingIcon = { Icon(Icons.Filled.Bedtime, contentDescription = null) },
+                            onClick = {
+                                showGroupMenu = false
+                                onSuspendGroup()
+                            },
+                            modifier = Modifier.testTag("tab_group_suspend_${group.id}")
+                        )
+                    }
+                    if (canMoveToWorkspace) {
+                        DropdownMenuItem(
+                            text = { Text("Move to Workspace") },
+                            leadingIcon = { Icon(Icons.Filled.DriveFileMove, contentDescription = null) },
+                            onClick = {
+                                showGroupMenu = false
+                                onMoveGroupToWorkspace()
+                            },
+                            modifier = Modifier.testTag("tab_group_move_workspace_${group.id}")
+                        )
+                    }
+                    DropdownMenuItem(
+                        text = { Text("Ungroup (Keep Tabs)") },
+                        leadingIcon = { Icon(Icons.Filled.FolderOff, contentDescription = null) },
+                        onClick = {
+                            showGroupMenu = false
+                            onUngroup()
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Close Group Tabs", color = MaterialTheme.colorScheme.error) },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Filled.Close,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error
+                            )
+                        },
+                        onClick = {
+                            showGroupMenu = false
+                            onCloseGroup()
+                        }
+                    )
+                }
             }
             Icon(
                 imageVector = if (group.isCollapsed) Icons.Filled.ExpandMore else Icons.Filled.ExpandLess,
-                contentDescription = if (group.isCollapsed) "Expand category" else "Collapse category"
+                contentDescription = if (group.isCollapsed) "Expand group" else "Collapse group"
             )
         }
     }
@@ -1864,18 +2030,30 @@ private fun TabGridCard(
                         bitmap = bmp.asImageBitmap(),
                         contentDescription = "Tab preview for ${tab.title}",
                         contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .alpha(if (tab.isSleeping) 0.56f else 1f)
                     )
                 } else {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.padding(12.dp)
+                        modifier = Modifier
+                            .padding(12.dp)
+                            .alpha(if (tab.isSleeping) 0.65f else 1f)
                     ) {
                         Icon(
-                            imageVector = if (tab.isIncognito) Icons.Filled.VisibilityOff else Icons.Filled.Public,
+                            imageVector = when {
+                                tab.isSleeping -> Icons.Filled.Bedtime
+                                tab.isIncognito -> Icons.Filled.VisibilityOff
+                                else -> Icons.Filled.Public
+                            },
                             contentDescription = null,
-                            tint = (groupAccent ?: MaterialTheme.colorScheme.primary).copy(alpha = 0.78f),
+                            tint = if (tab.isSleeping) {
+                                MaterialTheme.colorScheme.secondary
+                            } else {
+                                (groupAccent ?: MaterialTheme.colorScheme.primary).copy(alpha = 0.78f)
+                            },
                             modifier = Modifier.size(30.dp)
                         )
                         Text(
@@ -1886,6 +2064,16 @@ private fun TabGridCard(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                }
+
+                // Suspended RAM-Saving Indicator Pill at top-right
+                if (tab.isSleeping) {
+                    SuspendedTabBadge(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(8.dp)
+                            .testTag("tab_suspended_badge_${tab.id}")
+                    )
                 }
 
                 // Visual Group Membership Pill Badge overlaid at bottom-left
@@ -2009,16 +2197,36 @@ private fun TabListRowCard(
                 )
             }
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(
-                    text = tab.title.ifBlank { tab.displayHost },
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    if (tab.isPinned) {
+                        Icon(
+                            imageVector = Icons.Filled.PushPin,
+                            contentDescription = "Pinned tab",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
+                    Text(
+                        text = tab.title.ifBlank { tab.displayHost },
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (tab.isSleeping) 0.72f else 1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    if (tab.isSleeping) {
+                        SuspendedTabBadge(
+                            compact = true,
+                            modifier = Modifier.testTag("tab_list_suspended_badge_${tab.id}")
+                        )
+                    }
                     if (group != null) {
                         GroupMembershipBadge(
                             group = group,

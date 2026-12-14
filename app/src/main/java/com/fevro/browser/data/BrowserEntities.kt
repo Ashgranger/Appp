@@ -176,7 +176,8 @@ data class PersistedTabGroupEntity(
     val name: String,
     val colorName: String,
     val isCollapsed: Boolean = false,
-    val orderIndex: Int = 0
+    val orderIndex: Int = 0,
+    val workspaceId: String = BrowserWorkspace.DEFAULT_ID
 )
 
 @Entity(tableName = "open_tabs")
@@ -191,7 +192,10 @@ data class PersistedTabEntity(
     val parentTabId: String? = null,
     val isActive: Boolean = false,
     val lastActiveAt: Long = System.currentTimeMillis(),
-    val isArchived: Boolean = false
+    val isArchived: Boolean = false,
+    val workspaceId: String = BrowserWorkspace.DEFAULT_ID,
+    val isPinned: Boolean = false,
+    val isSleeping: Boolean = false
 )
 
 @Entity(tableName = "search_history")

@@ -270,4 +270,155 @@ class Wave4And5FeaturesTest {
         val stopJs = TabMemorySaver.buildAutoScrollScript(active = false, speedMultiplier = 2.0f, reverse = false)
         assertTrue(stopJs.contains("cancelAnimationFrame"))
     }
+
+    @Test
+    fun `workspace customization persists icon color and name while preserving default workspace flag`() {
+        val initial = WorkspaceStore.ensureDefaultPresent(emptyList())
+        val (withDev, created) = WorkspaceStore.createWorkspace(
+            existing = initial,
+            name = "Dev",
+            color = TabGroupColor.TEAL,
+            icon = com.fevro.browser.data.WorkspaceIcon.DEV
+        )
+        assertNotNull(created)
+        assertEquals(com.fevro.browser.data.WorkspaceIcon.DEV, created!!.icon)
+
+        val edited = WorkspaceStore.updateWorkspace(
+            existing = withDev,
+            id = created.id,
+            name = "Engineering",
+            color = TabGroupColor.VIOLET,
+            icon = com.fevro.browser.data.WorkspaceIcon.WORK
+        )
+        val editedDefault = WorkspaceStore.updateWorkspace(
+            existing = edited,
+            id = BrowserWorkspace.DEFAULT_ID,
+            name = "Home",
+            color = TabGroupColor.AMBER,
+            icon = com.fevro.browser.data.WorkspaceIcon.STAR
+        )
+
+        val tempFile = File.createTempFile("workspaces_custom_test", ".json")
+        tempFile.deleteOnExit()
+        val store = WorkspaceStore(tempFile)
+        store.saveWorkspacesSync(editedDefault)
+        val reloaded = store.loadWorkspacesSync()
+
+        val homeWs = reloaded.first { it.id == BrowserWorkspace.DEFAULT_ID }
+        assertTrue(homeWs.isDefault)
+        assertEquals("Home", homeWs.name)
+        assertEquals(TabGroupColor.AMBER, homeWs.color)
+        assertEquals(com.fevro.browser.data.WorkspaceIcon.STAR, homeWs.icon)
+
+        val engWs = reloaded.first { it.id == created.id }
+        assertFalse(engWs.isDefault)
+        assertEquals("Engineering", engWs.name)
+        assertEquals(TabGroupColor.VIOLET, engWs.color)
+        assertEquals(com.fevro.browser.data.WorkspaceIcon.WORK, engWs.icon)
+    }
+
+    @Test
+    fun `tab memory saver suspends group and workspace tabs accurately and estimates saved ram`() {
+        val workGroup = com.fevro.browser.viewmodel.TabGroup(
+            id = "grp_work",
+            name = "Docs",
+            color = TabGroupColor.COBALT,
+            workspaceId = "ws_work"
+        )
+        assertEquals("ws_work", workGroup.workspaceId)
+
+        val tabs = listOf(
+            TabSession(id = "t1", url = "https://docs.example.com/1", groupId = "grp_work", workspaceId = "ws_work"),
+            TabSession(id = "t2", url = "https://docs.example.com/2", groupId = "grp_work", workspaceId = "ws_work", isPinned = true),
+            TabSession(id = "t3", url = "https://docs.example.com/3", groupId = "grp_work", workspaceId = "ws_work", isSleeping = true),
+            TabSession(id = "t4", url = "https://mail.example.com", groupId = null, workspaceId = "ws_work"),
+            TabSession(id = "t5", url = "https://news.example.com", groupId = null, workspaceId = BrowserWorkspace.DEFAULT_ID)
+        )
+        val protected = setOf("t4")
+
+        assertTrue(TabMemorySaver.canSuspendTab(tabs[0], protected))
+        assertFalse(TabMemorySaver.canSuspendTab(tabs[1], protected))
+        assertFalse(TabMemorySaver.canSuspendTab(tabs[2], protected))
+        assertFalse(TabMemorySaver.canSuspendTab(tabs[3], protected))
+
+        val groupCandidates = TabMemorySaver.findGroupTabsToSleep(tabs, "grp_work", protected)
+        assertEquals(listOf("t1"), groupCandidates.map { it.id })
+
+        val workSpaceCandidates = TabMemorySaver.findWorkspaceTabsToSleep(
+            tabs = tabs,
+            workspaceId = "ws_work",
+            isIncognito = false,
+            protectedTabIds = protected
+        )
+        assertEquals(listOf("t1"), workSpaceCandidates.map { it.id })
+
+        assertEquals(0, TabMemorySaver.estimateSavedMemoryMb(0))
+        assertEquals(0, TabMemorySaver.estimateSavedMemoryMb(-2))
+        assertEquals(3 * TabMemorySaver.ESTIMATED_RAM_PER_TAB_MB, TabMemorySaver.estimateSavedMemoryMb(3))
+    }
+
+    @Test
+    fun `workspace store normalizes default home url and persists autoSuspendOnSwitch`() {
+        assertEquals("", WorkspaceStore.normalizeWorkspaceUrl("   "))
+        assertEquals("https://docs.kotlinlang.org", WorkspaceStore.normalizeWorkspaceUrl("docs.kotlinlang.org"))
+        assertEquals("http://localhost:8080/app", WorkspaceStore.normalizeWorkspaceUrl("http://localhost:8080/app"))
+        assertEquals("", WorkspaceStore.normalizeWorkspaceUrl("not a valid url with spaces"))
+
+        val initial = WorkspaceStore.ensureDefaultPresent(emptyList())
+        val (withFocus, created) = WorkspaceStore.createWorkspace(
+            existing = initial,
+            name = "Focus",
+            color = TabGroupColor.EMERALD,
+            icon = com.fevro.browser.data.WorkspaceIcon.WORK,
+            autoSuspendOnSwitch = true,
+            defaultHomeUrl = "scholar.google.com"
+        )
+        assertNotNull(created)
+        assertTrue(created!!.autoSuspendOnSwitch)
+        assertEquals("https://scholar.google.com", created.defaultHomeUrl)
+
+        val updated = WorkspaceStore.updateWorkspace(
+            existing = withFocus,
+            id = created.id,
+            name = "Deep Focus",
+            color = TabGroupColor.COBALT,
+            icon = com.fevro.browser.data.WorkspaceIcon.DEV,
+            autoSuspendOnSwitch = false,
+            defaultHomeUrl = "https://github.com/trending"
+        )
+
+        val tempFile = File.createTempFile("workspaces_autosuspend_test", ".json")
+        tempFile.deleteOnExit()
+        val store = WorkspaceStore(tempFile)
+        store.saveWorkspacesSync(updated)
+        val reloaded = store.loadWorkspacesSync()
+
+        val reloadedFocus = reloaded.first { it.id == created.id }
+        assertEquals("Deep Focus", reloadedFocus.name)
+        assertFalse(reloadedFocus.autoSuspendOnSwitch)
+        assertEquals("https://github.com/trending", reloadedFocus.defaultHomeUrl)
+    }
+
+    @Test
+    fun `tab memory saver suspends only eligible tabs in other workspaces`() {
+        val tabs = listOf(
+            TabSession(id = "active_ws_1", url = "https://a.com", workspaceId = "ws_active"),
+            TabSession(id = "other_eligible", url = "https://b.com", workspaceId = "ws_work"),
+            TabSession(id = "other_pinned", url = "https://c.com", workspaceId = "ws_work", isPinned = true),
+            TabSession(id = "other_sleeping", url = "https://d.com", workspaceId = "ws_work", isSleeping = true),
+            TabSession(id = "other_protected", url = "https://e.com", workspaceId = "ws_research"),
+            TabSession(id = "other_start", url = "", workspaceId = "ws_research"),
+            TabSession(id = "other_incognito", url = "https://f.com", workspaceId = "ws_work", isIncognito = true),
+            TabSession(id = "other_archived", url = "https://g.com", workspaceId = "ws_work", isArchived = true),
+            TabSession(id = "other_eligible_2", url = "https://h.com", workspaceId = "ws_research")
+        )
+        val candidates = TabMemorySaver.findOtherWorkspaceTabsToSleep(
+            tabs = tabs,
+            activeWorkspaceId = "ws_active",
+            protectedTabIds = setOf("other_protected")
+        )
+        assertEquals(setOf("other_eligible", "other_eligible_2"), candidates.map { it.id }.toSet())
+    }
 }
+
+

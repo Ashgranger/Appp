@@ -25,7 +25,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         SiteTrackerExceptionEntity::class,
         NewsFeedSourceEntity::class
     ],
-    version = 8,
+    version = 9,
     exportSchema = false
 )
 abstract class SwiftWebDatabase : RoomDatabase() {
@@ -255,6 +255,15 @@ abstract class SwiftWebDatabase : RoomDatabase() {
             }
         }
 
+        internal val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `tab_groups` ADD COLUMN `workspaceId` TEXT NOT NULL DEFAULT 'default'")
+                db.execSQL("ALTER TABLE `open_tabs` ADD COLUMN `workspaceId` TEXT NOT NULL DEFAULT 'default'")
+                db.execSQL("ALTER TABLE `open_tabs` ADD COLUMN `isPinned` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `open_tabs` ADD COLUMN `isSleeping` INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun getInstance(context: Context): SwiftWebDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -269,7 +278,8 @@ abstract class SwiftWebDatabase : RoomDatabase() {
                         MIGRATION_4_5,
                         MIGRATION_5_6,
                         MIGRATION_6_7,
-                        MIGRATION_7_8
+                        MIGRATION_7_8,
+                        MIGRATION_8_9
                     )
                     .build()
                     .also {

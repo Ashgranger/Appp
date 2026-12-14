@@ -62,7 +62,8 @@ data class TabGroup(
     val name: String,
     val color: TabGroupColor = TabGroupColor.COBALT,
     val isCollapsed: Boolean = false,
-    val isIncognito: Boolean = false
+    val isIncognito: Boolean = false,
+    val workspaceId: String = BrowserWorkspace.DEFAULT_ID
 )
 
 data class TabSession(

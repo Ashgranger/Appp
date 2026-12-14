@@ -126,8 +126,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.fevro.browser.R
 import com.fevro.browser.data.BrowserPreferencesState
+import com.fevro.browser.data.BrowserWorkspace
 import com.fevro.browser.data.ImageLoadingPolicy
+import com.fevro.browser.engine.TabMemorySaver
 import com.fevro.browser.localization.LocalAppStrings
+import com.fevro.browser.ui.screens.workspaceIconVector
 import com.fevro.browser.ui.theme.MonoCodeStyle
 import com.fevro.browser.ui.theme.ShieldEmerald
 import com.fevro.browser.ui.theme.WarningAmber
@@ -206,12 +209,21 @@ fun BrowserToolsSheet(
     onOpenSiteNotes: () -> Unit = {},
     isAutoScrollActive: Boolean = false,
     onToggleAutoScroll: () -> Unit = {},
-    onHibernateIdleTabs: () -> Unit = {}
+    onHibernateIdleTabs: () -> Unit = {},
+    workspaces: List<BrowserWorkspace> = listOf(BrowserWorkspace.DEFAULT),
+    activeWorkspaceId: String = BrowserWorkspace.DEFAULT_ID,
+    suspendedTabCount: Int = 0,
+    onSelectWorkspace: (String) -> Unit = {},
+    onMoveActiveTabToWorkspace: (String) -> Unit = {}
 ) {
     var showBurnConfirm by remember { mutableStateOf(false) }
     var showCategoryPicker by remember { mutableStateOf(false) }
+    var showWorkspacePicker by remember { mutableStateOf(false) }
     var showAutoRefreshPicker by remember { mutableStateOf(false) }
     val strings = LocalAppStrings.current
+    val currentWorkspace = remember(workspaces, activeWorkspaceId) {
+        workspaces.firstOrNull { it.id == activeWorkspaceId } ?: BrowserWorkspace.DEFAULT
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -669,12 +681,34 @@ fun BrowserToolsSheet(
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
                 }
 
+                if (!tab.isIncognito) {
+                    SheetMenuRow(
+                        icon = workspaceIconVector(currentWorkspace.icon),
+                        label = "Workspace",
+                        subtitle = currentWorkspace.name,
+                        tag = "menu_workspace_picker",
+                        onClick = { showWorkspacePicker = true }
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                }
                 SheetMenuRow(
                     icon = Icons.Filled.Folder,
                     label = strings.tabCategory,
                     subtitle = activeTabGroup?.name,
                     tag = "menu_tab_category",
                     onClick = { showCategoryPicker = true }
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                SheetMenuRow(
+                    icon = Icons.Filled.Memory,
+                    label = "Suspend Idle Tabs",
+                    subtitle = if (suspendedTabCount > 0) {
+                        "$suspendedTabCount sleeping (~${TabMemorySaver.estimateSavedMemoryMb(suspendedTabCount)} MB)"
+                    } else {
+                        "Free RAM"
+                    },
+                    tag = "menu_suspend_idle_tabs",
+                    onClick = { onHibernateIdleTabs(); onDismiss() }
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
                 SheetMenuRow(
@@ -1046,6 +1080,82 @@ fun BrowserToolsSheet(
             },
             dismissButton = {
                 TextButton(onClick = { showCategoryPicker = false }) { Text("Close") }
+            }
+        )
+    }
+
+    if (showWorkspacePicker && !tab.isIncognito) {
+        AlertDialog(
+            onDismissRequest = { showWorkspacePicker = false },
+            title = { Text("Workspaces", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Switch workspace or move this tab to another space.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    workspaces.forEach { ws ->
+                        val isCurrent = ws.id == currentWorkspace.id
+                        Surface(
+                            onClick = {
+                                if (!isCurrent) onSelectWorkspace(ws.id)
+                                showWorkspacePicker = false
+                                onDismiss()
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isCurrent) ws.color.color.copy(alpha = 0.2f)
+                            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                            border = if (isCurrent) BorderStroke(1.5.dp, ws.color.color) else null,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("sheet_workspace_switch_${ws.id}")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = workspaceIconVector(ws.icon),
+                                    contentDescription = null,
+                                    tint = ws.color.color,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = ws.name,
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium
+                                    ),
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (isCurrent) {
+                                    Text(
+                                        text = "Active",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = ws.color.color
+                                    )
+                                } else {
+                                    TextButton(
+                                        onClick = {
+                                            onMoveActiveTabToWorkspace(ws.id)
+                                            showWorkspacePicker = false
+                                            onDismiss()
+                                        },
+                                        modifier = Modifier.testTag("sheet_workspace_move_${ws.id}")
+                                    ) {
+                                        Text("Move Tab")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showWorkspacePicker = false }) { Text("Close") }
             }
         )
     }

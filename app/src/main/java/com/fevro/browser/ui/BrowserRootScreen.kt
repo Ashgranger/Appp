@@ -133,6 +133,7 @@ import com.fevro.browser.ui.components.PrivacyPolicyConfig
 import com.fevro.browser.ui.components.PrivacyPolicyFullDialog
 import com.fevro.browser.ui.components.QrShareDialog
 import com.fevro.browser.ui.components.SplitScreenViewport
+import com.fevro.browser.ui.components.TabGroupStripBar
 import com.fevro.browser.ui.components.WebViewViewportWithRefreshAndProgress
 import com.fevro.browser.ui.screens.CommandPaletteOverlay
 import com.fevro.browser.ui.screens.CrashRecoveryDialog
@@ -543,7 +544,11 @@ fun BrowserRootScreen(
     val isSiteProtected = viewModel.shieldEngine.isSiteProtected(
         if (activeTab.isStartPage) null else activeTab.displayHost
     )
-    val visibleTabCount = if (activeTab.isIncognito) state.incognitoTabs.size else state.normalTabs.size
+    val visibleTabCount = if (activeTab.isIncognito) {
+        state.incognitoTabs.size
+    } else {
+        state.normalTabs.count { it.workspaceId == state.activeWorkspaceId }
+    }
 
     // Smooth directional slide + fade for tab switching
     val tabTransitionProgress = remember { Animatable(1f) }
@@ -584,69 +589,134 @@ fun BrowserRootScreen(
         !activeTab.isIncognito &&
         state.preferences.startPageWallpaper != StartPageWallpaper.NONE
 
+    val activeGroupTabs = remember(
+        state.tabs,
+        state.activeTabGroup?.id,
+        activeTab.isIncognito,
+        state.activeWorkspaceId
+    ) {
+        val groupId = state.activeTabGroup?.id ?: return@remember emptyList()
+        state.tabs
+            .filter {
+                !it.isArchived &&
+                    it.groupId == groupId &&
+                    it.isIncognito == activeTab.isIncognito &&
+                    (activeTab.isIncognito || it.workspaceId == state.activeWorkspaceId)
+            }
+            .sortedWith(compareByDescending<TabSession> { it.isPinned }.thenBy { it.orderIndex })
+    }
+
     val omniboxBarContent: @Composable () -> Unit = {
-        BrowserOmniboxBar(
-            tab = activeTab,
-            activeTabGroup = state.activeTabGroup,
-            tabCount = visibleTabCount,
-            position = state.preferences.omniboxPosition,
-            isSiteProtected = isSiteProtected,
-            visible = state.isChromeVisible,
-            findInPage = state.findInPage,
-            onOmniboxClick = { viewModel.openOmnibox() },
-            onSiteInfoClick = { viewModel.openSitePermissionsSheet() },
-            onShieldClick = { viewModel.setBottomSheet(ActiveBottomSheet.SHIELD_PANEL) },
-            onReaderClick = { viewModel.openReaderView() },
-            onBackClick = { viewModel.goBack() },
-            onBackLongClick = { viewModel.openTabHistorySheet() },
-            onForwardClick = { viewModel.goForward() },
-            onReloadOrStopClick = { viewModel.reloadOrStop() },
-            onHomeClick = { viewModel.goHome() },
-            onTabSwitcherClick = { viewModel.openTabSwitcher() },
-            onTabSwitcherLongClick = { viewModel.createNewTab(isIncognito = activeTab.isIncognito) },
-            onMenuClick = { viewModel.setBottomSheet(ActiveBottomSheet.TOOLS_MENU) },
-            onFindQueryChange = { viewModel.updateFindInPageQuery(it) },
-            onFindNext = { viewModel.findNextMatch(it) },
-            onCloseFind = { viewModel.closeFindInPage() },
-            onSwitchMode = { incognito -> viewModel.switchBrowsingMode(incognito) },
-            onSwipeSwitchTab = { dir -> viewModel.swipeSwitchTab(dir) },
-            swipeTabsEnabled = state.preferences.swipeTabsEnabled,
-            swipeUpUrlBarForTabs = state.preferences.swipeUpUrlBarForTabs,
-            quickAction1 = state.preferences.toolbarQuickAction1,
-            quickAction2 = state.preferences.toolbarQuickAction2,
-            onQuickActionClick = { action ->
-                when (action) {
-                    ToolbarShortcutAction.BOOKMARKS -> viewModel.openLibrary(LibraryTab.BOOKMARKS)
-                    ToolbarShortcutAction.HISTORY -> viewModel.openLibrary(LibraryTab.HISTORY)
-                    ToolbarShortcutAction.DOWNLOADS -> viewModel.openDownloads()
-                    ToolbarShortcutAction.READING_LIST -> viewModel.openReadingList()
-                    ToolbarShortcutAction.NEW_TAB -> viewModel.createNewTab(isIncognito = activeTab.isIncognito)
-                    ToolbarShortcutAction.READER_MODE -> viewModel.openReaderView()
-                    ToolbarShortcutAction.SHARE -> {
-                        if (activeTab.url.isNotBlank()) shareUrl(activeTab.url, activeTab.title)
+        val showGroupStrip = state.isChromeVisible &&
+            !state.findInPage.isActive &&
+            !isInPictureInPictureMode &&
+            state.activeOverlay == ActiveOverlay.NONE &&
+            state.activeTabGroup != null &&
+            activeGroupTabs.isNotEmpty()
+        Column(modifier = Modifier.fillMaxWidth()) {
+            if (isBottomBar) {
+                TabGroupStripBar(
+                    group = state.activeTabGroup,
+                    groupTabs = activeGroupTabs,
+                    activeTabId = activeTab.id,
+                    visible = showGroupStrip,
+                    showTopDivider = true,
+                    onSelectTab = { viewModel.selectTab(it) },
+                    onCloseTab = { viewModel.closeTab(it) },
+                    onAddTabInGroup = {
+                        viewModel.createNewTab(
+                            isIncognito = activeTab.isIncognito,
+                            groupId = state.activeTabGroup?.id
+                        )
+                    },
+                    onOpenGroupInSwitcher = {
+                        viewModel.openTabSwitcher(filterGroupId = state.activeTabGroup?.id)
                     }
-                    ToolbarShortcutAction.TRANSLATE -> viewModel.translateActivePage()
-                    ToolbarShortcutAction.BURN_SESSION -> viewModel.burnSessionData()
-                    ToolbarShortcutAction.HOME -> viewModel.goHome()
-                    ToolbarShortcutAction.BOOKMARK -> viewModel.toggleBookmarkActiveTab(pinToSpeedDial = false)
-                    ToolbarShortcutAction.FIND_IN_PAGE -> viewModel.openFindInPage()
-                    ToolbarShortcutAction.INCOGNITO -> viewModel.createNewTab(isIncognito = true)
-                    ToolbarShortcutAction.EYE_CARE -> viewModel.toggleEyeCareFilter()
-                    ToolbarShortcutAction.DEV_TOOLS -> viewModel.openDevTools()
-                    ToolbarShortcutAction.QR_SHARE -> viewModel.openQrShareForActiveTab()
-                    ToolbarShortcutAction.SCREENSHOT -> viewModel.captureAndShareActivePageSnapshot(context)
-                    ToolbarShortcutAction.ELEMENT_ZAPPER -> viewModel.startElementZapperForActiveTab()
-                    ToolbarShortcutAction.PAGE_MEDIA -> viewModel.openPageMediaExtractor()
-                    ToolbarShortcutAction.SAVE_ARCHIVE -> viewModel.saveActivePageWebArchive()
-                    ToolbarShortcutAction.COMMAND_PALETTE -> viewModel.openCommandPalette()
-                    ToolbarShortcutAction.SPLIT_SCREEN -> viewModel.toggleSplitScreen()
-                    ToolbarShortcutAction.SITE_NOTES -> viewModel.openSiteNotes()
-                    ToolbarShortcutAction.AUTO_SCROLL -> viewModel.toggleAutoScroll()
-                    ToolbarShortcutAction.NONE -> Unit
-                }
-            },
-            isTransparentBackground = hasStartPageWallpaper && !state.findInPage.isActive
-        )
+                )
+            }
+            BrowserOmniboxBar(
+                tab = activeTab,
+                activeTabGroup = state.activeTabGroup,
+                tabCount = visibleTabCount,
+                position = state.preferences.omniboxPosition,
+                isSiteProtected = isSiteProtected,
+                visible = state.isChromeVisible,
+                findInPage = state.findInPage,
+                onOmniboxClick = { viewModel.openOmnibox() },
+                onSiteInfoClick = { viewModel.openSitePermissionsSheet() },
+                onShieldClick = { viewModel.setBottomSheet(ActiveBottomSheet.SHIELD_PANEL) },
+                onReaderClick = { viewModel.openReaderView() },
+                onBackClick = { viewModel.goBack() },
+                onBackLongClick = { viewModel.openTabHistorySheet() },
+                onForwardClick = { viewModel.goForward() },
+                onReloadOrStopClick = { viewModel.reloadOrStop() },
+                onHomeClick = { viewModel.goHome() },
+                onTabSwitcherClick = { viewModel.openTabSwitcher() },
+                onTabSwitcherLongClick = { viewModel.createNewTab(isIncognito = activeTab.isIncognito) },
+                onMenuClick = { viewModel.setBottomSheet(ActiveBottomSheet.TOOLS_MENU) },
+                onFindQueryChange = { viewModel.updateFindInPageQuery(it) },
+                onFindNext = { viewModel.findNextMatch(it) },
+                onCloseFind = { viewModel.closeFindInPage() },
+                onSwitchMode = { incognito -> viewModel.switchBrowsingMode(incognito) },
+                onSwipeSwitchTab = { dir -> viewModel.swipeSwitchTab(dir) },
+                swipeTabsEnabled = state.preferences.swipeTabsEnabled,
+                swipeUpUrlBarForTabs = state.preferences.swipeUpUrlBarForTabs,
+                quickAction1 = state.preferences.toolbarQuickAction1,
+                quickAction2 = state.preferences.toolbarQuickAction2,
+                onQuickActionClick = { action ->
+                    when (action) {
+                        ToolbarShortcutAction.BOOKMARKS -> viewModel.openLibrary(LibraryTab.BOOKMARKS)
+                        ToolbarShortcutAction.HISTORY -> viewModel.openLibrary(LibraryTab.HISTORY)
+                        ToolbarShortcutAction.DOWNLOADS -> viewModel.openDownloads()
+                        ToolbarShortcutAction.READING_LIST -> viewModel.openReadingList()
+                        ToolbarShortcutAction.NEW_TAB -> viewModel.createNewTab(isIncognito = activeTab.isIncognito)
+                        ToolbarShortcutAction.READER_MODE -> viewModel.openReaderView()
+                        ToolbarShortcutAction.SHARE -> {
+                            if (activeTab.url.isNotBlank()) shareUrl(activeTab.url, activeTab.title)
+                        }
+                        ToolbarShortcutAction.TRANSLATE -> viewModel.translateActivePage()
+                        ToolbarShortcutAction.BURN_SESSION -> viewModel.burnSessionData()
+                        ToolbarShortcutAction.HOME -> viewModel.goHome()
+                        ToolbarShortcutAction.BOOKMARK -> viewModel.toggleBookmarkActiveTab(pinToSpeedDial = false)
+                        ToolbarShortcutAction.FIND_IN_PAGE -> viewModel.openFindInPage()
+                        ToolbarShortcutAction.INCOGNITO -> viewModel.createNewTab(isIncognito = true)
+                        ToolbarShortcutAction.EYE_CARE -> viewModel.toggleEyeCareFilter()
+                        ToolbarShortcutAction.DEV_TOOLS -> viewModel.openDevTools()
+                        ToolbarShortcutAction.QR_SHARE -> viewModel.openQrShareForActiveTab()
+                        ToolbarShortcutAction.SCREENSHOT -> viewModel.captureAndShareActivePageSnapshot(context)
+                        ToolbarShortcutAction.ELEMENT_ZAPPER -> viewModel.startElementZapperForActiveTab()
+                        ToolbarShortcutAction.PAGE_MEDIA -> viewModel.openPageMediaExtractor()
+                        ToolbarShortcutAction.SAVE_ARCHIVE -> viewModel.saveActivePageWebArchive()
+                        ToolbarShortcutAction.COMMAND_PALETTE -> viewModel.openCommandPalette()
+                        ToolbarShortcutAction.SPLIT_SCREEN -> viewModel.toggleSplitScreen()
+                        ToolbarShortcutAction.SITE_NOTES -> viewModel.openSiteNotes()
+                        ToolbarShortcutAction.AUTO_SCROLL -> viewModel.toggleAutoScroll()
+                        ToolbarShortcutAction.NONE -> Unit
+                    }
+                },
+                isTransparentBackground = hasStartPageWallpaper && !state.findInPage.isActive
+            )
+            if (!isBottomBar) {
+                TabGroupStripBar(
+                    group = state.activeTabGroup,
+                    groupTabs = activeGroupTabs,
+                    activeTabId = activeTab.id,
+                    visible = showGroupStrip,
+                    showTopDivider = false,
+                    onSelectTab = { viewModel.selectTab(it) },
+                    onCloseTab = { viewModel.closeTab(it) },
+                    onAddTabInGroup = {
+                        viewModel.createNewTab(
+                            isIncognito = activeTab.isIncognito,
+                            groupId = state.activeTabGroup?.id
+                        )
+                    },
+                    onOpenGroupInSwitcher = {
+                        viewModel.openTabSwitcher(filterGroupId = state.activeTabGroup?.id)
+                    }
+                )
+            }
+        }
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -1308,6 +1378,9 @@ fun BrowserRootScreen(
                     onAssignTabToGroup = { tabId, groupId -> viewModel.assignTabToGroup(tabId, groupId) },
                     onRenameRecolorGroup = { id, name, color -> viewModel.renameAndRecolorGroup(id, name, color) },
                     onToggleGroupCollapsed = { viewModel.toggleGroupCollapsed(it) },
+                    onSetAllGroupsCollapsed = { incognito, collapsed ->
+                        viewModel.setAllGroupsCollapsed(incognito, collapsed)
+                    },
                     onUngroupCategory = { viewModel.ungroupCategory(it) },
                     onCloseGroup = { viewModel.closeTabGroup(it) },
                     onTogglePinTab = { viewModel.togglePinTab(it) },
@@ -1315,11 +1388,44 @@ fun BrowserRootScreen(
                     onToggleMuteTab = { viewModel.toggleMuteTab(it) },
                     workspaces = state.workspaces,
                     activeWorkspaceId = state.activeWorkspaceId,
-                    onSelectWorkspace = { viewModel.selectWorkspace(it) },
-                    onCreateWorkspace = { name, color -> viewModel.createWorkspace(name, color) },
+                    onSelectWorkspace = { viewModel.selectWorkspace(it, stayInTabSwitcher = true) },
+                    onCreateWorkspace = { name, color, icon, autoSuspend, homeUrl ->
+                        viewModel.createWorkspace(
+                            name = name,
+                            color = color,
+                            icon = icon,
+                            autoSuspendOnSwitch = autoSuspend,
+                            defaultHomeUrl = homeUrl,
+                            stayInTabSwitcher = true
+                        )
+                    },
+                    onUpdateWorkspace = { id, name, color, icon, autoSuspend, homeUrl ->
+                        viewModel.updateWorkspace(
+                            workspaceId = id,
+                            name = name,
+                            color = color,
+                            icon = icon,
+                            autoSuspendOnSwitch = autoSuspend,
+                            defaultHomeUrl = homeUrl
+                        )
+                    },
                     onDeleteWorkspace = { viewModel.deleteWorkspace(it) },
+                    onMoveTabToWorkspace = { tabId, wsId -> viewModel.moveTabToWorkspace(tabId, wsId) },
+                    onMoveTabsToWorkspace = { tabIds, wsId -> viewModel.moveTabsToWorkspace(tabIds, wsId) },
+                    onMoveGroupToWorkspace = { groupId, wsId -> viewModel.moveGroupToWorkspace(groupId, wsId) },
                     activeWebViewPoolCount = state.activeWebViewPoolCount,
+                    memorySaverEnabled = state.preferences.memorySaverEnabled,
+                    tabSleepTimeout = state.preferences.tabSleepTimeout,
+                    onMemorySaverConfigChange = { enabled, timeout ->
+                        viewModel.setMemorySaverConfig(enabled, timeout)
+                    },
                     onHibernateIdleTabs = { viewModel.hibernateBackgroundTabsNow() },
+                    onSuspendOtherWorkspaces = { viewModel.suspendInactiveWorkspaces() },
+                    onSuspendTab = { viewModel.suspendTab(it) },
+                    onSuspendTabs = { viewModel.suspendTabs(it) },
+                    onSuspendGroupTabs = { viewModel.suspendGroupTabs(it) },
+                    onWakeTab = { viewModel.wakeTab(it) },
+                    onWakeAllSuspendedTabs = { viewModel.wakeAllSuspendedTabs(it) },
                     isIncognitoLocked = state.isIncognitoLocked,
                     onUnlockIncognito = { viewModel.unlockIncognitoSession() },
                     onCloseAllIncognitoFromLock = { viewModel.closeAllIncognitoTabsFromLock() },
@@ -1736,7 +1842,10 @@ fun BrowserRootScreen(
                 BrowserToolsSheet(
                     tab = activeTab,
                     activeTabGroup = state.activeTabGroup,
-                    tabGroups = state.tabGroups.filter { it.isIncognito == activeTab.isIncognito },
+                    tabGroups = state.tabGroups.filter {
+                        it.isIncognito == activeTab.isIncognito &&
+                            (activeTab.isIncognito || it.workspaceId == activeTab.workspaceId)
+                    },
                     isBookmarked = isBookmarked,
                     isSavedInReadingList = isSavedInReadingList,
                     unreadReadingListCount = state.unreadReadingListCount,
@@ -1813,7 +1922,12 @@ fun BrowserRootScreen(
                     onOpenSiteNotes = { viewModel.openSiteNotes() },
                     isAutoScrollActive = state.autoScroll.isActive && state.autoScroll.tabId == activeTab.id,
                     onToggleAutoScroll = { viewModel.toggleAutoScroll() },
-                    onHibernateIdleTabs = { viewModel.hibernateBackgroundTabsNow() }
+                    onHibernateIdleTabs = { viewModel.hibernateBackgroundTabsNow() },
+                    workspaces = state.workspaces,
+                    activeWorkspaceId = state.activeWorkspaceId,
+                    suspendedTabCount = state.tabs.count { !it.isArchived && it.isSleeping },
+                    onSelectWorkspace = { viewModel.selectWorkspace(it, stayInTabSwitcher = false) },
+                    onMoveActiveTabToWorkspace = { wsId -> viewModel.moveTabToWorkspace(activeTab.id, wsId) }
                 )
             }
             ActiveBottomSheet.SHIELD_PANEL -> {

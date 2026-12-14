@@ -7,6 +7,9 @@ import com.fevro.browser.viewmodel.TabSession
  */
 object TabMemorySaver {
 
+    /** Conservative average WebView renderer footprint saved per suspended tab (MB). */
+    const val ESTIMATED_RAM_PER_TAB_MB = 42
+
     val AUTO_SCROLL_SPEEDS = listOf(0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 5.0f)
 
     fun nextFasterSpeed(current: Float): Float {
@@ -15,6 +18,21 @@ object TabMemorySaver {
 
     fun nextSlowerSpeed(current: Float): Float {
         return AUTO_SCROLL_SPEEDS.lastOrNull { it < current - 0.05f } ?: AUTO_SCROLL_SPEEDS.first()
+    }
+
+    /**
+     * Returns whether an individual tab is safe to suspend right now without disrupting
+     * active browsing, split-screen panes, pinned tabs, active media, or start pages.
+     */
+    fun canSuspendTab(
+        tab: TabSession,
+        protectedTabIds: Set<String>
+    ): Boolean {
+        return !tab.isSleeping &&
+            !tab.isPinned &&
+            !tab.isStartPage &&
+            !tab.isArchived &&
+            tab.id !in protectedTabIds
     }
 
     /**
@@ -30,29 +48,70 @@ object TabMemorySaver {
     ): List<TabSession> {
         if (idleThresholdMillis <= 0L || idleThresholdMillis == Long.MAX_VALUE) return emptyList()
         return tabs.filter { tab ->
-            !tab.isSleeping &&
-                !tab.isPinned &&
-                !tab.isStartPage &&
-                !tab.isArchived &&
-                tab.id !in protectedTabIds &&
+            canSuspendTab(tab, protectedTabIds) &&
                 (nowMillis - tab.lastActiveAt) >= idleThresholdMillis
         }
     }
 
     /**
-     * Manual "Free Memory Now" selector — hibernates all eligible background tabs regardless of idle age.
+     * Manual "Suspend Idle Tabs" selector — hibernates all eligible background tabs regardless of idle age.
      */
     fun findAllBackgroundTabsToSleep(
         tabs: List<TabSession>,
         protectedTabIds: Set<String>
     ): List<TabSession> {
+        return tabs.filter { tab -> canSuspendTab(tab, protectedTabIds) }
+    }
+
+    /**
+     * Selects all eligible non-protected tabs inside a specific tab group to suspend together.
+     */
+    fun findGroupTabsToSleep(
+        tabs: List<TabSession>,
+        groupId: String,
+        protectedTabIds: Set<String>
+    ): List<TabSession> {
         return tabs.filter { tab ->
-            !tab.isSleeping &&
-                !tab.isPinned &&
-                !tab.isStartPage &&
-                !tab.isArchived &&
-                tab.id !in protectedTabIds
+            tab.groupId == groupId && canSuspendTab(tab, protectedTabIds)
         }
+    }
+
+    /**
+     * Selects all eligible non-protected tabs inside a workspace (or incognito segment).
+     */
+    fun findWorkspaceTabsToSleep(
+        tabs: List<TabSession>,
+        workspaceId: String,
+        isIncognito: Boolean,
+        protectedTabIds: Set<String>
+    ): List<TabSession> {
+        return tabs.filter { tab ->
+            tab.isIncognito == isIncognito &&
+                (isIncognito || tab.workspaceId == workspaceId) &&
+                canSuspendTab(tab, protectedTabIds)
+        }
+    }
+
+    /**
+     * Selects all eligible non-protected normal tabs belonging to workspaces other than [activeWorkspaceId].
+     */
+    fun findOtherWorkspaceTabsToSleep(
+        tabs: List<TabSession>,
+        activeWorkspaceId: String,
+        protectedTabIds: Set<String>
+    ): List<TabSession> {
+        return tabs.filter { tab ->
+            !tab.isIncognito &&
+                tab.workspaceId != activeWorkspaceId &&
+                canSuspendTab(tab, protectedTabIds)
+        }
+    }
+
+    /**
+     * Estimates memory saved by suspended WebView tabs in megabytes.
+     */
+    fun estimateSavedMemoryMb(suspendedTabCount: Int): Int {
+        return suspendedTabCount.coerceAtLeast(0) * ESTIMATED_RAM_PER_TAB_MB
     }
 
     /**
