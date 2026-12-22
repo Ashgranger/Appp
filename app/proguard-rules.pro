@@ -29,6 +29,15 @@
 }
 -dontwarn com.google.firebase.**
 
+# Firebase Analytics / AppMeasurement (protects release builds if minification is enabled)
+-keep public class com.google.android.gms.measurement.AppMeasurement { *; }
+-keep public class com.google.android.gms.measurement.AppMeasurementService { *; }
+-keep public class com.google.android.gms.measurement.AppMeasurementReceiver { *; }
+-keep public class com.google.android.gms.measurement.AppMeasurementJobService { *; }
+-keep class com.google.android.gms.internal.measurement.** { *; }
+-keep class com.google.firebase.analytics.** { *; }
+-dontwarn com.google.android.gms.measurement.**
+
 # AndroidX Security Crypto / Google Tink keyset protobufs
 -keepclassmembers class * extends com.google.crypto.tink.shaded.protobuf.GeneratedMessageLite {
     <fields>;

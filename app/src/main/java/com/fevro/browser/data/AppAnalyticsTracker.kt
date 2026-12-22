@@ -60,28 +60,41 @@ class AppAnalyticsTracker(
 
     private val isBuildAnalyticsEnabled: Boolean = BuildConfig.FIREBASE_ANALYTICS_ENABLED
 
-    private val firebaseAnalytics: FirebaseAnalytics? = if (isBuildAnalyticsEnabled) {
-        runCatching {
-            if (FirebaseApp.getApps(appContext).isEmpty()) {
-                FirebaseApp.initializeApp(appContext)
-            }
-            FirebaseAnalytics.getInstance(appContext)
-        }.onFailure { error ->
-            Log.w(TAG, "Failed to initialize FirebaseAnalytics", error)
-        }.getOrNull()
-    } else {
-        null
-    }
-
-    private val resolvedProjectId: String = runCatching {
-        FirebaseApp.getInstance().options.projectId?.takeIf { it.isNotBlank() }
-    }.getOrNull() ?: AppUsageMetrics.DEFAULT_FIREBASE_PROJECT_ID
-
     private var lastOpenLoggedAtMillis: Long = 0L
     private var pendingBlockedMilestoneCount: Long = 0L
     @Volatile
     private var analyticsCollectionEnabled: Boolean = isBuildAnalyticsEnabled
     private var hasSyncedSdkCollectionState: Boolean = false
+
+    @Volatile
+    private var cachedFirebaseAnalytics: FirebaseAnalytics? = null
+
+    @Volatile
+    private var resolvedProjectId: String = AppUsageMetrics.DEFAULT_FIREBASE_PROJECT_ID
+
+    init {
+        resolveFirebaseAnalytics()
+    }
+
+    @Synchronized
+    private fun resolveFirebaseAnalytics(): FirebaseAnalytics? {
+        if (!isBuildAnalyticsEnabled) return null
+        cachedFirebaseAnalytics?.let { return it }
+        return runCatching {
+            if (FirebaseApp.getApps(appContext).isEmpty()) {
+                FirebaseApp.initializeApp(appContext)
+            }
+            val instance = FirebaseAnalytics.getInstance(appContext)
+            instance.setAnalyticsCollectionEnabled(analyticsCollectionEnabled)
+            resolvedProjectId = runCatching {
+                FirebaseApp.getInstance().options.projectId?.takeIf { it.isNotBlank() }
+            }.getOrNull() ?: AppUsageMetrics.DEFAULT_FIREBASE_PROJECT_ID
+            cachedFirebaseAnalytics = instance
+            instance
+        }.onFailure { error ->
+            Log.w(TAG, "Failed to initialize FirebaseAnalytics", error)
+        }.getOrNull()
+    }
 
     private val _metricsFlow = MutableStateFlow(loadMetrics(System.currentTimeMillis()))
     val metricsFlow: StateFlow<AppUsageMetrics> = _metricsFlow.asStateFlow()
@@ -95,7 +108,7 @@ class AppAnalyticsTracker(
         if (isBuildAnalyticsEnabled) {
             sdkCollectionSyncSink?.invoke(effectiveEnabled)
             runCatching {
-                firebaseAnalytics?.setAnalyticsCollectionEnabled(effectiveEnabled)
+                resolveFirebaseAnalytics()?.setAnalyticsCollectionEnabled(effectiveEnabled)
             }.onFailure { error ->
                 Log.w(TAG, "Failed to sync FirebaseAnalytics collection state", error)
             }
@@ -322,7 +335,7 @@ class AppAnalyticsTracker(
         if (!isBuildAnalyticsEnabled || !analyticsCollectionEnabled) return
         eventSink?.invoke(name, params)
         runCatching {
-            firebaseAnalytics?.logEvent(name, params)
+            resolveFirebaseAnalytics()?.logEvent(name, params)
         }.onFailure { error ->
             Log.w(TAG, "Failed to log Firebase event '$name'", error)
         }
@@ -347,7 +360,7 @@ class AppAnalyticsTracker(
             apkDownloadsStarted = prefs.getInt(KEY_APK_DOWNLOADS_STARTED, 0),
             passwordsSavedCount = prefs.getInt(KEY_PASSWORDS_SAVED, 0),
             autofillUsesCount = prefs.getInt(KEY_AUTOFILL_USES, 0),
-            firebaseAnalyticsActive = isBuildAnalyticsEnabled && firebaseAnalytics != null && analyticsCollectionEnabled,
+            firebaseAnalyticsActive = isBuildAnalyticsEnabled && cachedFirebaseAnalytics != null && analyticsCollectionEnabled,
             firebaseProjectId = resolvedProjectId
         )
     }

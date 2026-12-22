@@ -811,7 +811,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 }
                 if (!wasPreferencesLoaded) {
                     if (consented && !isChinaRegion) {
-                        runCatching { analyticsTracker.recordAppOpen() }
+                        runCatching { analyticsTracker.recordForegroundResume() }
                         if (com.fevro.browser.data.RegionDetector.isAutoDetectionEnabled) {
                             runChinaNetworkFallbackProbeIfNeeded()
                         }
