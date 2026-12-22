@@ -938,7 +938,8 @@ fun BrowserRootScreen(
                                 onGoHome = { viewModel.goHome() },
                                 onOpenReadingList = { viewModel.openReadingList() },
                                 onOpenOfflineArticle = { viewModel.openOfflineReadingListItem(it) },
-                                onGameActiveChanged = { viewModel.setPlayingOfflineGame(it) }
+                                onGameActiveChanged = { viewModel.setPlayingOfflineGame(it) },
+                                modifier = Modifier.then(if (topSafeInset) Modifier.statusBarsPadding() else Modifier)
                             )
                         }
                         activeTab.hasError -> {

@@ -1,5 +1,6 @@
 package com.fevro.browser.ui.screens
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -15,6 +16,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -23,6 +25,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -37,28 +40,31 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.AutoStories
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.OfflinePin
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.SettingsEthernet
 import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material.icons.rounded.WifiFind
 import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -73,9 +79,14 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -93,9 +104,9 @@ import kotlin.math.sin
 
 /**
  * Full-screen, atmospheric offline browsing experience shown when a tab cannot
- * reach the internet. Adapts seamlessly to Light, Dark, AMOLED, and Incognito themes,
- * offers native Android Network Settings access, surfaces saved offline Reading List
- * articles, and includes the playable Fevro Hop mini-game.
+ * reach the internet. Adapts seamlessly to Light, Dark, AMOLED, and Dynamic themes,
+ * offers quick connectivity diagnostics and native Network Settings access, surfaces
+ * saved offline Reading List articles, and includes the playable Fevro Hop mini-game.
  */
 @Composable
 fun OfflineBrowsingScreen(
@@ -115,57 +126,88 @@ fun OfflineBrowsingScreen(
     val isDark = LocalIsDarkTheme.current
     val primary = MaterialTheme.colorScheme.primary
     val bgColor = MaterialTheme.colorScheme.background
+    val clipboardManager = LocalClipboardManager.current
 
     var isCheckingConnection by remember { mutableStateOf(false) }
     var isGameExpanded by remember { mutableStateOf(false) }
+    var copiedUrl by remember { mutableStateOf(false) }
 
     LaunchedEffect(isCheckingConnection) {
         if (isCheckingConnection) {
-            delay(950)
+            delay(1000)
             isCheckingConnection = false
         }
     }
 
-    val accentGlowColor by animateColorAsState(
+    LaunchedEffect(copiedUrl) {
+        if (copiedUrl) {
+            delay(1600)
+            copiedUrl = false
+        }
+    }
+
+    val accentColor by animateColorAsState(
         targetValue = when {
             isOnline -> ShieldEmerald
             isCheckingConnection -> primary
-            else -> if (isDark) Color(0xFF60A5FA) else primary
+            else -> primary
         },
-        animationSpec = tween(350),
+        animationSpec = tween(360),
         label = "offline_accent_glow"
     )
 
-    val cardSurface = if (isDark) {
-        MaterialTheme.colorScheme.surface.copy(alpha = 0.86f)
-    } else {
-        MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)
-    }
+    val statusColor by animateColorAsState(
+        targetValue = when {
+            isOnline -> ShieldEmerald
+            isCheckingConnection -> primary
+            else -> WarningAmber
+        },
+        animationSpec = tween(300),
+        label = "offline_status_color"
+    )
 
-    val offlinePreviewArticles = remember(readingList) {
-        readingList.take(3)
+    val cardSurface = if (isDark) {
+        MaterialTheme.colorScheme.surfaceContainerLow
+    } else {
+        MaterialTheme.colorScheme.surface
     }
+    val subtleBorder = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.52f else 0.72f)
+    val offlinePreviewArticles = remember(readingList) { readingList.take(3) }
 
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(bgColor)
             .drawBehind {
-                // Atmospheric radial aura behind the signal beacon
-                val auraCenter = Offset(size.width * 0.5f, size.height * 0.22f)
-                val auraRadius = size.minDimension * 0.78f
+                // Soft dual-layer atmospheric aura behind the signal beacon
+                val auraCenter = Offset(size.width * 0.5f, size.height * 0.19f)
+                val primaryRadius = size.minDimension * 0.72f
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            accentGlowColor.copy(alpha = if (isDark) 0.18f else 0.12f),
-                            primary.copy(alpha = if (isDark) 0.06f else 0.04f),
+                            accentColor.copy(alpha = if (isDark) 0.16f else 0.10f),
+                            accentColor.copy(alpha = if (isDark) 0.05f else 0.03f),
                             Color.Transparent
                         ),
                         center = auraCenter,
-                        radius = auraRadius
+                        radius = primaryRadius
                     ),
-                    radius = auraRadius,
+                    radius = primaryRadius,
                     center = auraCenter
+                )
+                val secondaryCenter = Offset(size.width * 0.82f, size.height * 0.30f)
+                val secondaryRadius = size.minDimension * 0.42f
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            statusColor.copy(alpha = if (isDark) 0.09f else 0.05f),
+                            Color.Transparent
+                        ),
+                        center = secondaryCenter,
+                        radius = secondaryRadius
+                    ),
+                    radius = secondaryRadius,
+                    center = secondaryCenter
                 )
             }
             .testTag("offline_browsing_screen")
@@ -174,123 +216,134 @@ fun OfflineBrowsingScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 22.dp),
+                .padding(horizontal = 20.dp, vertical = 18.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .widthIn(max = 540.dp),
+                    .widthIn(max = 520.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(6.dp))
 
-                // 1. Live Signal Beacon Animated Canvas
+                // 1. Live Signal Beacon Hero Illustration
                 OfflineSignalBeacon(
                     isOnline = isOnline,
                     isChecking = isCheckingConnection,
-                    accentColor = accentGlowColor
+                    accentColor = accentColor,
+                    statusColor = statusColor
                 )
 
-                // 2. Live Status Pill
-                val statusDotColor = when {
-                    isOnline -> ShieldEmerald
-                    isCheckingConnection -> primary
-                    else -> WarningAmber
-                }
-                val statusText = when {
-                    isOnline -> "${stringResource(R.string.offline_status_reconnected)} ($transportLabel)"
-                    isCheckingConnection -> stringResource(R.string.offline_status_checking)
-                    else -> stringResource(R.string.offline_status_waiting)
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = statusDotColor.copy(alpha = if (isDark) 0.16f else 0.12f),
-                    border = BorderStroke(1.dp, statusDotColor.copy(alpha = 0.38f)),
-                    modifier = Modifier.testTag("offline_status_pill")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        if (isCheckingConnection) {
-                            CircularProgressIndicator(
-                                strokeWidth = 2.dp,
-                                color = primary,
-                                modifier = Modifier.size(12.dp)
-                            )
-                        } else {
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(statusDotColor)
-                            )
-                        }
-                        Text(
-                            text = statusText,
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                }
-
-                // 3. Headline, Calm Description & Queued URL Pill
+                // 2. Live Status Pill + Headline
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.padding(horizontal = 8.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(horizontal = 4.dp)
                 ) {
+                    val statusText = when {
+                        isOnline -> "${stringResource(R.string.offline_status_reconnected)} ($transportLabel)"
+                        isCheckingConnection -> stringResource(R.string.offline_status_checking)
+                        else -> stringResource(R.string.offline_status_waiting)
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = statusColor.copy(alpha = if (isDark) 0.16f else 0.11f),
+                        border = BorderStroke(1.dp, statusColor.copy(alpha = if (isDark) 0.36f else 0.30f)),
+                        modifier = Modifier.testTag("offline_status_pill")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (isCheckingConnection && !isOnline) {
+                                CircularProgressIndicator(
+                                    strokeWidth = 2.dp,
+                                    color = statusColor,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(statusColor)
+                                )
+                            }
+                            Text(
+                                text = statusText,
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
                     Text(
                         text = if (isOnline) stringResource(R.string.offline_banner_reconnected) else stringResource(R.string.offline_title),
                         style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.onBackground,
                         textAlign = TextAlign.Center
                     )
+
                     Text(
                         text = if (isOnline) {
-                            stringResource(R.string.offline_status_reconnected)
+                            "Connection restored. Tap below to load your page right away."
                         } else {
                             stringResource(R.string.offline_subtitle)
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 8.dp)
                     )
                 }
 
-                // Queued target host pill
+                // 3. Queued Site Card with Copy-Link Action
                 if (url.isNotBlank()) {
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(18.dp),
                         color = cardSurface,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        border = BorderStroke(1.dp, subtleBorder),
+                        tonalElevation = if (isDark) 1.dp else 0.dp,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Language,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                if (displayHost.isNotBlank()) {
-                                    Text(
-                                        text = displayHost,
-                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(accentColor.copy(alpha = if (isDark) 0.16f else 0.10f))
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Language,
+                                    contentDescription = null,
+                                    tint = accentColor,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = displayHost.ifBlank { url },
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                                 Text(
                                     text = url,
                                     style = MonoCodeStyle,
@@ -299,111 +352,166 @@ fun OfflineBrowsingScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
+                            IconButton(
+                                onClick = {
+                                    clipboardManager.setText(AnnotatedString(url))
+                                    copiedUrl = true
+                                },
+                                modifier = Modifier.testTag("offline_copy_url_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (copiedUrl) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                                    contentDescription = if (copiedUrl) "Link copied" else "Copy page link",
+                                    tint = if (copiedUrl) ShieldEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
                     }
                 }
 
-                // 4. Primary & Secondary Actions (48dp+ touch targets)
+                // 4. Primary Retry Button + Spacious 3-Tile Quick Actions (Zero Truncation)
                 Column(
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
+                    val ctaColor by animateColorAsState(
+                        targetValue = if (isOnline) ShieldEmerald else primary,
+                        animationSpec = tween(260),
+                        label = "offline_cta_color"
+                    )
                     Button(
                         onClick = {
-                            isCheckingConnection = true
+                            if (!isOnline) isCheckingConnection = true
                             onRetry()
                         },
-                        shape = RoundedCornerShape(16.dp),
-                        colors = if (isOnline) {
-                            ButtonDefaults.buttonColors(
-                                containerColor = ShieldEmerald,
-                                contentColor = Color.White
-                            )
-                        } else {
-                            ButtonDefaults.buttonColors()
-                        },
+                        shape = RoundedCornerShape(18.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = ctaColor,
+                            contentColor = if (isOnline) Color.White else MaterialTheme.colorScheme.onPrimary
+                        ),
+                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(52.dp)
+                            .height(54.dp)
                             .testTag("offline_retry_button")
                     ) {
-                        Icon(
-                            imageVector = if (isOnline) Icons.Rounded.Wifi else Icons.Rounded.Refresh,
-                            contentDescription = null,
-                            modifier = Modifier.size(19.dp)
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = if (isOnline) {
-                                stringResource(R.string.offline_load_page_now)
-                            } else {
-                                stringResource(R.string.offline_try_again)
-                            },
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
-                        )
+                        AnimatedContent(
+                            targetState = Triple(isOnline, isCheckingConnection, Unit),
+                            transitionSpec = { fadeIn(tween(150)).togetherWith(fadeOut(tween(120))) },
+                            label = "retry_button_content"
+                        ) { (online, checking, _) ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                if (checking && !online) {
+                                    CircularProgressIndicator(
+                                        strokeWidth = 2.2.dp,
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = if (online) Icons.Rounded.Wifi else Icons.Rounded.Refresh,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                Spacer(Modifier.width(9.dp))
+                                Text(
+                                    text = when {
+                                        online -> stringResource(R.string.offline_load_page_now)
+                                        checking -> stringResource(R.string.offline_status_checking)
+                                        else -> stringResource(R.string.offline_try_again)
+                                    },
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                                )
+                            }
+                        }
                     }
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        OutlinedButton(
+                        OfflineQuickActionTile(
+                            icon = Icons.Rounded.WifiFind,
+                            label = "Network",
                             onClick = onOpenNetworkSettings,
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            tint = primary,
+                            cardSurface = cardSurface,
+                            borderColor = subtleBorder,
                             modifier = Modifier
                                 .weight(1f)
-                                .height(48.dp)
                                 .testTag("offline_network_settings_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.SettingsEthernet,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = stringResource(R.string.offline_network_settings),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-
-                        OutlinedButton(
-                            onClick = onGoHome,
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        )
+                        OfflineQuickActionTile(
+                            icon = Icons.Rounded.AutoStories,
+                            label = if (readingList.isNotEmpty()) "Saved (${readingList.size})" else "Saved",
+                            onClick = onOpenReadingList,
+                            tint = ShieldEmerald,
+                            cardSurface = cardSurface,
+                            borderColor = subtleBorder,
                             modifier = Modifier
                                 .weight(1f)
-                                .height(48.dp)
+                                .testTag("offline_saved_shortcut_button")
+                        )
+                        OfflineQuickActionTile(
+                            icon = Icons.Rounded.Home,
+                            label = "Home",
+                            onClick = onGoHome,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            cardSurface = cardSurface,
+                            borderColor = subtleBorder,
+                            modifier = Modifier
+                                .weight(1f)
                                 .testTag("offline_go_home_button")
+                        )
+                    }
+                }
+
+                // 5. Quick Connection Checklist (Calm & Scannable)
+                if (!isOnline) {
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = if (isDark) 0.72f else 0.85f),
+                        border = BorderStroke(1.dp, subtleBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Home,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
+                            OfflineHintChip("Turn off Airplane")
+                            Box(
+                                modifier = Modifier
+                                    .size(4.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.outlineVariant)
                             )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = stringResource(R.string.go_home),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                            OfflineHintChip("Check Wi-Fi / Data")
+                            Box(
+                                modifier = Modifier
+                                    .size(4.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.outlineVariant)
                             )
+                            OfflineHintChip("Auto-retries")
                         }
                     }
                 }
 
-                // 5. Expandable "Fevro Hop" Playable Offline Mini-Game Card
+                // 6. Expandable "Fevro Hop" Playable Offline Mini-Game Card
                 Surface(
                     shape = RoundedCornerShape(22.dp),
                     color = cardSurface,
                     border = BorderStroke(
-                        width = 1.dp,
-                        color = if (isGameExpanded) {
-                            primary.copy(alpha = 0.42f)
-                        } else {
-                            MaterialTheme.colorScheme.outlineVariant
-                        }
+                        width = if (isGameExpanded) 1.25.dp else 1.dp,
+                        color = if (isGameExpanded) primary.copy(alpha = 0.48f) else subtleBorder
                     ),
                     tonalElevation = if (isDark) 2.dp else 1.dp,
                     modifier = Modifier
@@ -414,7 +522,6 @@ fun OfflineBrowsingScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .minimumInteractiveComponentSize()
                                 .clickable {
                                     isGameExpanded = !isGameExpanded
                                     if (!isGameExpanded) onGameActiveChanged(false)
@@ -427,9 +534,16 @@ fun OfflineBrowsingScreen(
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(primary.copy(alpha = if (isDark) 0.18f else 0.12f))
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(
+                                        Brush.linearGradient(
+                                            colors = listOf(
+                                                primary.copy(alpha = if (isDark) 0.28f else 0.16f),
+                                                ShieldEmerald.copy(alpha = if (isDark) 0.20f else 0.12f)
+                                            )
+                                        )
+                                    )
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.SportsEsports,
@@ -438,12 +552,31 @@ fun OfflineBrowsingScreen(
                                     modifier = Modifier.size(22.dp)
                                 )
                             }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = stringResource(R.string.offline_game_title),
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.offline_game_title),
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = primary.copy(alpha = if (isDark) 0.22f else 0.12f)
+                                    ) {
+                                        Text(
+                                            text = if (isGameExpanded) "ACTIVE" else "PLAY",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = primary,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
                                 Text(
                                     text = stringResource(R.string.offline_game_subtitle),
                                     style = MaterialTheme.typography.bodySmall,
@@ -461,8 +594,8 @@ fun OfflineBrowsingScreen(
 
                         AnimatedVisibility(
                             visible = isGameExpanded,
-                            enter = expandVertically(spring()) + fadeIn(tween(180)),
-                            exit = shrinkVertically(spring()) + fadeOut(tween(120))
+                            enter = expandVertically(spring(dampingRatio = 0.8f, stiffness = 360f)) + fadeIn(tween(180)),
+                            exit = shrinkVertically(spring(dampingRatio = 0.9f, stiffness = 380f)) + fadeOut(tween(120))
                         ) {
                             OfflineHopMiniGame(
                                 onPlayingStateChanged = onGameActiveChanged,
@@ -472,23 +605,22 @@ fun OfflineBrowsingScreen(
                     }
                 }
 
-                // 6. Saved Offline Reading List Shelf
+                // 7. Saved Offline Reading List Shelf
                 if (offlinePreviewArticles.isNotEmpty()) {
                     Surface(
                         shape = RoundedCornerShape(22.dp),
                         color = cardSurface,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        border = BorderStroke(1.dp, subtleBorder),
                         tonalElevation = if (isDark) 2.dp else 1.dp,
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("offline_reading_list_shelf")
                     ) {
-                        Column(
-                            modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 6.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -516,56 +648,64 @@ fun OfflineBrowsingScreen(
                                 }
                             }
 
-                            offlinePreviewArticles.forEach { item ->
-                                Surface(
-                                    onClick = { onOpenOfflineArticle(item) },
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                    border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant),
+                            offlinePreviewArticles.forEachIndexed { index, item ->
+                                if (index > 0) {
+                                    HorizontalDivider(
+                                        color = subtleBorder.copy(alpha = 0.6f),
+                                        modifier = Modifier.padding(horizontal = 16.dp)
+                                    )
+                                }
+                                Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .testTag("offline_saved_article_${item.id}")
+                                        .clickable { onOpenOfflineArticle(item) }
+                                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                                        .testTag("offline_saved_article_${item.id}"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
-                                    Row(
+                                    Box(
+                                        contentAlignment = Alignment.Center,
                                         modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 12.dp, vertical = 11.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                            .size(38.dp)
+                                            .clip(RoundedCornerShape(11.dp))
+                                            .background(ShieldEmerald.copy(alpha = if (isDark) 0.18f else 0.12f))
                                     ) {
-                                        Box(
-                                            contentAlignment = Alignment.Center,
-                                            modifier = Modifier
-                                                .size(34.dp)
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .background(ShieldEmerald.copy(alpha = 0.14f))
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.AutoStories,
-                                                contentDescription = null,
-                                                tint = ShieldEmerald,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                        }
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = item.title,
-                                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = "${item.siteName.ifBlank { "Saved page" }} • ${item.readingMinutes} min read",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
+                                        Icon(
+                                            imageVector = Icons.Rounded.AutoStories,
+                                            contentDescription = null,
+                                            tint = ShieldEmerald,
+                                            modifier = Modifier.size(18.dp)
+                                        )
                                     }
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Text(
+                                            text = item.title,
+                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${item.siteName.ifBlank { "Saved page" }} • ${item.readingMinutes} min read",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                        modifier = Modifier.size(20.dp)
+                                    )
                                 }
                             }
+                            Spacer(Modifier.height(4.dp))
                         }
                     }
                 } else {
@@ -573,7 +713,7 @@ fun OfflineBrowsingScreen(
                         onClick = onOpenReadingList,
                         shape = RoundedCornerShape(18.dp),
                         color = cardSurface,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        border = BorderStroke(1.dp, subtleBorder),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("offline_reading_list_tip")
@@ -581,37 +721,119 @@ fun OfflineBrowsingScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 13.dp),
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .background(ShieldEmerald.copy(alpha = if (isDark) 0.16f else 0.12f))
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.MenuBook,
+                                    contentDescription = null,
+                                    tint = ShieldEmerald,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Save pages for offline",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Add articles to Reading List to read smoothly anytime without internet.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                             Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.MenuBook,
+                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                                 contentDescription = null,
-                                tint = ShieldEmerald,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                                 modifier = Modifier.size(20.dp)
-                            )
-                            Text(
-                                text = "Tip: Save articles to Reading List to read cleanly without internet.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.weight(1f)
                             )
                         }
                     }
                 }
 
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(14.dp))
             }
         }
     }
 }
 
 @Composable
+private fun OfflineQuickActionTile(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    tint: Color,
+    cardSurface: Color,
+    borderColor: Color,
+    modifier: Modifier = Modifier
+) {
+    val isDark = LocalIsDarkTheme.current
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(18.dp),
+        color = cardSurface,
+        border = BorderStroke(1.dp, borderColor),
+        modifier = modifier
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 12.dp)
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(tint.copy(alpha = if (isDark) 0.18f else 0.11f))
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = label,
+                    tint = tint,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun OfflineHintChip(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis
+    )
+}
+
+@Composable
 private fun OfflineSignalBeacon(
     isOnline: Boolean,
     isChecking: Boolean,
-    accentColor: Color
+    accentColor: Color,
+    statusColor: Color
 ) {
     val isDark = LocalIsDarkTheme.current
     val infiniteTransition = rememberInfiniteTransition(label = "offline_beacon")
@@ -619,7 +841,7 @@ private fun OfflineSignalBeacon(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = if (isChecking) 1200 else 2800, easing = FastOutSlowInEasing),
+            animation = tween(durationMillis = if (isChecking) 1150 else 2800, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "beacon_wave"
@@ -628,88 +850,117 @@ private fun OfflineSignalBeacon(
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = if (isChecking) 2400 else 6500, easing = LinearEasing),
+            animation = tween(durationMillis = if (isChecking) 2200 else 7500, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "beacon_orbit"
     )
     val medallionScale by animateFloatAsState(
-        targetValue = if (isOnline) 1.06f else 1f,
+        targetValue = when {
+            isOnline -> 1.08f
+            isChecking -> 0.96f
+            else -> 1f
+        },
         animationSpec = spring(dampingRatio = 0.55f, stiffness = 320f),
         label = "medallion_scale"
     )
+    val dashEffect = remember {
+        PathEffect.dashPathEffect(floatArrayOf(14f, 12f), 0f)
+    }
 
     Box(
         contentAlignment = Alignment.Center,
-        modifier = Modifier.size(144.dp)
+        modifier = Modifier.size(152.dp)
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val center = Offset(size.width / 2f, size.height / 2f)
-            val maxR = size.minDimension * 0.48f
+            val maxR = size.minDimension * 0.49f
             val baseR = size.minDimension * 0.25f
 
             // Two staggered breathing radar rings
             listOf(waveProgress, (waveProgress + 0.5f) % 1f).forEach { p ->
                 val radius = baseR + (maxR - baseR) * p
-                val alpha = (1f - p) * (if (isDark) 0.42f else 0.34f)
+                val alpha = (1f - p) * (if (isDark) 0.40f else 0.30f)
                 drawCircle(
                     color = accentColor.copy(alpha = alpha),
                     radius = radius,
                     center = center,
-                    style = Stroke(width = 2.2f)
+                    style = Stroke(width = 2.dp.toPx())
                 )
             }
 
-            // Subtle static orbit track
+            // Rotating dashed orbital arc
             val orbitR = size.minDimension * 0.39f
-            drawCircle(
-                color = accentColor.copy(alpha = if (isDark) 0.16f else 0.14f),
-                radius = orbitR,
-                center = center,
-                style = Stroke(width = 1.2f)
-            )
+            rotate(degrees = orbitAngle * 0.35f, pivot = center) {
+                drawCircle(
+                    color = accentColor.copy(alpha = if (isDark) 0.22f else 0.18f),
+                    radius = orbitR,
+                    center = center,
+                    style = Stroke(width = 1.2.dp.toPx(), pathEffect = dashEffect)
+                )
+            }
 
-            // Gently orbiting signal particle
+            // Ambient satellite dot + glowing signal particle
             val rad = Math.toRadians(orbitAngle.toDouble())
             val dotPos = Offset(
                 x = center.x + (orbitR * cos(rad)).toFloat(),
                 y = center.y + (orbitR * sin(rad)).toFloat()
             )
             drawCircle(
-                color = accentColor.copy(alpha = 0.32f),
-                radius = 9f,
+                color = statusColor.copy(alpha = 0.28f),
+                radius = 9.dp.toPx() * 0.55f,
                 center = dotPos
             )
             drawCircle(
-                color = accentColor,
-                radius = 4.2f,
+                color = statusColor,
+                radius = 4.dp.toPx(),
                 center = dotPos
+            )
+
+            val minorRad = Math.toRadians((orbitAngle + 180f).toDouble())
+            val minorPos = Offset(
+                x = center.x + (orbitR * cos(minorRad)).toFloat(),
+                y = center.y + (orbitR * sin(minorRad)).toFloat()
+            )
+            drawCircle(
+                color = accentColor.copy(alpha = 0.55f),
+                radius = 2.5.dp.toPx(),
+                center = minorPos
             )
         }
 
-        // Central frosted medallion
+        // Layered frosted central medallion
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
-                .size(72.dp)
+                .size(82.dp)
                 .scale(medallionScale)
                 .clip(CircleShape)
-                .background(
-                    Brush.linearGradient(
-                        colors = listOf(
-                            accentColor.copy(alpha = if (isDark) 0.26f else 0.18f),
-                            MaterialTheme.colorScheme.surface.copy(alpha = if (isDark) 0.92f else 0.98f)
+                .background(accentColor.copy(alpha = if (isDark) 0.12f else 0.08f))
+                .border(1.dp, accentColor.copy(alpha = 0.22f), CircleShape)
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(66.dp)
+                    .clip(CircleShape)
+                    .background(
+                        Brush.linearGradient(
+                            colors = listOf(
+                                accentColor.copy(alpha = if (isDark) 0.26f else 0.16f),
+                                MaterialTheme.colorScheme.surface.copy(alpha = if (isDark) 0.94f else 0.98f)
+                            )
                         )
                     )
+                    .border(1.4.dp, statusColor.copy(alpha = 0.50f), CircleShape)
+            ) {
+                Icon(
+                    imageVector = if (isOnline) Icons.Rounded.Wifi else Icons.Rounded.WifiOff,
+                    contentDescription = if (isOnline) "Connected to internet" else "No internet connection",
+                    tint = if (isOnline) ShieldEmerald else statusColor,
+                    modifier = Modifier.size(30.dp)
                 )
-                .border(1.4.dp, accentColor.copy(alpha = 0.52f), CircleShape)
-        ) {
-            Icon(
-                imageVector = if (isOnline) Icons.Rounded.Wifi else Icons.Rounded.WifiOff,
-                contentDescription = if (isOnline) "Connected to internet" else "No internet connection",
-                tint = accentColor,
-                modifier = Modifier.size(32.dp)
-            )
+            }
         }
     }
 }
