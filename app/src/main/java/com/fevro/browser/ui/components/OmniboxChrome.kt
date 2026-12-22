@@ -570,20 +570,6 @@ fun BrowserOmniboxBar(
                                 }
 
                                 IconButton(
-                                    onClick = onVoiceSearch,
-                                    modifier = Modifier
-                                        .size(28.dp)
-                                        .testTag("url_bar_voice_search_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Mic,
-                                        contentDescription = "Voice search",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-
-                                IconButton(
                                     onClick = onReloadOrStopClick,
                                     modifier = Modifier
                                         .size(28.dp)
