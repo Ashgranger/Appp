@@ -801,7 +801,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                             searchEngines = state.searchEngines
                         )
                     )
-                    nextState.copy(autofillMatchesForActiveTab = computeAutofillMatches(nextState))
+                    nextState.copy(
+                        autofillMatchesForActiveTab = if (prefs.passwordManagerEnabled) {
+                            nextState.autofillMatchesForActiveTab
+                        } else {
+                            emptyList()
+                        }
+                    )
                 }
                 if (!wasPreferencesLoaded) {
                     if (consented && !isChinaRegion) {
@@ -923,8 +929,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             passwordStore.credentialsFlow.collect { creds ->
                 _uiState.update { state ->
-                    val next = state.copy(savedCredentials = creds)
-                    next.copy(autofillMatchesForActiveTab = computeAutofillMatches(next))
+                    val credIds = creds.mapTo(HashSet()) { it.id }
+                    state.copy(
+                        savedCredentials = creds,
+                        autofillMatchesForActiveTab = state.autofillMatchesForActiveTab.filter { it.id in credIds }
+                    )
                 }
             }
         }
@@ -1276,7 +1285,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     } else it
                 }
             )
-            updated.copy(autofillMatchesForActiveTab = computeAutofillMatches(updated))
+            updated.copy(autofillMatchesForActiveTab = emptyList())
         }
         sessionManager.loadUrl(
             tabId = tab.id,
@@ -1469,7 +1478,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 tabTransitionDirection = -1,
                 isChromeVisible = true
             )
-            updated.copy(autofillMatchesForActiveTab = computeAutofillMatches(updated))
+            updated.copy(autofillMatchesForActiveTab = emptyList())
         }
         sessionManager.syncCookiePolicyForActiveTab(parent.isIncognito)
         sessionManager.pauseInactiveTabs(parent.id)
@@ -1772,7 +1781,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     if (target.isStartPage) true else sessionManager.isTabScrolledToTop(tabId)
                 } ?: true
             )
-            updated.copy(autofillMatchesForActiveTab = computeAutofillMatches(updated))
+            updated.copy(autofillMatchesForActiveTab = emptyList())
         }
         runAutoMemorySaverPass()
         val selectedTab = _uiState.value.tabs.firstOrNull { it.id == tabId }
@@ -3663,7 +3672,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update {
             it.copy(
                 activeTabId = tabId,
-                autofillMatchesForActiveTab = computeAutofillMatches(it.copy(activeTabId = tabId))
+                autofillMatchesForActiveTab = emptyList()
             )
         }
         sessionManager.syncCookiePolicyForActiveTab(tab.isIncognito)
@@ -5047,7 +5056,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update {
             it.copy(
                 pendingCredentialPrompt = null,
-                activeSheet = ActiveBottomSheet.NONE
+                activeSheet = ActiveBottomSheet.NONE,
+                autofillMatchesForActiveTab = emptyList(),
+                autofillBannerDismissedForHost = it.activeTab?.displayHost?.takeIf { h -> h.isNotBlank() } ?: pending.host
             )
         }
         showMessage(if (pending.isUpdate) "Updated password for ${pending.host}" else "Saved encrypted password for ${pending.host}")
@@ -5111,7 +5122,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun dismissAutofillBanner() {
         val host = _uiState.value.activeTab?.displayHost ?: return
-        _uiState.update { it.copy(autofillBannerDismissedForHost = host) }
+        _uiState.update {
+            it.copy(
+                autofillBannerDismissedForHost = host,
+                autofillMatchesForActiveTab = emptyList()
+            )
+        }
     }
 
     fun saveManualCredential(hostOrUrl: String, username: String, password: String, existingId: String? = null) {
@@ -5339,16 +5355,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    private fun computeAutofillMatches(state: BrowserUiState): List<SavedCredential> {
-        if (!state.preferences.passwordManagerEnabled) return emptyList()
-        val tab = state.activeTab ?: return emptyList()
-        // Never autofill inside Incognito tabs or non-HTTPS origins
-        if (tab.isStartPage || tab.isIncognito || !tab.url.startsWith("https://", true)) return emptyList()
-        val host = tab.displayHost
-        if (host.isBlank() || host == state.autofillBannerDismissedForHost) return emptyList()
-        return passwordStore.findForHost(tab.url)
-    }
-
     fun updatePreferences(transform: (BrowserPreferencesState) -> BrowserPreferencesState) {
         viewModelScope.launch {
             repository.preferencesStore.update(transform)
@@ -5441,7 +5447,16 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val prevTabUrl = _uiState.value.tabs.firstOrNull { it.id == tabId }?.url
         if (prevTabUrl != url) {
             synchronized(pendingNetworkLogsByTab) { pendingNetworkLogsByTab.remove(tabId) }
-            _uiState.update { it.copy(devNetworkEntriesByTab = it.devNetworkEntriesByTab - tabId) }
+            val prevHost = prevTabUrl?.let { SwiftShieldEngine.normalizeHost(it) }.orEmpty()
+            val newHost = SwiftShieldEngine.normalizeHost(url)
+            val hostChanged = prevHost.isNotBlank() && newHost.isNotBlank() && !prevHost.equals(newHost, ignoreCase = true)
+            _uiState.update { state ->
+                state.copy(
+                    devNetworkEntriesByTab = state.devNetworkEntriesByTab - tabId,
+                    autofillMatchesForActiveTab = if (state.activeTabId == tabId) emptyList() else state.autofillMatchesForActiveTab,
+                    autofillBannerDismissedForHost = if (state.activeTabId == tabId && hostChanged) null else state.autofillBannerDismissedForHost
+                )
+            }
         }
         updateTab(tabId) {
             val isSameUrl = it.url == url
@@ -5493,7 +5508,15 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
         if (_uiState.value.activeTabId == tabId) {
             _uiState.update { state ->
-                state.copy(autofillMatchesForActiveTab = computeAutofillMatches(state))
+                val host = SwiftShieldEngine.normalizeHost(url)
+                val keepMatches = if (url.startsWith("https://", ignoreCase = true) && host.isNotBlank()) {
+                    state.autofillMatchesForActiveTab.filter { cred ->
+                        EncryptedPasswordStore.normalizeExactHost(cred.host).equals(host, ignoreCase = true)
+                    }
+                } else {
+                    emptyList()
+                }
+                state.copy(autofillMatchesForActiveTab = keepMatches)
             }
         }
     }
@@ -6028,16 +6051,16 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val reportedOrigin = WebViewSessionManager.canonicalHttpsOrigin(runCatching { Uri.parse(pageUrl) }.getOrNull())
             ?: return
         if (tabOrigin != null && tabOrigin != reportedOrigin) return
+        if (tab.displayHost.isNotBlank() && tab.displayHost.equals(state.autofillBannerDismissedForHost, ignoreCase = true)) {
+            return
+        }
         val matches = passwordStore.findForHost(pageUrl).filter { cred ->
             val savedOrigin = WebViewSessionManager.canonicalHttpsOrigin(runCatching { Uri.parse(cred.originUrl) }.getOrNull())
             savedOrigin == null || savedOrigin == reportedOrigin
         }
         if (matches.isNotEmpty()) {
             _uiState.update {
-                it.copy(
-                    autofillMatchesForActiveTab = matches,
-                    autofillBannerDismissedForHost = null
-                )
+                it.copy(autofillMatchesForActiveTab = matches)
             }
         }
     }

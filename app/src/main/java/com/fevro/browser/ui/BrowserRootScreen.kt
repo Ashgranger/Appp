@@ -181,6 +181,7 @@ import com.fevro.browser.viewmodel.SettingsSection
 import com.fevro.browser.viewmodel.SitePermissionKind
 import com.fevro.browser.viewmodel.TabSession
 import java.io.File
+import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -805,6 +806,22 @@ fun BrowserRootScreen(
                 state.preferences.passwordManagerEnabled &&
                 state.autofillMatchesForActiveTab.isNotEmpty() &&
                 state.autofillBannerDismissedForHost != activeTab.displayHost
+            val showReturnToParentBanner = parentTabForReturn != null &&
+                !activeTab.isPopupReturnDismissed &&
+                !showAutofillBar
+
+            LaunchedEffect(activeTab.id, parentTabForReturn?.id, showReturnToParentBanner) {
+                if (showReturnToParentBanner) {
+                    delay(4_500L)
+                    viewModel.dismissReturnToParentBanner()
+                }
+            }
+            LaunchedEffect(activeTab.id, showAutofillBar, state.autofillMatchesForActiveTab) {
+                if (showAutofillBar) {
+                    delay(4_500L)
+                    viewModel.dismissAutofillBanner()
+                }
+            }
 
             Box(
                 modifier = Modifier
@@ -1167,7 +1184,7 @@ fun BrowserRootScreen(
 
                 // Floating One-Tap "Back to Main Tab" Pill when a popup or link opened a new tab
                 AnimatedVisibility(
-                    visible = parentTabForReturn != null && !activeTab.isPopupReturnDismissed && !showAutofillBar,
+                    visible = showReturnToParentBanner,
                     enter = fadeIn(tween(140)),
                     exit = fadeOut(tween(110)),
                     modifier = Modifier

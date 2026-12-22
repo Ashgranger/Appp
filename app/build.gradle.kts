@@ -16,8 +16,8 @@ android {
     applicationId = "com.fevro.browser"
     minSdk = 24
     targetSdk = 36
-    versionCode = 6
-    versionName = "1.5"
+    versionCode = 7
+    versionName = "1.5.1"
 
     val appGalleryEdition =
       providers.gradleProperty("appGalleryEdition").orNull.equals("true", ignoreCase = true)
