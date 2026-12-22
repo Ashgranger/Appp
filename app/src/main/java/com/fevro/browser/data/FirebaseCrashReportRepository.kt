@@ -7,8 +7,10 @@ import com.fevro.browser.R
 import com.google.firebase.FirebaseApp
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Submits privacy-sanitized crash and diagnostic reports to the write-only
@@ -31,19 +33,34 @@ class FirebaseCrashReportRepository private constructor(
     @Volatile
     private var lastSubmittedAtElapsedMs: Long = 0L
 
-    private fun resolveFirestoreOrNull(): FirebaseFirestore? {
+    @Volatile
+    private var lastInitError: String? = null
+
+    internal fun resolveFirestoreOrNull(): FirebaseFirestore? {
         cachedDb?.let { return it }
-        val ctx = appContext ?: return null
+        val ctx = appContext ?: run {
+            lastInitError = "Missing application context."
+            return null
+        }
         return runCatching {
-            if (FirebaseApp.getApps(ctx).isEmpty()) {
-                FirebaseApp.initializeApp(ctx)
-            }
             val databaseId = ctx.getString(R.string.firestore_database_id).trim()
-            if (databaseId.isEmpty()) return null
-            FirebaseFirestore.getInstance(databaseId)
+            if (databaseId.isEmpty()) {
+                lastInitError = "Missing Firestore database configuration."
+                return null
+            }
+            val app = FirebaseApp.getApps(ctx).firstOrNull { it.name == FirebaseApp.DEFAULT_APP_NAME }
+                ?: FirebaseApp.initializeApp(ctx)
+                ?: FirebaseApp.getApps(ctx).firstOrNull()
+                ?: run {
+                    lastInitError = "Firebase configuration is missing from this build."
+                    return null
+                }
+            FirebaseFirestore.getInstance(app, databaseId)
         }.onFailure { err ->
+            lastInitError = err.localizedMessage ?: err.javaClass.simpleName
             Log.e(TAG, "Unable to initialize Firestore crash report client", err)
         }.getOrNull()?.also { db ->
+            lastInitError = null
             cachedDb = db
         }
     }
@@ -63,7 +80,10 @@ class FirebaseCrashReportRepository private constructor(
 
         val db = resolveFirestoreOrNull()
             ?: return Result.failure(
-                IllegalStateException("Crash report service is temporarily unavailable. You can still copy or share the report.")
+                IllegalStateException(
+                    "Crash report service is temporarily unavailable. You can still copy or share the report." +
+                        (lastInitError?.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: "")
+                )
             )
 
         val safeDocId = report.id
@@ -113,14 +133,29 @@ class FirebaseCrashReportRepository private constructor(
         )
 
         return try {
-            docRef.set(payload).await()
+            val completed = withTimeoutOrNull(SUBMIT_TIMEOUT_MS) {
+                docRef.set(payload).await()
+                true
+            } ?: false
+            if (!completed) {
+                return Result.failure(
+                    IllegalStateException("Sending crash report timed out. You can still copy or share it locally.")
+                )
+            }
             lastSubmittedAtElapsedMs = SystemClock.elapsedRealtime()
             Result.success(docRef.id)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, "$COLLECTION_CRASH_REPORTS/$safeDocId")
-            Result.failure(e)
+            val message = when ((e as? FirebaseFirestoreException)?.code) {
+                FirebaseFirestoreException.Code.UNAVAILABLE ->
+                    "Unable to reach the crash report server. You can still copy or share it locally."
+                FirebaseFirestoreException.Code.DEADLINE_EXCEEDED ->
+                    "Sending crash report timed out. You can still copy or share it locally."
+                else -> e.localizedMessage ?: "Could not send crash report. You can still copy or share it locally."
+            }
+            Result.failure(IllegalStateException(message, e))
         }
     }
 
@@ -128,5 +163,6 @@ class FirebaseCrashReportRepository private constructor(
         private const val TAG = "FirebaseCrashReportRepo"
         const val COLLECTION_CRASH_REPORTS = "crashReports"
         private const val SUBMIT_COOLDOWN_MS = 2_000L
+        private const val SUBMIT_TIMEOUT_MS = 15_000L
     }
 }

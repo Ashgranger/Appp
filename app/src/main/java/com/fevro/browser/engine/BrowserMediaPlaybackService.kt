@@ -72,7 +72,8 @@ object BrowserMediaHub {
         subtitle: String,
         isPlaying: Boolean,
         supportsSkip: Boolean = true,
-        isIncognito: Boolean = false
+        isIncognito: Boolean = false,
+        showNotification: Boolean = true
     ) {
         val safeTitle = if (isIncognito) "Private media" else title.ifBlank { "Playing media" }
         val safeSubtitle = if (isIncognito) "Incognito tab" else subtitle.ifBlank { "Fevro Browser" }
@@ -87,6 +88,12 @@ object BrowserMediaHub {
         )
         currentState = next
         _stateFlow.value = next
+        if (!showNotification) {
+            runCatching {
+                context.stopService(Intent(context, BrowserMediaPlaybackService::class.java))
+            }
+            return
+        }
         runCatching {
             val intent = Intent(context, BrowserMediaPlaybackService::class.java).apply {
                 action = BrowserMediaPlaybackService.ACTION_UPDATE
@@ -98,6 +105,13 @@ object BrowserMediaHub {
                 putExtra(BrowserMediaPlaybackService.EXTRA_SUPPORTS_SKIP, supportsSkip)
             }
             ContextCompat.startForegroundService(context, intent)
+        }
+    }
+
+    fun dismissNotification(context: Context, source: BrowserMediaSource? = null) {
+        if (source != null && currentState.source != source) return
+        runCatching {
+            context.stopService(Intent(context, BrowserMediaPlaybackService::class.java))
         }
     }
 

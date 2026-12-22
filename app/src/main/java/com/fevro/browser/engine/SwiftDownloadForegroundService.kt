@@ -258,13 +258,17 @@ class SwiftDownloadForegroundService : Service() {
 
             val openFilePi: PendingIntent? = if (!isIncognito && !localPath.isNullOrBlank()) {
                 runCatching {
-                    val file = File(localPath)
-                    if (!file.exists()) return@runCatching null
-                    val uri = FileProvider.getUriForFile(
-                        appCtx,
-                        "${appCtx.packageName}.fileprovider",
-                        file
-                    )
+                    val uri = if (SwiftDownloadEngine.isContentUri(localPath)) {
+                        android.net.Uri.parse(localPath)
+                    } else {
+                        val file = File(localPath)
+                        if (!file.exists()) return@runCatching null
+                        FileProvider.getUriForFile(
+                            appCtx,
+                            "${appCtx.packageName}.fileprovider",
+                            file
+                        )
+                    }
                     val resolvedMime = mimeType?.takeIf { it.isNotBlank() && it != "application/octet-stream" }
                         ?: "*/*"
                     val viewIntent = Intent(Intent.ACTION_VIEW).apply {

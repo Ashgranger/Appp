@@ -5273,6 +5273,24 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun toggleBackgroundAudio() {
         val next = !_uiState.value.preferences.backgroundAudioEnabled
         updatePreferences { it.copy(backgroundAudioEnabled = next) }
+        val media = BrowserMediaHub.currentState
+        if (media.source == BrowserMediaSource.WEB_MEDIA && media.tabId.isNotBlank()) {
+            if (!next) {
+                BrowserMediaHub.dismissNotification(getApplication(), BrowserMediaSource.WEB_MEDIA)
+            } else if (media.isPlaying) {
+                BrowserMediaHub.updateMedia(
+                    context = getApplication(),
+                    source = BrowserMediaSource.WEB_MEDIA,
+                    tabId = media.tabId,
+                    title = media.title,
+                    subtitle = media.subtitle,
+                    isPlaying = true,
+                    supportsSkip = media.supportsSkip,
+                    isIncognito = media.isIncognito,
+                    showNotification = true
+                )
+            }
+        }
         showMessage(if (next) "Background audio enabled" else "Background audio off")
     }
 
@@ -6115,6 +6133,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 activeVideoHeight = if (isVideo && videoHeight > 0) videoHeight else if (!isPlaying) it.activeVideoHeight else 0
             )
         }
+        val shouldShowNotification = isPlaying && _uiState.value.preferences.backgroundAudioEnabled
         BrowserMediaHub.updateMedia(
             context = getApplication(),
             source = BrowserMediaSource.WEB_MEDIA,
@@ -6123,7 +6142,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             subtitle = resolvedSubtitle,
             isPlaying = isPlaying,
             supportsSkip = true,
-            isIncognito = isIncognitoTab
+            isIncognito = isIncognitoTab,
+            showNotification = shouldShowNotification
         )
     }
 

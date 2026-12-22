@@ -1,10 +1,17 @@
 package com.fevro.browser.ui.sheets
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -39,8 +46,10 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.BookmarkAdded
 import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.CreateNewFolder
@@ -115,6 +124,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -220,6 +230,7 @@ fun BrowserToolsSheet(
     var showCategoryPicker by remember { mutableStateOf(false) }
     var showWorkspacePicker by remember { mutableStateOf(false) }
     var showAutoRefreshPicker by remember { mutableStateOf(false) }
+    var showAdvancedTools by remember { mutableStateOf(false) }
     val strings = LocalAppStrings.current
     val currentWorkspace = remember(workspaces, activeWorkspaceId) {
         workspaces.firstOrNull { it.id == activeWorkspaceId } ?: BrowserWorkspace.DEFAULT
@@ -550,92 +561,20 @@ fun BrowserToolsSheet(
                     onClick = { onDismiss(); onOpenCommandPalette() }
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
-                SheetMenuRow(
-                    icon = Icons.Filled.ViewAgenda,
-                    label = if (isSplitScreenActive) "Exit Split Screen" else "Split Screen",
-                    subtitle = if (isSplitScreenActive) "Active" else null,
-                    tag = "menu_split_screen",
-                    onClick = { onDismiss(); onToggleSplitScreen() }
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
-                SheetMenuRow(
-                    icon = Icons.Filled.EditNote,
-                    label = "Site Notes",
-                    subtitle = if (activeSiteHasNote) "Saved" else null,
-                    tag = "menu_site_notes",
-                    onClick = { onDismiss(); onOpenSiteNotes() }
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
-                SheetMenuRow(
-                    icon = Icons.Filled.Memory,
-                    label = "Hibernate Idle Tabs",
-                    tag = "menu_hibernate_tabs",
-                    onClick = { onDismiss(); onHibernateIdleTabs() }
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
                 if (!tab.isStartPage) {
+                    SheetMenuRow(
+                        icon = Icons.Filled.EditNote,
+                        label = "Site Notes",
+                        subtitle = if (activeSiteHasNote) "Saved" else null,
+                        tag = "menu_site_notes",
+                        onClick = { onDismiss(); onOpenSiteNotes() }
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
                     SheetMenuRow(
                         icon = if (isSavedInReadingList) Icons.Filled.BookmarkAdded else Icons.Filled.BookmarkAdd,
                         label = if (isSavedInReadingList) strings.updateOfflineCopy else strings.saveToReadingList,
                         tag = "menu_save_reading_list",
                         onClick = { onSaveToReadingList(); onDismiss() }
-                    )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
-                    SheetMenuRow(
-                        icon = Icons.Filled.Tune,
-                        label = strings.sitePermissions,
-                        tag = "menu_site_permissions",
-                        onClick = onOpenSitePermissions
-                    )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
-                    SheetMenuRow(
-                        icon = if (tab.isMuted) Icons.Filled.VolumeUp else Icons.Filled.VolumeOff,
-                        label = if (tab.isMuted) "Unmute Tab" else "Mute Tab",
-                        tag = "menu_mute_tab",
-                        onClick = { onToggleMuteTab(); onDismiss() }
-                    )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
-                    SheetMenuRow(
-                        icon = Icons.Filled.QrCode2,
-                        label = "Share QR Code",
-                        tag = "menu_qr_share",
-                        onClick = { onDismiss(); onOpenQrShare() }
-                    )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
-                    SheetMenuRow(
-                        icon = Icons.Filled.PhotoCamera,
-                        label = "Page Snapshot",
-                        tag = "menu_page_snapshot",
-                        onClick = { onDismiss(); onCaptureSnapshot() }
-                    )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
-                    SheetMenuRow(
-                        icon = Icons.Filled.Block,
-                        label = "Block Element",
-                        tag = "menu_block_element",
-                        onClick = { onDismiss(); onStartElementZapper() }
-                    )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
-                    SheetMenuRow(
-                        icon = Icons.Filled.PermMedia,
-                        label = "Page Media",
-                        tag = "menu_page_media",
-                        onClick = { onDismiss(); onOpenPageMedia() }
-                    )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
-                    SheetMenuRow(
-                        icon = Icons.Filled.SaveAlt,
-                        label = "Save Offline (.mht)",
-                        tag = "menu_save_archive",
-                        onClick = { onDismiss(); onSaveWebArchive() }
-                    )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
-                    SheetMenuRow(
-                        icon = Icons.Filled.UnfoldMore,
-                        label = if (isAutoScrollActive) "Stop Auto-Scroll" else "Auto-Scroll",
-                        subtitle = if (isAutoScrollActive) "Active" else null,
-                        tag = "menu_auto_scroll",
-                        onClick = { onDismiss(); onToggleAutoScroll() }
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
                     if (isWebMediaPlaying || isWebVideoPlaying) {
@@ -671,98 +610,33 @@ fun BrowserToolsSheet(
                         )
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
                     }
-                    SheetMenuRow(
-                        icon = Icons.Filled.Headphones,
-                        label = "Background Audio",
-                        subtitle = if (preferences.backgroundAudioEnabled) "On" else "Off",
-                        tag = "menu_toggle_background_audio",
-                        onClick = onToggleBackgroundAudio
-                    )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
                 }
 
-                if (!tab.isIncognito) {
-                    SheetMenuRow(
-                        icon = workspaceIconVector(currentWorkspace.icon),
-                        label = "Workspace",
-                        subtitle = currentWorkspace.name,
-                        tag = "menu_workspace_picker",
-                        onClick = { showWorkspacePicker = true }
-                    )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
-                }
-                SheetMenuRow(
-                    icon = Icons.Filled.Folder,
-                    label = strings.tabCategory,
-                    subtitle = activeTabGroup?.name,
-                    tag = "menu_tab_category",
-                    onClick = { showCategoryPicker = true }
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
-                SheetMenuRow(
-                    icon = Icons.Filled.Memory,
-                    label = "Suspend Idle Tabs",
-                    subtitle = if (suspendedTabCount > 0) {
-                        "$suspendedTabCount sleeping (~${TabMemorySaver.estimateSavedMemoryMb(suspendedTabCount)} MB)"
-                    } else {
-                        "Free RAM"
-                    },
-                    tag = "menu_suspend_idle_tabs",
-                    onClick = { onHibernateIdleTabs(); onDismiss() }
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
-                SheetMenuRow(
-                    icon = Icons.Filled.PushPin,
-                    label = if (tab.isPinned) "Unpin Current Tab" else "Pin Current Tab",
-                    tag = "menu_pin_tab",
-                    onClick = { onTogglePinTab(); onDismiss() }
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
-                SheetMenuRow(
-                    icon = Icons.Filled.Tab,
-                    label = "Duplicate Tab",
-                    tag = "menu_duplicate_tab",
-                    onClick = { onDuplicateTab(); onDismiss() }
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
-                SheetMenuRow(
-                    icon = Icons.Filled.Bedtime,
-                    label = "Eye-Care Night Warmth",
-                    subtitle = if (preferences.eyeCareFilterEnabled) {
-                        "On (${preferences.eyeCareWarmthPercent}%)"
-                    } else {
-                        "Off"
-                    },
-                    tag = "menu_eye_care_toggle",
-                    onClick = onToggleEyeCareFilter
-                )
-                if (!tab.isStartPage) {
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
-                    val refreshSubtitle = when (tab.autoRefreshIntervalSec) {
-                        0 -> "Off"
-                        in 1..59 -> "Every ${tab.autoRefreshIntervalSec}s"
-                        else -> "Every ${tab.autoRefreshIntervalSec / 60}m"
+                if (tab.isStartPage) {
+                    if (!tab.isIncognito) {
+                        SheetMenuRow(
+                            icon = workspaceIconVector(currentWorkspace.icon),
+                            label = "Workspace",
+                            subtitle = currentWorkspace.name,
+                            tag = "menu_workspace_picker",
+                            onClick = { showWorkspacePicker = true }
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
                     }
                     SheetMenuRow(
-                        icon = Icons.Filled.Autorenew,
-                        label = "Auto-Refresh Page",
-                        subtitle = refreshSubtitle,
-                        tag = "menu_auto_refresh",
-                        onClick = { showAutoRefreshPicker = true }
+                        icon = Icons.Filled.Folder,
+                        label = strings.tabCategory,
+                        subtitle = activeTabGroup?.name,
+                        tag = "menu_tab_category",
+                        onClick = { showCategoryPicker = true }
                     )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                } else {
                     SheetMenuRow(
                         icon = Icons.Filled.Terminal,
                         label = "Developer Tools",
                         tag = "menu_dev_tools",
                         onClick = onOpenDevTools
                     )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
-                    SheetMenuRow(Icons.Filled.ContentCopy, strings.copyLinkAddress, onClick = { onCopyUrl(); onDismiss() })
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
-                    SheetMenuRow(Icons.Filled.Print, strings.printOrPdf, onClick = onPrintPage)
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
-                    SheetMenuRow(Icons.Filled.Code, strings.viewPageSource, onClick = onViewSource)
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
                 SheetMenuRow(
@@ -780,6 +654,256 @@ fun BrowserToolsSheet(
                     tag = "menu_customization"
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+
+                // Expandable Advanced Tools Section
+                val advancedChevronAngle by animateFloatAsState(
+                    targetValue = if (showAdvancedTools) 180f else 0f,
+                    animationSpec = spring(stiffness = 420f),
+                    label = "advanced_tools_chevron"
+                )
+                val advancedCountLabel = when {
+                    tab.isStartPage -> "6 tools"
+                    tab.isIncognito -> "19 tools"
+                    else -> "20 tools"
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .testTag("menu_advanced_tools")
+                        .clickable { showAdvancedTools = !showAdvancedTools }
+                        .padding(horizontal = 8.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Build,
+                        contentDescription = null,
+                        tint = if (showAdvancedTools) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Advanced Tools",
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontWeight = if (showAdvancedTools) FontWeight.SemiBold else FontWeight.Medium
+                            ),
+                            color = if (showAdvancedTools) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = advancedCountLabel,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Filled.ExpandMore,
+                        contentDescription = if (showAdvancedTools) "Collapse Advanced Tools" else "Expand Advanced Tools",
+                        tint = if (showAdvancedTools) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                        modifier = Modifier
+                            .size(20.dp)
+                            .rotate(advancedChevronAngle)
+                    )
+                }
+
+                AnimatedVisibility(
+                    visible = showAdvancedTools,
+                    enter = expandVertically(animationSpec = tween(220)) + fadeIn(animationSpec = tween(180)),
+                    exit = shrinkVertically(animationSpec = tween(180)) + fadeOut(animationSpec = tween(140))
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.36f),
+                        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 6.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 6.dp, vertical = 4.dp)
+                        ) {
+                            SheetMenuRow(
+                                icon = Icons.Filled.ViewAgenda,
+                                label = if (isSplitScreenActive) "Exit Split Screen" else "Split Screen",
+                                subtitle = if (isSplitScreenActive) "Active" else null,
+                                tag = "menu_split_screen",
+                                onClick = { onDismiss(); onToggleSplitScreen() }
+                            )
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                            SheetMenuRow(
+                                icon = Icons.Filled.Memory,
+                                label = "Hibernate Idle Tabs",
+                                subtitle = if (suspendedTabCount > 0) {
+                                    "$suspendedTabCount sleeping (~${TabMemorySaver.estimateSavedMemoryMb(suspendedTabCount)} MB)"
+                                } else {
+                                    "Free RAM"
+                                },
+                                tag = "menu_hibernate_tabs",
+                                onClick = { onDismiss(); onHibernateIdleTabs() }
+                            )
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                            SheetMenuRow(
+                                icon = Icons.Filled.Bedtime,
+                                label = "Eye-Care Night Warmth",
+                                subtitle = if (preferences.eyeCareFilterEnabled) {
+                                    "On (${preferences.eyeCareWarmthPercent}%)"
+                                } else {
+                                    "Off"
+                                },
+                                tag = "menu_eye_care_toggle",
+                                onClick = onToggleEyeCareFilter
+                            )
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                            SheetMenuRow(
+                                icon = Icons.Filled.PushPin,
+                                label = if (tab.isPinned) "Unpin Current Tab" else "Pin Current Tab",
+                                tag = "menu_pin_tab",
+                                onClick = { onTogglePinTab(); onDismiss() }
+                            )
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                            SheetMenuRow(
+                                icon = Icons.Filled.Tab,
+                                label = "Duplicate Tab",
+                                tag = "menu_duplicate_tab",
+                                onClick = { onDuplicateTab(); onDismiss() }
+                            )
+                            if (tab.isStartPage) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                                SheetMenuRow(
+                                    icon = Icons.Filled.EditNote,
+                                    label = "Site Notes",
+                                    subtitle = if (activeSiteHasNote) "Saved" else null,
+                                    tag = "menu_site_notes",
+                                    onClick = { onDismiss(); onOpenSiteNotes() }
+                                )
+                            } else {
+                                if (!tab.isIncognito) {
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                                    SheetMenuRow(
+                                        icon = workspaceIconVector(currentWorkspace.icon),
+                                        label = "Workspace",
+                                        subtitle = currentWorkspace.name,
+                                        tag = "menu_workspace_picker",
+                                        onClick = { showWorkspacePicker = true }
+                                    )
+                                }
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                                SheetMenuRow(
+                                    icon = Icons.Filled.Folder,
+                                    label = strings.tabCategory,
+                                    subtitle = activeTabGroup?.name,
+                                    tag = "menu_tab_category",
+                                    onClick = { showCategoryPicker = true }
+                                )
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                                SheetMenuRow(
+                                    icon = Icons.Filled.PermMedia,
+                                    label = "Page Media",
+                                    tag = "menu_page_media",
+                                    onClick = { onDismiss(); onOpenPageMedia() }
+                                )
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                                SheetMenuRow(
+                                    icon = if (tab.isMuted) Icons.Filled.VolumeUp else Icons.Filled.VolumeOff,
+                                    label = if (tab.isMuted) "Unmute Tab" else "Mute Tab",
+                                    tag = "menu_mute_tab",
+                                    onClick = { onToggleMuteTab(); onDismiss() }
+                                )
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                                SheetMenuRow(
+                                    icon = Icons.Filled.QrCode2,
+                                    label = "Share QR Code",
+                                    tag = "menu_qr_share",
+                                    onClick = { onDismiss(); onOpenQrShare() }
+                                )
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                                SheetMenuRow(
+                                    icon = Icons.Filled.PhotoCamera,
+                                    label = "Page Snapshot",
+                                    tag = "menu_page_snapshot",
+                                    onClick = { onDismiss(); onCaptureSnapshot() }
+                                )
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                                SheetMenuRow(
+                                    icon = Icons.Filled.Block,
+                                    label = "Block Element",
+                                    tag = "menu_block_element",
+                                    onClick = { onDismiss(); onStartElementZapper() }
+                                )
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                                SheetMenuRow(
+                                    icon = Icons.Filled.Tune,
+                                    label = strings.sitePermissions,
+                                    tag = "menu_site_permissions",
+                                    onClick = onOpenSitePermissions
+                                )
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                                SheetMenuRow(
+                                    icon = Icons.Filled.Headphones,
+                                    label = "Background Audio",
+                                    subtitle = if (preferences.backgroundAudioEnabled) "On" else "Off",
+                                    tag = "menu_toggle_background_audio",
+                                    onClick = onToggleBackgroundAudio
+                                )
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                                val refreshSubtitle = when (tab.autoRefreshIntervalSec) {
+                                    0 -> "Off"
+                                    in 1..59 -> "Every ${tab.autoRefreshIntervalSec}s"
+                                    else -> "Every ${tab.autoRefreshIntervalSec / 60}m"
+                                }
+                                SheetMenuRow(
+                                    icon = Icons.Filled.Autorenew,
+                                    label = "Auto-Refresh Page",
+                                    subtitle = refreshSubtitle,
+                                    tag = "menu_auto_refresh",
+                                    onClick = { showAutoRefreshPicker = true }
+                                )
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                                SheetMenuRow(
+                                    icon = Icons.Filled.ContentCopy,
+                                    label = strings.copyLinkAddress,
+                                    tag = "menu_copy_link",
+                                    onClick = { onCopyUrl(); onDismiss() }
+                                )
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                                SheetMenuRow(
+                                    icon = Icons.Filled.Code,
+                                    label = strings.viewPageSource,
+                                    tag = "menu_view_source",
+                                    onClick = onViewSource
+                                )
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                                SheetMenuRow(
+                                    icon = Icons.Filled.Print,
+                                    label = strings.printOrPdf,
+                                    tag = "menu_print_page",
+                                    onClick = onPrintPage
+                                )
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                                SheetMenuRow(
+                                    icon = Icons.Filled.SaveAlt,
+                                    label = "Save Offline (.mht)",
+                                    tag = "menu_save_archive",
+                                    onClick = { onDismiss(); onSaveWebArchive() }
+                                )
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                                SheetMenuRow(
+                                    icon = Icons.Filled.UnfoldMore,
+                                    label = if (isAutoScrollActive) "Stop Auto-Scroll" else "Auto-Scroll",
+                                    subtitle = if (isAutoScrollActive) "Active" else null,
+                                    tag = "menu_auto_scroll",
+                                    onClick = { onDismiss(); onToggleAutoScroll() }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
                 SheetMenuRow(
                     icon = Icons.Filled.Settings,
                     label = strings.settings,
@@ -793,24 +917,26 @@ fun BrowserToolsSheet(
                     onClick = onOpenFeedback,
                     tag = "menu_feedback"
                 )
-                Spacer(Modifier.height(10.dp))
-                // Burn All Tabs & Browsing Data Button
-                OutlinedButton(
-                    onClick = { showBurnConfirm = true },
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("menu_burn_data_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.LocalFireDepartment,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(strings.burnAllTabsAndData, color = MaterialTheme.colorScheme.error)
+                if (!tab.isStartPage) {
+                    Spacer(Modifier.height(10.dp))
+                    // Burn All Tabs & Browsing Data Button (hidden on Start Page)
+                    OutlinedButton(
+                        onClick = { showBurnConfirm = true },
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("menu_burn_data_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.LocalFireDepartment,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(strings.burnAllTabsAndData, color = MaterialTheme.colorScheme.error)
+                    }
                 }
             }
         }

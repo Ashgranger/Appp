@@ -1,13 +1,19 @@
 package com.fevro.browser.engine
 
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.media.MediaScannerConnection
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.net.Uri
+import android.os.Build
 import android.os.Environment
+import android.provider.MediaStore
 import android.webkit.CookieManager
+import android.webkit.MimeTypeMap
 import android.webkit.URLUtil
 import androidx.core.content.FileProvider
 import com.fevro.browser.data.BrowserPreferencesState
@@ -97,6 +103,168 @@ class SwiftDownloadEngine(
             val canonicalDir = downloadsDir().canonicalPath + File.separator
             file.canonicalPath.startsWith(canonicalDir)
         }.getOrDefault(false)
+    }
+
+    private fun isInsidePublicDownloadsDir(file: File): Boolean {
+        return runCatching {
+            val publicDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            val canonicalDir = publicDir.canonicalPath + File.separator
+            file.canonicalPath.startsWith(canonicalDir)
+        }.getOrDefault(false)
+    }
+
+    private fun isAllowedLocalFile(file: File): Boolean =
+        isInsideDownloadsDir(file) || isInsidePublicDownloadsDir(file)
+
+    private fun deleteStoredEntry(localPath: String) {
+        if (localPath.isBlank()) return
+        if (isContentUri(localPath)) {
+            runCatching {
+                context.contentResolver.delete(Uri.parse(localPath), null, null)
+            }
+            return
+        }
+        val file = File(localPath)
+        if (isAllowedLocalFile(file)) {
+            runCatching { file.delete() }
+        }
+    }
+
+    private data class PublishedDownload(
+        val localPath: String,
+        val fileName: String,
+        val mimeType: String
+    )
+
+    private fun allocateUniquePublicFile(dir: File, desiredName: String): File {
+        val baseOnly = File(desiredName).name
+        val safeName = baseOnly.replace(Regex("[^a-zA-Z0-9._\\- ()]"), "_")
+            .trimStart('.')
+            .ifBlank { "download.bin" }
+        var candidate = File(dir, safeName)
+        if (!candidate.exists()) return candidate
+        val dotIdx = safeName.lastIndexOf('.')
+        val base = if (dotIdx > 0) safeName.substring(0, dotIdx) else safeName
+        val ext = if (dotIdx > 0) safeName.substring(dotIdx) else ""
+        var counter = 1
+        while (candidate.exists()) {
+            candidate = File(dir, "$base ($counter)$ext")
+            counter++
+        }
+        return candidate
+    }
+
+    /**
+     * Publishes a completed non-incognito file from app-private storage into the system
+     * Downloads folder so downloaded photos, videos, and files appear in Gallery & Files.
+     */
+    private fun publishToPublicDownloads(
+        sourceFile: File,
+        desiredName: String,
+        rawMimeType: String?
+    ): PublishedDownload? {
+        if (!sourceFile.exists()) return null
+        val resolvedMime = resolveFinalMimeType(desiredName, rawMimeType)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            return runCatching {
+                val resolver = context.contentResolver
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, desiredName)
+                    put(MediaStore.MediaColumns.MIME_TYPE, resolvedMime)
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                    put(MediaStore.MediaColumns.IS_PENDING, 1)
+                }
+                val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    ?: return@runCatching null
+                try {
+                    val out = resolver.openOutputStream(uri)
+                        ?: throw IOException("Unable to open MediaStore output stream")
+                    out.use { output ->
+                        sourceFile.inputStream().use { input ->
+                            input.copyTo(output, bufferSize = 32 * 1024)
+                        }
+                        output.flush()
+                    }
+                    val finalizeValues = ContentValues().apply {
+                        put(MediaStore.MediaColumns.IS_PENDING, 0)
+                    }
+                    resolver.update(uri, finalizeValues, null, null)
+
+                    // Query finalized display name and underlying path (if exposed) to refresh Gallery immediately
+                    var actualName = desiredName
+                    var mediaPath: String? = null
+                    runCatching {
+                        resolver.query(
+                            uri,
+                            arrayOf(MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.DATA),
+                            null,
+                            null,
+                            null
+                        )?.use { cursor ->
+                            if (cursor.moveToFirst()) {
+                                val nameIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                                if (nameIdx >= 0 && !cursor.isNull(nameIdx)) {
+                                    actualName = cursor.getString(nameIdx).ifBlank { desiredName }
+                                }
+                                val dataIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
+                                if (dataIdx >= 0 && !cursor.isNull(dataIdx)) {
+                                    mediaPath = cursor.getString(dataIdx)
+                                }
+                            }
+                        }
+                    }
+                    if (!mediaPath.isNullOrBlank() &&
+                        (resolvedMime.startsWith("image/") || resolvedMime.startsWith("video/"))
+                    ) {
+                        runCatching {
+                            MediaScannerConnection.scanFile(
+                                context,
+                                arrayOf(mediaPath),
+                                arrayOf(resolvedMime),
+                                null
+                            )
+                        }
+                    }
+                    runCatching { sourceFile.delete() }
+                    PublishedDownload(
+                        localPath = uri.toString(),
+                        fileName = actualName,
+                        mimeType = resolvedMime
+                    )
+                } catch (t: Throwable) {
+                    runCatching { resolver.delete(uri, null, null) }
+                    throw t
+                }
+            }.getOrNull()
+        }
+
+        // Legacy Android 7–9 fallback: move to public Downloads folder if writable and scan into Gallery
+        return runCatching {
+            val publicDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            if (!publicDir.exists()) publicDir.mkdirs()
+            if (!publicDir.exists() || !publicDir.canWrite()) return@runCatching null
+            val destFile = allocateUniquePublicFile(publicDir, desiredName)
+            sourceFile.inputStream().use { input ->
+                FileOutputStream(destFile).use { output ->
+                    input.copyTo(output, bufferSize = 32 * 1024)
+                    output.flush()
+                }
+            }
+            runCatching {
+                MediaScannerConnection.scanFile(
+                    context,
+                    arrayOf(destFile.absolutePath),
+                    arrayOf(resolvedMime),
+                    null
+                )
+            }
+            runCatching { sourceFile.delete() }
+            PublishedDownload(
+                localPath = destFile.absolutePath,
+                fileName = destFile.name,
+                mimeType = resolvedMime
+            )
+        }.getOrNull()
     }
 
     /**
@@ -402,14 +570,14 @@ class SwiftDownloadEngine(
             val cleanUrl = BrowserEngineGuards.upgradeToHttpsIfEligible(rawUrl, currentPrefs.httpsOnlyMode)
             val policy = currentPrefs.downloadDuplicatePolicy
             val existingCompleted = if (!isIncognito) downloadDao.findCompletedByUrl(cleanUrl) else null
-            if (existingCompleted != null && File(existingCompleted.localPath).exists()) {
+            if (existingCompleted != null && doesDownloadExist(context, existingCompleted.localPath)) {
                 when (policy) {
                     com.fevro.browser.data.DownloadDuplicatePolicy.SKIP_EXISTING -> {
                         onStarted?.invoke("Already downloaded: ${existingCompleted.fileName}")
                         return@launch
                     }
                     com.fevro.browser.data.DownloadDuplicatePolicy.REPLACE -> {
-                        runCatching { File(existingCompleted.localPath).delete() }
+                        deleteStoredEntry(existingCompleted.localPath)
                         downloadDao.deleteById(existingCompleted.id)
                     }
                     com.fevro.browser.data.DownloadDuplicatePolicy.AUTO_RENAME -> Unit
@@ -605,10 +773,7 @@ class SwiftDownloadEngine(
         scope.launch {
             val current = downloadDao.getById(id)
             if (deleteLocalFile && current != null && current.localPath.isNotBlank()) {
-                val file = File(current.localPath)
-                if (isInsideDownloadsDir(file)) {
-                    runCatching { file.delete() }
-                }
+                deleteStoredEntry(current.localPath)
             }
             downloadDao.deleteById(id)
         }
@@ -824,6 +989,40 @@ class SwiftDownloadEngine(
                         return@launch
                     }
 
+                    val rawFinalMime = response.header("Content-Type")
+                        ?.substringBefore(';')
+                        ?.trim()
+                        ?.takeIf { it.isNotBlank() }
+                        ?: downloadDao.getById(id)?.mimeType
+                    val finalMime = resolveFinalMimeType(activeFileName, rawFinalMime)
+                    var finalLocalPath = activeFile.absolutePath
+                    var finalFileName = activeFileName
+
+                    if (!transfer.isIncognito) {
+                        val published = publishToPublicDownloads(
+                            sourceFile = activeFile,
+                            desiredName = activeFileName,
+                            rawMimeType = finalMime
+                        )
+                        if (published != null) {
+                            finalLocalPath = published.localPath
+                            finalFileName = published.fileName
+                            downloadDao.updateFileMetadata(
+                                id = id,
+                                fileName = published.fileName,
+                                localPath = published.localPath,
+                                mimeType = published.mimeType
+                            )
+                        } else if (finalMime != rawFinalMime) {
+                            downloadDao.updateFileMetadata(
+                                id = id,
+                                fileName = activeFileName,
+                                localPath = activeFile.absolutePath,
+                                mimeType = finalMime
+                            )
+                        }
+                    }
+
                     val finalTotal = if (totalBytes > 0L) totalBytes else downloaded
                     downloadDao.updateProgress(
                         id = id,
@@ -832,16 +1031,11 @@ class SwiftDownloadEngine(
                         status = DownloadStatus.COMPLETED.name
                     )
                     clearSpeed(id)
-                    val completedLabel = if (transfer.isIncognito) "Private download" else activeFileName
-                    val finalMime = response.header("Content-Type")
-                        ?.substringBefore(';')
-                        ?.trim()
-                        ?.takeIf { it.isNotBlank() }
-                        ?: downloadDao.getById(id)?.mimeType
+                    val completedLabel = if (transfer.isIncognito) "Private download" else finalFileName
                     SwiftDownloadForegroundService.notifyDownloadCompleted(
                         context = context,
                         fileName = completedLabel,
-                        localPath = activeFile.absolutePath,
+                        localPath = finalLocalPath,
                         mimeType = finalMime,
                         isIncognito = transfer.isIncognito
                     )
@@ -900,21 +1094,30 @@ class SwiftDownloadEngine(
         _liveSpeedById.update { it - id }
     }
 
-    fun openDownloadedFile(activityContext: Context, item: DownloadEntity): Boolean {
-        val file = File(item.localPath)
-        if (!file.exists() || !isInsideDownloadsDir(file)) return false
+    private fun resolveShareableUri(activityContext: Context, localPath: String): Uri? {
+        if (localPath.isBlank()) return null
+        if (isContentUri(localPath)) return Uri.parse(localPath)
+        val file = File(localPath)
+        if (!file.exists() || !isAllowedLocalFile(file)) return null
         return runCatching {
-            val uri = FileProvider.getUriForFile(
+            FileProvider.getUriForFile(
                 activityContext,
                 "${activityContext.packageName}.fileprovider",
                 file
             )
+        }.getOrNull()
+    }
+
+    fun openDownloadedFile(activityContext: Context, item: DownloadEntity): Boolean {
+        val uri = resolveShareableUri(activityContext, item.localPath) ?: return false
+        return runCatching {
             val resolvedMime = when {
-                file.name.endsWith(".apk", ignoreCase = true) &&
+                item.fileName.endsWith(".apk", ignoreCase = true) &&
                     (item.mimeType.isBlank() || item.mimeType.equals("application/octet-stream", ignoreCase = true)) ->
                     "application/vnd.android.package-archive"
-                item.mimeType.isNotBlank() -> item.mimeType
-                else -> "*/*"
+                item.mimeType.isNotBlank() && !item.mimeType.equals("application/octet-stream", ignoreCase = true) ->
+                    item.mimeType
+                else -> resolveFinalMimeType(item.fileName, item.mimeType).ifBlank { "*/*" }
             }
             val intent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(uri, resolvedMime)
@@ -926,21 +1129,70 @@ class SwiftDownloadEngine(
     }
 
     fun shareDownloadedFile(activityContext: Context, item: DownloadEntity): Boolean {
-        val file = File(item.localPath)
-        if (!file.exists() || !isInsideDownloadsDir(file)) return false
+        val uri = resolveShareableUri(activityContext, item.localPath) ?: return false
         return runCatching {
-            val uri = FileProvider.getUriForFile(
-                activityContext,
-                "${activityContext.packageName}.fileprovider",
-                file
-            )
             val intent = Intent(Intent.ACTION_SEND).apply {
-                type = item.mimeType.ifBlank { "*/*" }
+                type = resolveFinalMimeType(item.fileName, item.mimeType).ifBlank { "*/*" }
                 putExtra(Intent.EXTRA_STREAM, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             activityContext.startActivity(Intent.createChooser(intent, "Share ${item.fileName}"))
             true
         }.getOrDefault(false)
+    }
+
+    companion object {
+        fun isContentUri(path: String): Boolean =
+            path.startsWith("content://", ignoreCase = true)
+
+        fun doesDownloadExist(context: Context, localPath: String): Boolean {
+            if (localPath.isBlank()) return false
+            if (isContentUri(localPath)) {
+                return runCatching {
+                    context.contentResolver.openAssetFileDescriptor(Uri.parse(localPath), "r")?.use {
+                        true
+                    } ?: false
+                }.getOrDefault(false)
+            }
+            return runCatching { File(localPath).exists() }.getOrDefault(false)
+        }
+
+        fun resolveFinalMimeType(fileName: String, rawMimeType: String?): String {
+            val cleaned = rawMimeType?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+            if (cleaned.isNotBlank() && cleaned != "application/octet-stream" && cleaned != "binary/octet-stream") {
+                return cleaned
+            }
+            val ext = fileName.substringAfterLast('.', "").lowercase()
+            if (ext.isBlank()) return cleaned.ifBlank { "application/octet-stream" }
+            val mapped = runCatching {
+                MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+            }.getOrNull()
+            if (!mapped.isNullOrBlank()) return mapped
+            return when (ext) {
+                "jpg", "jpeg" -> "image/jpeg"
+                "png" -> "image/png"
+                "webp" -> "image/webp"
+                "gif" -> "image/gif"
+                "bmp" -> "image/bmp"
+                "heic" -> "image/heic"
+                "heif" -> "image/heif"
+                "avif" -> "image/avif"
+                "mp4", "m4v" -> "video/mp4"
+                "webm" -> "video/webm"
+                "mkv" -> "video/x-matroska"
+                "mov" -> "video/quicktime"
+                "avi" -> "video/x-msvideo"
+                "3gp" -> "video/3gpp"
+                "mp3" -> "audio/mpeg"
+                "m4a" -> "audio/mp4"
+                "wav" -> "audio/wav"
+                "ogg" -> "audio/ogg"
+                "flac" -> "audio/flac"
+                "pdf" -> "application/pdf"
+                "apk" -> "application/vnd.android.package-archive"
+                "zip" -> "application/zip"
+                else -> cleaned.ifBlank { "application/octet-stream" }
+            }
+        }
     }
 }

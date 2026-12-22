@@ -127,7 +127,6 @@ class MainActivity : ComponentActivity() {
 
             val systemDark = isSystemInDarkTheme()
             val useDarkTheme = when {
-                isIncognito -> true
                 state.preferences.themeMode == ThemeMode.DARK || state.preferences.themeMode == ThemeMode.AMOLED -> true
                 state.preferences.themeMode == ThemeMode.LIGHT -> false
                 else -> systemDark

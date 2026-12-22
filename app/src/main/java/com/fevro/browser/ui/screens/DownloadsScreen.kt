@@ -98,8 +98,11 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import android.net.Uri
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import com.fevro.browser.engine.SwiftDownloadEngine
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -767,9 +770,10 @@ fun DownloadsScreen(
     }
 
     inspectedDownload?.let { item ->
+        val inspectContext = LocalContext.current
         val fileExists by produceState(initialValue = true, item.localPath, item.status) {
             value = withContext(Dispatchers.IO) {
-                item.localPath.isNotBlank() && File(item.localPath).exists()
+                SwiftDownloadEngine.doesDownloadExist(inspectContext, item.localPath)
             }
         }
         val dateFull = remember(item.timestamp) {
@@ -1362,10 +1366,24 @@ private fun CompletedDownloadRow(
     val sizeFormatted = remember(item.bytesDownloaded, item.totalBytes) {
         formatBytes(item.bytesDownloaded.coerceAtLeast(item.totalBytes.coerceAtLeast(0L)))
     }
-    val localFile = remember(item.localPath) {
-        if (item.localPath.isNotBlank()) File(item.localPath) else null
+    val cardContext = LocalContext.current
+    val isContent = remember(item.localPath) { SwiftDownloadEngine.isContentUri(item.localPath) }
+    val thumbModel: Any? = remember(item.localPath, isContent) {
+        when {
+            item.localPath.isBlank() -> null
+            isContent -> Uri.parse(item.localPath)
+            else -> File(item.localPath)
+        }
     }
-    val fileExists = remember(localFile) { localFile?.exists() == true }
+    val fileExists by produceState(
+        initialValue = item.localPath.isNotBlank(),
+        item.localPath,
+        item.status
+    ) {
+        value = withContext(Dispatchers.IO) {
+            SwiftDownloadEngine.doesDownloadExist(cardContext, item.localPath)
+        }
+    }
     val showImageThumb = fileExists && isImageDownload(item.fileName, item.mimeType)
 
     Surface(
@@ -1392,9 +1410,9 @@ private fun CompletedDownloadRow(
                     .clip(RoundedCornerShape(12.dp))
                     .background(visual.tint.copy(alpha = 0.13f))
             ) {
-                if (showImageThumb && localFile != null) {
+                if (showImageThumb && thumbModel != null) {
                     SubcomposeAsyncImage(
-                        model = localFile,
+                        model = thumbModel,
                         contentDescription = item.fileName,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),

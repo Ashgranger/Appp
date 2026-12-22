@@ -270,6 +270,21 @@ class ExampleRobolectricTest {
     }
 
     @Test
+    fun `firebase feedback and crash report repositories resolve named firestore database`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val expectedDbId = context.getString(R.string.firestore_database_id).trim()
+        assertTrue(expectedDbId.isNotBlank())
+
+        val feedbackRepo = com.fevro.browser.data.FirebaseFeedbackRepository(context)
+        val feedbackDb = feedbackRepo.resolveFirestoreOrNull()
+        assertNotNull("Expected FirebaseFeedbackRepository to resolve Firestore DB", feedbackDb)
+
+        val crashRepo = com.fevro.browser.data.FirebaseCrashReportRepository(context)
+        val crashDb = crashRepo.resolveFirestoreOrNull()
+        assertNotNull("Expected FirebaseCrashReportRepository to resolve Firestore DB", crashDb)
+    }
+
+    @Test
     fun `analytics tracker records sessions streaks downloads and excludes incognito`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val tracker = AppAnalyticsTracker(context)

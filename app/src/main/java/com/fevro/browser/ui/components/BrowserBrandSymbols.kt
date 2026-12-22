@@ -67,8 +67,12 @@ fun BrowserHeroEmblem(
     isIncognito: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val glowPrimary = if (isIncognito) Color(0xFFA855F7) else Color(0xFF38BDF8)
-    val glowSecondary = if (isIncognito) Color(0xFF6366F1) else Color(0xFFFB923C)
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val primaryContainerColor = MaterialTheme.colorScheme.primaryContainer
+    val surfaceHighColor = MaterialTheme.colorScheme.surfaceContainerHigh
+    val secondaryColor = MaterialTheme.colorScheme.secondary
+    val glowPrimary = if (isIncognito) primaryColor else Color(0xFF38BDF8)
+    val glowSecondary = if (isIncognito) secondaryColor else Color(0xFFFB923C)
 
     Box(
         contentAlignment = Alignment.Center,
@@ -78,8 +82,8 @@ fun BrowserHeroEmblem(
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            glowPrimary.copy(alpha = 0.28f),
-                            glowSecondary.copy(alpha = 0.12f),
+                            glowPrimary.copy(alpha = 0.24f),
+                            glowSecondary.copy(alpha = 0.10f),
                             Color.Transparent
                         ),
                         center = Offset(size.width / 2f, size.height / 2f),
@@ -118,7 +122,7 @@ fun BrowserHeroEmblem(
                 )
             }
         } else {
-            // Custom-drawn luminous Incognito celestial shield-compass emblem
+            // Private compass-shield emblem themed dynamically with the active app/system color scheme
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
@@ -126,16 +130,16 @@ fun BrowserHeroEmblem(
                     .clip(CircleShape)
                     .background(
                         Brush.radialGradient(
-                            colors = listOf(Color(0xFF1E1338), Color(0xFF0A0614))
+                            colors = listOf(primaryContainerColor, surfaceHighColor)
                         )
                     )
                     .border(
                         width = 1.4.dp,
                         brush = Brush.linearGradient(
                             colors = listOf(
-                                Color(0xFFC084FC).copy(alpha = 0.8f),
-                                Color(0xFF818CF8).copy(alpha = 0.5f),
-                                Color(0xFF6366F1).copy(alpha = 0.7f)
+                                primaryColor.copy(alpha = 0.78f),
+                                secondaryColor.copy(alpha = 0.55f),
+                                primaryColor.copy(alpha = 0.65f)
                             )
                         ),
                         shape = CircleShape
@@ -149,10 +153,10 @@ fun BrowserHeroEmblem(
                     drawCircle(
                         brush = Brush.sweepGradient(
                             colors = listOf(
-                                Color(0xFFC084FC),
-                                Color(0xFF818CF8),
-                                Color(0xFFE879F9),
-                                Color(0xFFC084FC)
+                                primaryColor,
+                                secondaryColor,
+                                primaryColor.copy(alpha = 0.75f),
+                                primaryColor
                             )
                         ),
                         radius = r,
@@ -175,7 +179,7 @@ fun BrowserHeroEmblem(
                     drawPath(
                         path = star,
                         brush = Brush.linearGradient(
-                            colors = listOf(Color(0xFFF5D0FE), Color(0xFFA855F7), Color(0xFF6366F1))
+                            colors = listOf(primaryColor, secondaryColor, primaryColor.copy(alpha = 0.85f))
                         )
                     )
                 }

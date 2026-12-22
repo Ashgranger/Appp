@@ -649,6 +649,7 @@ fun BrowserRootScreen(
                 onBackClick = { viewModel.goBack() },
                 onBackLongClick = { viewModel.openTabHistorySheet() },
                 onForwardClick = { viewModel.goForward() },
+                onVoiceSearch = { launchVoiceSearch() },
                 onReloadOrStopClick = { viewModel.reloadOrStop() },
                 onHomeClick = { viewModel.goHome() },
                 onTabSwitcherClick = { viewModel.openTabSwitcher() },

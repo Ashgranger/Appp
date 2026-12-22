@@ -343,14 +343,13 @@ fun StartPageView(
                         IconButton(
                             onClick = onVoiceSearch,
                             modifier = Modifier
-                                .size(42.dp)
                                 .testTag("start_voice_search_button")
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Mic,
                                 contentDescription = "Voice search",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(20.dp)
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(21.dp)
                             )
                         }
                     }

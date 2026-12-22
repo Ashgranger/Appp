@@ -120,16 +120,14 @@ fun SwiftWebTheme(
 ) {
     val systemDark = isSystemInDarkTheme()
     val useDark = when {
-        isIncognito -> true
         themeMode == ThemeMode.DARK || themeMode == ThemeMode.AMOLED -> true
         themeMode == ThemeMode.LIGHT -> false
         else -> systemDark
     }
-    val isAmoled = !isIncognito && themeMode == ThemeMode.AMOLED
+    val isAmoled = themeMode == ThemeMode.AMOLED
     val context = LocalContext.current
 
     val colorScheme = when {
-        isIncognito -> incognitoColorScheme()
         useDynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
             if (useDark) {
                 val base = dynamicDarkColorScheme(context)

@@ -196,6 +196,7 @@ fun BrowserOmniboxBar(
     onBackClick: () -> Unit,
     onBackLongClick: () -> Unit,
     onForwardClick: () -> Unit,
+    onVoiceSearch: () -> Unit = {},
     onReloadOrStopClick: () -> Unit,
     onHomeClick: () -> Unit,
     onTabSwitcherClick: () -> Unit,
@@ -318,6 +319,27 @@ fun BrowserOmniboxBar(
                                 tint = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.size(20.dp)
                             )
+                        }
+
+                        // Forward (appears only when forward history is available)
+                        AnimatedVisibility(
+                            visible = tab.canGoForward,
+                            enter = fadeIn(tween(140)) + androidx.compose.animation.expandHorizontally(tween(150)),
+                            exit = fadeOut(tween(120)) + androidx.compose.animation.shrinkHorizontally(tween(140))
+                        ) {
+                            IconButton(
+                                onClick = onForwardClick,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("nav_forward_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                                    contentDescription = "Go forward",
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
                         }
 
                         // Compact Floating URL Capsule with inline Shield, Lock, generous Domain space, Reader, and Reload
@@ -548,6 +570,20 @@ fun BrowserOmniboxBar(
                                 }
 
                                 IconButton(
+                                    onClick = onVoiceSearch,
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .testTag("url_bar_voice_search_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Mic,
+                                        contentDescription = "Voice search",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+
+                                IconButton(
                                     onClick = onReloadOrStopClick,
                                     modifier = Modifier
                                         .size(28.dp)
@@ -729,23 +765,24 @@ fun BrowserOmniboxBar(
                             )
                         }
 
-                        IconButton(
-                            onClick = onForwardClick,
-                            enabled = tab.canGoForward,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("nav_forward_button")
+                        AnimatedVisibility(
+                            visible = tab.canGoForward,
+                            enter = fadeIn(tween(140)) + androidx.compose.animation.expandHorizontally(tween(150)),
+                            exit = fadeOut(tween(120)) + androidx.compose.animation.shrinkHorizontally(tween(140))
                         ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                                contentDescription = "Go forward",
-                                tint = if (tab.canGoForward) {
-                                    MaterialTheme.colorScheme.onSurface
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.28f)
-                                },
-                                modifier = Modifier.size(20.dp)
-                            )
+                            IconButton(
+                                onClick = onForwardClick,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("nav_forward_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                                    contentDescription = "Go forward",
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
                         }
 
                         IconButton(
