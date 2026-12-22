@@ -160,8 +160,11 @@ class AppAnalyticsTracker(
     @Synchronized
     fun recordSearch(engineId: String, isIncognito: Boolean) {
         if (isIncognito) return
+        if (containsPotentialPrivateData(engineId)) return
+        val cleanEngine = sanitizeOptionToken(engineId, maxLength = 32)
+        if (cleanEngine.isEmpty()) return
         val params = Bundle().apply {
-            putString("engine", engineId.take(32))
+            putString("engine", cleanEngine)
         }
         logFirebaseEvent(EVENT_BROWSER_SEARCH, params)
     }
@@ -178,8 +181,10 @@ class AppAnalyticsTracker(
     @Synchronized
     fun recordTabSwitched(source: String = "switcher", isIncognito: Boolean = false) {
         if (isIncognito) return
+        if (containsPotentialPrivateData(source)) return
+        val cleanSource = sanitizeOptionToken(source, maxLength = 32).ifEmpty { "switcher" }
         val params = Bundle().apply {
-            putString("source", source.take(32))
+            putString("source", cleanSource)
         }
         logFirebaseEvent(EVENT_TAB_SWITCHED, params)
     }
@@ -187,16 +192,57 @@ class AppAnalyticsTracker(
     @Synchronized
     fun recordFeatureUsed(feature: String, isIncognito: Boolean = false) {
         if (isIncognito) return
+        if (containsPotentialPrivateData(feature)) return
+        val cleanFeature = sanitizeOptionToken(feature, maxLength = 36)
+        if (cleanFeature.isEmpty()) return
         val params = Bundle().apply {
-            putString("feature", feature.take(36))
+            putString("feature", cleanFeature)
         }
         logFirebaseEvent(EVENT_FEATURE_USED, params)
+    }
+
+    /**
+     * Records which browser option was used (menu item, Advanced Tools item, Shield panel toggle,
+     * toolbar shortcut, or search bar voice search). Strictly excludes incognito sessions
+     * and never logs URLs, queries, filenames, or credentials.
+     */
+    @Synchronized
+    fun recordOptionUsed(option: String, section: String = "menu", isIncognito: Boolean = false) {
+        if (isIncognito) return
+        if (containsPotentialPrivateData(option) || containsPotentialPrivateData(section)) return
+        val cleanOption = sanitizeOptionToken(option, maxLength = 36)
+        if (cleanOption.isEmpty()) return
+        val cleanSection = sanitizeOptionToken(section, maxLength = 24).ifEmpty { "menu" }
+
+        val counts = readOptionCounts().toMutableMap()
+        val key = "$cleanSection:$cleanOption"
+        if (counts.containsKey(key) || counts.size < MAX_TRACKED_OPTION_KEYS) {
+            counts[key] = (counts[key] ?: 0) + 1
+            prefs.edit()
+                .putString(KEY_OPTION_COUNTS_JSON, serializeOptionCounts(counts))
+                .apply()
+        }
+
+        val params = Bundle().apply {
+            putString("option", cleanOption)
+            putString("section", cleanSection)
+        }
+        logFirebaseEvent(EVENT_OPTION_USED, params)
+    }
+
+    @Synchronized
+    fun getOptionUsageCounts(): Map<String, Int> {
+        return readOptionCounts()
+            .entries
+            .sortedByDescending { it.value }
+            .associate { it.key to it.value }
     }
 
     @Synchronized
     fun recordScreenView(screenName: String, isIncognito: Boolean = false) {
         if (isIncognito) return
-        val cleanName = screenName.take(40)
+        if (containsPotentialPrivateData(screenName)) return
+        val cleanName = sanitizeOptionToken(screenName, maxLength = 40)
         if (cleanName.isBlank()) return
         val params = Bundle().apply {
             putString(FirebaseAnalytics.Param.SCREEN_NAME, cleanName)
@@ -242,7 +288,8 @@ class AppAnalyticsTracker(
     }
 
     @Synchronized
-    fun recordPasswordSaved() {
+    fun recordPasswordSaved(isIncognito: Boolean = false) {
+        if (isIncognito) return
         val next = prefs.getInt(KEY_PASSWORDS_SAVED, 0) + 1
         prefs.edit().putInt(KEY_PASSWORDS_SAVED, next).apply()
         logFirebaseEvent(EVENT_PASSWORD_SAVED)
@@ -250,7 +297,8 @@ class AppAnalyticsTracker(
     }
 
     @Synchronized
-    fun recordPasswordAutofilled() {
+    fun recordPasswordAutofilled(isIncognito: Boolean = false) {
+        if (isIncognito) return
         val next = prefs.getInt(KEY_AUTOFILL_USES, 0) + 1
         prefs.edit().putInt(KEY_AUTOFILL_USES, next).apply()
         logFirebaseEvent(EVENT_PASSWORD_AUTOFILLED)
@@ -259,6 +307,7 @@ class AppAnalyticsTracker(
 
     @Synchronized
     fun resetLocalStats(nowMillis: Long = System.currentTimeMillis()) {
+        pendingBlockedMilestoneCount = 0L
         val preservedInstall = prefs.getLong(KEY_FIRST_INSTALLED_AT, 0L).let {
             if (it > 0L) it else nowMillis
         }
@@ -322,6 +371,52 @@ class AppAnalyticsTracker(
         val obj = JSONObject()
         map.forEach { (k, v) -> if (v > 0) obj.put(k, v) }
         return obj.toString()
+    }
+
+    private fun readOptionCounts(): Map<String, Int> {
+        val raw = prefs.getString(KEY_OPTION_COUNTS_JSON, null) ?: return emptyMap()
+        return runCatching {
+            val obj = JSONObject(raw)
+            val result = LinkedHashMap<String, Int>()
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val count = obj.optInt(key, 0)
+                if (count > 0) result[key] = count
+            }
+            result
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun serializeOptionCounts(map: Map<String, Int>): String {
+        val obj = JSONObject()
+        map.forEach { (k, v) -> if (v > 0) obj.put(k, v) }
+        return obj.toString()
+    }
+
+    private fun sanitizeOptionToken(raw: String, maxLength: Int): String {
+        return raw.trim()
+            .lowercase(Locale.US)
+            .replace(Regex("[^a-z0-9_]+"), "_")
+            .replace(Regex("_+"), "_")
+            .trim('_')
+            .take(maxLength)
+            .trimEnd('_')
+    }
+
+    /**
+     * Defense-in-depth check ensuring URLs, emails, query strings, or file paths can never be
+     * passed as an analytics event parameter.
+     */
+    private fun containsPotentialPrivateData(raw: String): Boolean {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return true
+        return trimmed.contains("://") ||
+            trimmed.contains('@') ||
+            trimmed.contains('?') ||
+            trimmed.contains('&') ||
+            trimmed.contains('/') ||
+            trimmed.contains('\\')
     }
 
     private fun pruneOldDays(map: Map<String, Int>, maxDaysToKeep: Int): Map<String, Int> {
@@ -389,6 +484,8 @@ class AppAnalyticsTracker(
         private const val KEY_APK_DOWNLOADS_STARTED = "apk_downloads_started"
         private const val KEY_PASSWORDS_SAVED = "passwords_saved"
         private const val KEY_AUTOFILL_USES = "autofill_uses"
+        private const val KEY_OPTION_COUNTS_JSON = "option_counts_json"
+        private const val MAX_TRACKED_OPTION_KEYS = 200
 
         private const val FOREGROUND_SESSION_GAP_MS = 60_000L
         private const val ADS_BLOCKED_MILESTONE_BATCH = 10L
@@ -399,6 +496,7 @@ class AppAnalyticsTracker(
         private const val EVENT_TAB_OPENED = "tab_opened"
         private const val EVENT_TAB_SWITCHED = "tab_switched"
         private const val EVENT_FEATURE_USED = "feature_used"
+        private const val EVENT_OPTION_USED = "option_used"
         private const val EVENT_ADS_BLOCKED_MILESTONE = "ads_blocked_milestone"
         private const val EVENT_BROWSER_DOWNLOAD = "browser_download"
         private const val EVENT_PASSWORD_SAVED = "password_saved"

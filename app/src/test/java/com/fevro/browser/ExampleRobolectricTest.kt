@@ -390,6 +390,72 @@ class ExampleRobolectricTest {
     }
 
     @Test
+    fun `analytics tracker records option usage locally and remotely while excluding incognito`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val loggedEvents = mutableListOf<Pair<String, android.os.Bundle?>>()
+        val tracker = AppAnalyticsTracker(context) { name, params ->
+            loggedEvents.add(name to params)
+        }
+        tracker.resetLocalStats()
+
+        tracker.recordOptionUsed(option = "Eye Care-On", section = "Advanced Tools", isIncognito = false)
+        tracker.recordOptionUsed(option = "eye_care_on", section = "advanced_tools", isIncognito = false)
+        tracker.recordOptionUsed(option = "voice_search", section = "search_bar", isIncognito = false)
+        tracker.recordOptionUsed(option = "print_pdf", section = "advanced_tools", isIncognito = true)
+
+        assertEquals(3, loggedEvents.size)
+        assertEquals("option_used", loggedEvents[0].first)
+        assertEquals("eye_care_on", loggedEvents[0].second?.getString("option"))
+        assertEquals("advanced_tools", loggedEvents[0].second?.getString("section"))
+        assertEquals("voice_search", loggedEvents[2].second?.getString("option"))
+        assertEquals("search_bar", loggedEvents[2].second?.getString("section"))
+
+        val counts = tracker.getOptionUsageCounts()
+        assertEquals(2, counts["advanced_tools:eye_care_on"])
+        assertEquals(1, counts["search_bar:voice_search"])
+        assertFalse(counts.containsKey("advanced_tools:print_pdf"))
+
+        tracker.resetLocalStats()
+        assertTrue(tracker.getOptionUsageCounts().isEmpty())
+    }
+
+    @Test
+    fun `analytics drops sensitive tokens and keeps app collection active across modes`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val syncedStates = mutableListOf<Boolean>()
+        val loggedEvents = mutableListOf<Pair<String, android.os.Bundle?>>()
+        val tracker = AppAnalyticsTracker(
+            context = context,
+            sdkCollectionSyncSink = { syncedStates.add(it) },
+            eventSink = { name, params -> loggedEvents.add(name to params) }
+        )
+        tracker.resetLocalStats()
+        tracker.setAnalyticsCollectionEnabled(true)
+        assertEquals(listOf(true), syncedStates)
+
+        // App-level session analytics continue normally and never disable SDK collection
+        tracker.recordAppOpen()
+        assertEquals(1, tracker.metricsFlow.value.totalSessions)
+        assertTrue(loggedEvents.any { it.first == "app_open" })
+        loggedEvents.clear()
+
+        // Any URL, email, query string, or path is strictly dropped before reaching Firebase
+        tracker.recordOptionUsed(option = "https://secret.example/path", section = "menu")
+        tracker.recordFeatureUsed(feature = "user@example.com")
+        tracker.recordScreenView(screenName = "search?q=private")
+        tracker.recordSearch(engineId = "google.com/search?q=cat", isIncognito = false)
+        assertTrue(loggedEvents.isEmpty())
+        assertTrue(tracker.getOptionUsageCounts().isEmpty())
+
+        // Incognito browsing actions still emit zero events and never touch local stats
+        tracker.recordPasswordSaved(isIncognito = true)
+        tracker.recordPasswordAutofilled(isIncognito = true)
+        assertTrue(loggedEvents.isEmpty())
+        assertEquals(0, tracker.metricsFlow.value.passwordsSavedCount)
+        assertEquals(0, tracker.metricsFlow.value.autofillUsesCount)
+    }
+
+    @Test
     fun `default browser preferences use System theme and live search suggestions`() {
         val defaults = BrowserPreferencesState()
         assertEquals(ThemeMode.SYSTEM, defaults.themeMode)

@@ -224,7 +224,8 @@ fun BrowserToolsSheet(
     activeWorkspaceId: String = BrowserWorkspace.DEFAULT_ID,
     suspendedTabCount: Int = 0,
     onSelectWorkspace: (String) -> Unit = {},
-    onMoveActiveTabToWorkspace: (String) -> Unit = {}
+    onMoveActiveTabToWorkspace: (String) -> Unit = {},
+    onAdvancedToolsExpanded: () -> Unit = {}
 ) {
     var showBurnConfirm by remember { mutableStateOf(false) }
     var showCategoryPicker by remember { mutableStateOf(false) }
@@ -671,7 +672,11 @@ fun BrowserToolsSheet(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
                         .testTag("menu_advanced_tools")
-                        .clickable { showAdvancedTools = !showAdvancedTools }
+                        .clickable {
+                            val expanding = !showAdvancedTools
+                            showAdvancedTools = expanding
+                            if (expanding) onAdvancedToolsExpanded()
+                        }
                         .padding(horizontal = 8.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(14.dp)

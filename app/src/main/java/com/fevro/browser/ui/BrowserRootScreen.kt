@@ -234,6 +234,7 @@ fun BrowserRootScreen(
     }
 
     fun launchVoiceSearch(engineId: String? = null) {
+        viewModel.recordOptionUsed("voice_search", "search_bar")
         pendingVoiceSearchEngineId = engineId
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_WEB_SEARCH)
@@ -665,6 +666,9 @@ fun BrowserRootScreen(
                 quickAction1 = state.preferences.toolbarQuickAction1,
                 quickAction2 = state.preferences.toolbarQuickAction2,
                 onQuickActionClick = { action ->
+                    if (action != ToolbarShortcutAction.NONE && action != ToolbarShortcutAction.INCOGNITO) {
+                        viewModel.recordOptionUsed(action.name.lowercase(), "toolbar")
+                    }
                     when (action) {
                         ToolbarShortcutAction.BOOKMARKS -> viewModel.openLibrary(LibraryTab.BOOKMARKS)
                         ToolbarShortcutAction.HISTORY -> viewModel.openLibrary(LibraryTab.HISTORY)
@@ -1855,21 +1859,55 @@ fun BrowserRootScreen(
                     savedPasswordCount = state.savedCredentials.size,
                     preferences = state.preferences,
                     onDismiss = { viewModel.setBottomSheet(ActiveBottomSheet.NONE) },
-                    onGoHome = { viewModel.goHome() },
-                    onGoForward = { viewModel.goForward() },
-                    onNewTab = { viewModel.createNewTab(isIncognito = false) },
+                    onGoHome = {
+                        viewModel.recordOptionUsed("go_home", "menu")
+                        viewModel.goHome()
+                    },
+                    onGoForward = {
+                        viewModel.recordOptionUsed("go_forward", "menu")
+                        viewModel.goForward()
+                    },
+                    onNewTab = {
+                        viewModel.recordOptionUsed("new_tab", "menu")
+                        viewModel.createNewTab(isIncognito = false)
+                    },
                     onNewIncognitoTab = { viewModel.createNewTab(isIncognito = true) },
-                    onToggleBookmark = { viewModel.toggleBookmarkActiveTab(pinToSpeedDial = false) },
-                    onPinToSpeedDial = { viewModel.toggleBookmarkActiveTab(pinToSpeedDial = true) },
-                    onToggleDesktopMode = { viewModel.toggleDesktopModeForActiveTab() },
-                    onOpenReaderView = { viewModel.openReaderView() },
-                    onOpenReadingList = { viewModel.openReadingList() },
-                    onSaveToReadingList = { viewModel.saveActivePageToReadingList() },
-                    onOpenSitePermissions = { viewModel.openSitePermissionsSheet() },
-                    onOpenFindInPage = { viewModel.openFindInPage() },
+                    onToggleBookmark = {
+                        viewModel.recordOptionUsed(if (isBookmarked) "bookmark_remove" else "bookmark_add", "menu")
+                        viewModel.toggleBookmarkActiveTab(pinToSpeedDial = false)
+                    },
+                    onPinToSpeedDial = {
+                        viewModel.recordOptionUsed("pin_to_speed_dial", "menu")
+                        viewModel.toggleBookmarkActiveTab(pinToSpeedDial = true)
+                    },
+                    onToggleDesktopMode = {
+                        viewModel.recordOptionUsed(if (activeTab.isDesktopMode) "desktop_mode_off" else "desktop_mode_on", "menu")
+                        viewModel.toggleDesktopModeForActiveTab()
+                    },
+                    onOpenReaderView = {
+                        viewModel.recordOptionUsed("reader_view", "menu")
+                        viewModel.openReaderView()
+                    },
+                    onOpenReadingList = {
+                        viewModel.recordOptionUsed("reading_list", "menu")
+                        viewModel.openReadingList()
+                    },
+                    onSaveToReadingList = {
+                        viewModel.recordOptionUsed("reading_list_save", "menu")
+                        viewModel.saveActivePageToReadingList()
+                    },
+                    onOpenSitePermissions = {
+                        viewModel.recordOptionUsed("site_permissions", "advanced_tools")
+                        viewModel.openSitePermissionsSheet()
+                    },
+                    onOpenFindInPage = {
+                        viewModel.recordOptionUsed("find_in_page", "menu")
+                        viewModel.openFindInPage()
+                    },
                     onToggleAdBlocker = {
                         val currentlyEnabled = state.preferences.shieldEnabledGlobally && state.preferences.blockAds
                         val enable = !currentlyEnabled
+                        viewModel.recordOptionUsed(if (enable) "ad_blocker_on" else "ad_blocker_off", "menu")
                         viewModel.updatePreferences { prefs ->
                             prefs.copy(
                                 blockAds = enable,
@@ -1878,58 +1916,177 @@ fun BrowserRootScreen(
                         }
                         viewModel.showMessage(if (enable) "Ad Blocker enabled" else "Ad Blocker paused")
                     },
-                    onZoomChange = { viewModel.setZoomForActiveTab(it) },
-                    onTranslatePage = { viewModel.translateActivePage() },
-                    onAssignTabToGroup = { groupId -> viewModel.assignTabToGroup(activeTab.id, groupId) },
+                    onZoomChange = {
+                        viewModel.recordOptionUsed("zoom_change", "menu")
+                        viewModel.setZoomForActiveTab(it)
+                    },
+                    onTranslatePage = {
+                        viewModel.recordOptionUsed("translate_page", "menu")
+                        viewModel.translateActivePage()
+                    },
+                    onAssignTabToGroup = { groupId ->
+                        viewModel.recordOptionUsed("tab_category_assign", "advanced_tools")
+                        viewModel.assignTabToGroup(activeTab.id, groupId)
+                    },
                     onCreateGroupForActiveTab = { name, color ->
+                        viewModel.recordOptionUsed("tab_category_create", "advanced_tools")
                         viewModel.createTabGroup(name, color, setOf(activeTab.id), activeTab.isIncognito)
                     },
-                    onBurnSession = { viewModel.burnSessionData() },
-                    onShare = { shareUrl(activeTab.url, activeTab.title) },
+                    onBurnSession = {
+                        viewModel.recordOptionUsed("burn_session", "menu")
+                        viewModel.burnSessionData()
+                    },
+                    onShare = {
+                        viewModel.recordOptionUsed("share_page", "menu")
+                        shareUrl(activeTab.url, activeTab.title)
+                    },
                     onCopyUrl = {
+                        viewModel.recordOptionUsed("copy_link", "advanced_tools")
                         clipboard.setText(AnnotatedString(activeTab.url))
                         viewModel.markClipboardUrlConsumed(activeTab.url)
                         viewModel.showMessage("Link copied to clipboard")
                     },
-                    onPrintPage = { viewModel.printActivePage(context) },
-                    onViewSource = { viewModel.openViewSource() },
-                    onOpenDevTools = { viewModel.openDevTools() },
-                    onToggleEyeCareFilter = { viewModel.toggleEyeCareFilter() },
-                    onDuplicateTab = { viewModel.duplicateTab(activeTab.id) },
-                    onTogglePinTab = { viewModel.togglePinTab(activeTab.id) },
-                    onSetAutoRefreshInterval = { viewModel.setAutoRefreshForActiveTab(it) },
-                    onOpenLibrary = { viewModel.openLibrary(it) },
-                    onOpenDownloads = { viewModel.openDownloads() },
-                    onOpenPasswords = { viewModel.openPasswordVault() },
-                    onOpenFeedback = { viewModel.openFeedbackSheet() },
-                    onOpenCustomization = { viewModel.openCustomization() },
-                    onOpenSettings = { viewModel.openSettings(it) },
+                    onPrintPage = {
+                        viewModel.recordOptionUsed("print_pdf", "advanced_tools")
+                        viewModel.printActivePage(context)
+                    },
+                    onViewSource = {
+                        viewModel.recordOptionUsed("view_source", "advanced_tools")
+                        viewModel.openViewSource()
+                    },
+                    onOpenDevTools = {
+                        viewModel.recordOptionUsed("dev_tools", "menu")
+                        viewModel.openDevTools()
+                    },
+                    onToggleEyeCareFilter = {
+                        viewModel.recordOptionUsed(
+                            if (state.preferences.eyeCareFilterEnabled) "eye_care_off" else "eye_care_on",
+                            "advanced_tools"
+                        )
+                        viewModel.toggleEyeCareFilter()
+                    },
+                    onDuplicateTab = {
+                        viewModel.recordOptionUsed("duplicate_tab", "advanced_tools")
+                        viewModel.duplicateTab(activeTab.id)
+                    },
+                    onTogglePinTab = {
+                        viewModel.recordOptionUsed(if (activeTab.isPinned) "pin_tab_off" else "pin_tab_on", "advanced_tools")
+                        viewModel.togglePinTab(activeTab.id)
+                    },
+                    onSetAutoRefreshInterval = {
+                        viewModel.recordOptionUsed(if (it > 0) "auto_refresh_on" else "auto_refresh_off", "advanced_tools")
+                        viewModel.setAutoRefreshForActiveTab(it)
+                    },
+                    onOpenLibrary = {
+                        viewModel.recordOptionUsed("library_${it.name.lowercase()}", "menu")
+                        viewModel.openLibrary(it)
+                    },
+                    onOpenDownloads = {
+                        viewModel.recordOptionUsed("downloads", "menu")
+                        viewModel.openDownloads()
+                    },
+                    onOpenPasswords = {
+                        viewModel.recordOptionUsed("passwords", "menu")
+                        viewModel.openPasswordVault()
+                    },
+                    onOpenFeedback = {
+                        viewModel.recordOptionUsed("feedback", "menu")
+                        viewModel.openFeedbackSheet()
+                    },
+                    onOpenCustomization = {
+                        viewModel.recordOptionUsed("customization", "menu")
+                        viewModel.openCustomization()
+                    },
+                    onOpenSettings = {
+                        viewModel.recordOptionUsed("settings_${it.name.lowercase()}", "menu")
+                        viewModel.openSettings(it)
+                    },
                     isWebVideoPlaying = state.isWebVideoPlaying && state.activeMediaTabId == activeTab.id,
-                    onEnterPictureInPicture = onEnterPictureInPicture,
-                    onToggleBackgroundAudio = { viewModel.toggleBackgroundAudio() },
+                    onEnterPictureInPicture = {
+                        viewModel.recordOptionUsed("picture_in_picture", "menu")
+                        onEnterPictureInPicture()
+                    },
+                    onToggleBackgroundAudio = {
+                        viewModel.recordOptionUsed(
+                            if (state.preferences.backgroundAudioEnabled) "background_audio_off" else "background_audio_on",
+                            "advanced_tools"
+                        )
+                        viewModel.toggleBackgroundAudio()
+                    },
                     activeUserScriptsCount = state.userScriptRules.count { it.enabled },
-                    onOpenUserScripts = { viewModel.openUserScripts() },
-                    onOpenQrShare = { viewModel.openQrShareForActiveTab() },
-                    onCaptureSnapshot = { viewModel.captureAndShareActivePageSnapshot(context) },
-                    onToggleMuteTab = { viewModel.toggleMuteTab(activeTab.id) },
-                    onStartElementZapper = { viewModel.startElementZapperForActiveTab() },
-                    onOpenPageMedia = { viewModel.openPageMediaExtractor() },
-                    onSaveWebArchive = { viewModel.saveActivePageWebArchive() },
+                    onOpenUserScripts = {
+                        viewModel.recordOptionUsed("user_scripts", "menu")
+                        viewModel.openUserScripts()
+                    },
+                    onOpenQrShare = {
+                        viewModel.recordOptionUsed("qr_share", "advanced_tools")
+                        viewModel.openQrShareForActiveTab()
+                    },
+                    onCaptureSnapshot = {
+                        viewModel.recordOptionUsed("page_snapshot", "advanced_tools")
+                        viewModel.captureAndShareActivePageSnapshot(context)
+                    },
+                    onToggleMuteTab = {
+                        viewModel.recordOptionUsed(if (activeTab.isMuted) "mute_tab_off" else "mute_tab_on", "advanced_tools")
+                        viewModel.toggleMuteTab(activeTab.id)
+                    },
+                    onStartElementZapper = {
+                        viewModel.recordOptionUsed("element_zapper", "advanced_tools")
+                        viewModel.startElementZapperForActiveTab()
+                    },
+                    onOpenPageMedia = {
+                        viewModel.recordOptionUsed("page_media", "advanced_tools")
+                        viewModel.openPageMediaExtractor()
+                    },
+                    onSaveWebArchive = {
+                        viewModel.recordOptionUsed("save_offline", "advanced_tools")
+                        viewModel.saveActivePageWebArchive()
+                    },
                     isWebMediaPlaying = state.isWebMediaPlaying && state.activeMediaTabId == activeTab.id,
-                    onCycleMediaSpeed = { viewModel.cycleActiveMediaPlaybackRate() },
+                    onCycleMediaSpeed = {
+                        viewModel.recordOptionUsed("media_speed_cycle", "menu")
+                        viewModel.cycleActiveMediaPlaybackRate()
+                    },
                     isSplitScreenActive = state.splitScreen.isActive,
-                    onToggleSplitScreen = { viewModel.toggleSplitScreen() },
-                    onOpenCommandPalette = { viewModel.openCommandPalette() },
+                    onToggleSplitScreen = {
+                        viewModel.recordOptionUsed(if (state.splitScreen.isActive) "split_screen_off" else "split_screen_on", "advanced_tools")
+                        viewModel.toggleSplitScreen()
+                    },
+                    onOpenCommandPalette = {
+                        viewModel.recordOptionUsed("command_palette", "menu")
+                        viewModel.openCommandPalette()
+                    },
                     activeSiteHasNote = state.activeSiteHasNote,
-                    onOpenSiteNotes = { viewModel.openSiteNotes() },
+                    onOpenSiteNotes = {
+                        viewModel.recordOptionUsed("site_notes", "advanced_tools")
+                        viewModel.openSiteNotes()
+                    },
                     isAutoScrollActive = state.autoScroll.isActive && state.autoScroll.tabId == activeTab.id,
-                    onToggleAutoScroll = { viewModel.toggleAutoScroll() },
-                    onHibernateIdleTabs = { viewModel.hibernateBackgroundTabsNow() },
+                    onToggleAutoScroll = {
+                        viewModel.recordOptionUsed(
+                            if (state.autoScroll.isActive && state.autoScroll.tabId == activeTab.id) "auto_scroll_off" else "auto_scroll_on",
+                            "advanced_tools"
+                        )
+                        viewModel.toggleAutoScroll()
+                    },
+                    onHibernateIdleTabs = {
+                        viewModel.recordOptionUsed("hibernate_idle_tabs", "advanced_tools")
+                        viewModel.hibernateBackgroundTabsNow()
+                    },
                     workspaces = state.workspaces,
                     activeWorkspaceId = state.activeWorkspaceId,
                     suspendedTabCount = state.tabs.count { !it.isArchived && it.isSleeping },
-                    onSelectWorkspace = { viewModel.selectWorkspace(it, stayInTabSwitcher = false) },
-                    onMoveActiveTabToWorkspace = { wsId -> viewModel.moveTabToWorkspace(activeTab.id, wsId) }
+                    onSelectWorkspace = {
+                        viewModel.recordOptionUsed("workspace_switch", "menu")
+                        viewModel.selectWorkspace(it, stayInTabSwitcher = false)
+                    },
+                    onMoveActiveTabToWorkspace = { wsId ->
+                        viewModel.recordOptionUsed("workspace_move_tab", "advanced_tools")
+                        viewModel.moveTabToWorkspace(activeTab.id, wsId)
+                    },
+                    onAdvancedToolsExpanded = {
+                        viewModel.recordOptionUsed("advanced_tools_open", "menu")
+                    }
                 )
             }
             ActiveBottomSheet.SHIELD_PANEL -> {
@@ -1939,40 +2096,72 @@ fun BrowserRootScreen(
                     isSiteProtected = isSiteProtected,
                     activeRuleCount = state.activeRuleCount,
                     onDismiss = { viewModel.setBottomSheet(ActiveBottomSheet.NONE) },
-                    onToggleSiteProtection = { viewModel.toggleProtectionForCurrentSite() },
+                    onToggleSiteProtection = {
+                        viewModel.recordOptionUsed(if (isSiteProtected) "site_protection_off" else "site_protection_on", "shield_panel")
+                        viewModel.toggleProtectionForCurrentSite()
+                    },
                     onToggleBlockAds = { enabled ->
+                        viewModel.recordOptionUsed(if (enabled) "block_ads_on" else "block_ads_off", "shield_panel")
                         viewModel.updatePreferences { it.copy(blockAds = enabled) }
                     },
                     onToggleBlockTrackers = { enabled ->
+                        viewModel.recordOptionUsed(if (enabled) "block_trackers_on" else "block_trackers_off", "shield_panel")
                         viewModel.updatePreferences { it.copy(blockTrackers = enabled) }
                     },
                     onToggleCosmetic = { enabled ->
+                        viewModel.recordOptionUsed(if (enabled) "cosmetic_on" else "cosmetic_off", "shield_panel")
                         viewModel.updatePreferences { it.copy(cosmeticBlockingEnabled = enabled) }
                     },
                     onToggleStripParams = { enabled ->
+                        viewModel.recordOptionUsed(if (enabled) "strip_params_on" else "strip_params_off", "shield_panel")
                         viewModel.updatePreferences { it.copy(stripTrackingParamsEnabled = enabled) }
                     },
                     onTogglePopups = { enabled ->
+                        viewModel.recordOptionUsed(if (enabled) "block_popups_on" else "block_popups_off", "shield_panel")
                         viewModel.updatePreferences { it.copy(blockPopupsAndRedirects = enabled) }
                     },
                     onToggleAnnoyances = { enabled ->
+                        viewModel.recordOptionUsed(if (enabled) "block_annoyances_on" else "block_annoyances_off", "shield_panel")
                         viewModel.updatePreferences { it.copy(blockAnnoyances = enabled) }
                     },
                     onToggleTurboMode = { enabled ->
+                        viewModel.recordOptionUsed(if (enabled) "turbo_mode_on" else "turbo_mode_off", "shield_panel")
                         viewModel.updatePreferences { it.copy(turboModeEnabled = enabled) }
                     },
                     onCycleImagePolicy = {
                         val policies = ImageLoadingPolicy.entries
                         val next = policies[(state.preferences.imageLoadingPolicy.ordinal + 1) % policies.size]
+                        viewModel.recordOptionUsed("image_policy_${next.name.lowercase()}", "shield_panel")
                         viewModel.updatePreferences { it.copy(imageLoadingPolicy = next) }
                     },
-                    onApplyPrivacyLevel = { viewModel.applyPrivacyLevel(it) },
-                    onOpenSitePermissions = { viewModel.openSitePermissionsSheet() },
-                    onOpenTrackerInspector = { viewModel.openSiteTrackerInspector() },
-                    onStartElementZapper = { viewModel.startElementZapperForActiveTab() },
-                    onReloadSite = { viewModel.reloadActiveTab() },
-                    onClearSiteData = { viewModel.clearDataForCurrentSite() },
-                    onOpenFilterSettings = { viewModel.openSettings(SettingsSection.SHIELD) }
+                    onApplyPrivacyLevel = {
+                        viewModel.recordOptionUsed("privacy_level_${it.name.lowercase()}", "shield_panel")
+                        viewModel.applyPrivacyLevel(it)
+                    },
+                    onOpenSitePermissions = {
+                        viewModel.recordOptionUsed("site_permissions", "shield_panel")
+                        viewModel.openSitePermissionsSheet()
+                    },
+                    onOpenTrackerInspector = {
+                        viewModel.recordOptionUsed("tracker_inspector", "shield_panel")
+                        viewModel.openSiteTrackerInspector()
+                    },
+                    onStartElementZapper = {
+                        viewModel.recordOptionUsed("element_zapper", "shield_panel")
+                        viewModel.startElementZapperForActiveTab()
+                    },
+                    onReloadSite = {
+                        viewModel.recordOptionUsed("reload_site", "shield_panel")
+                        viewModel.reloadActiveTab()
+                    },
+                    onClearSiteData = {
+                        viewModel.recordOptionUsed("clear_site_data", "shield_panel")
+                        viewModel.clearDataForCurrentSite()
+                    },
+                    onOpenFilterSettings = {
+                        viewModel.recordOptionUsed("filter_settings", "shield_panel")
+                        viewModel.openSettings(SettingsSection.SHIELD)
+                    }
                 )
             }
             ActiveBottomSheet.SITE_PERMISSIONS -> {

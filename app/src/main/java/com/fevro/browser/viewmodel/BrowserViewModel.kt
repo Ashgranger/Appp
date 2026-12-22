@@ -1132,13 +1132,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val isNowDefault = DefaultBrowserHelper.isDefaultBrowser(getApplication())
         _uiState.update { it.copy(isDefaultBrowser = isNowDefault) }
         if (isNowDefault && !wasDefault) {
-            analyticsTracker.recordFeatureUsed("default_browser_set")
+            analyticsTracker.recordFeatureUsed("default_browser_set", isIncognito = _uiState.value.activeTab?.isIncognito == true)
             showMessage("Fevro is now your default browser")
         }
     }
 
     fun dismissDefaultBrowserPrompt() {
-        analyticsTracker.recordFeatureUsed("default_browser_dismissed")
+        analyticsTracker.recordFeatureUsed("default_browser_dismissed", isIncognito = _uiState.value.activeTab?.isIncognito == true)
         updatePreferences { it.copy(defaultBrowserPromptDismissed = true) }
     }
 
@@ -1148,8 +1148,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         analyticsTracker.recordScreenView(screenName, isIncognito = isIncognito)
     }
 
+    fun recordOptionUsed(option: String, section: String = "menu") {
+        val isIncognito = _uiState.value.activeTab?.isIncognito == true
+        analyticsTracker.recordOptionUsed(option, section, isIncognito = isIncognito)
+    }
+
     fun setAppLanguage(language: AppLanguage) {
-        analyticsTracker.recordFeatureUsed("language_${language.tag}")
+        analyticsTracker.recordFeatureUsed("language_${language.tag}", isIncognito = _uiState.value.activeTab?.isIncognito == true)
         updatePreferences { it.copy(appLanguageTag = language.tag) }
         val label = if (language == AppLanguage.SYSTEM) language.nativeName else "${language.nativeName} (${language.englishName})"
         showMessage(label)
@@ -1579,10 +1584,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     // --- Tab Management: Switcher, Groups, Drag-and-Drop Reorder, Multi-Select Bulk Close ---
 
     fun openTabSwitcher(filterGroupId: String? = null) {
-        analyticsTracker.recordFeatureUsed("tab_switcher")
+        val isIncognito = _uiState.value.activeTab?.isIncognito ?: false
+        analyticsTracker.recordFeatureUsed("tab_switcher", isIncognito = isIncognito)
         captureActiveTabThumbnail()
         runAutoMemorySaverPass()
-        val isIncognito = _uiState.value.activeTab?.isIncognito ?: false
         _uiState.update {
             it.copy(
                 activeOverlay = ActiveOverlay.TAB_SWITCHER,
@@ -2194,7 +2199,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 )
             }
         }
-        analyticsTracker.recordFeatureUsed("privacy_level_${level.name.lowercase()}")
+        analyticsTracker.recordFeatureUsed(
+            "privacy_level_${level.name.lowercase()}",
+            isIncognito = _uiState.value.activeTab?.isIncognito == true
+        )
         showMessage("Privacy level set to ${level.label}")
     }
 
@@ -2467,7 +2475,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     // --- Offline Reading List ---
 
     fun openReadingList() {
-        analyticsTracker.recordFeatureUsed("reading_list")
+        analyticsTracker.recordFeatureUsed("reading_list", isIncognito = _uiState.value.activeTab?.isIncognito == true)
         readerTtsController.stopAndHide()
         _uiState.update {
             it.copy(
@@ -2548,7 +2556,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun openOfflineReadingListItem(item: ReadingListEntity) {
-        analyticsTracker.recordFeatureUsed("reading_list_open_offline")
+        analyticsTracker.recordFeatureUsed("reading_list_open_offline", isIncognito = _uiState.value.activeTab?.isIncognito == true)
         val blocks = runCatching {
             val arr = JSONArray(item.blocksJson)
             buildList {
@@ -4683,7 +4691,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun openLibrary(tab: LibraryTab = LibraryTab.BOOKMARKS) {
-        analyticsTracker.recordFeatureUsed("library_${tab.name.lowercase()}")
+        analyticsTracker.recordFeatureUsed("library_${tab.name.lowercase()}", isIncognito = _uiState.value.activeTab?.isIncognito == true)
         _uiState.update {
             it.copy(
                 activeOverlay = ActiveOverlay.LIBRARY,
@@ -4694,7 +4702,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun openDownloads() {
-        analyticsTracker.recordFeatureUsed("downloads_manager")
+        analyticsTracker.recordFeatureUsed("downloads_manager", isIncognito = _uiState.value.activeTab?.isIncognito == true)
         _uiState.update {
             it.copy(
                 activeOverlay = ActiveOverlay.DOWNLOADS,
@@ -4705,7 +4713,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun openCustomization(section: CustomizationSection = CustomizationSection.THEME) {
-        analyticsTracker.recordFeatureUsed("customization")
+        analyticsTracker.recordFeatureUsed("customization", isIncognito = _uiState.value.activeTab?.isIncognito == true)
         _uiState.update {
             it.copy(
                 activeOverlay = ActiveOverlay.CUSTOMIZATION,
@@ -4721,7 +4729,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun openSettings(section: SettingsSection = SettingsSection.GENERAL) {
-        analyticsTracker.recordFeatureUsed("settings")
+        analyticsTracker.recordFeatureUsed("settings", isIncognito = _uiState.value.activeTab?.isIncognito == true)
         _uiState.update {
             it.copy(
                 activeOverlay = ActiveOverlay.SETTINGS,
@@ -4770,7 +4778,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     // --- Local Encrypted Password Manager & Quick Feedback ---
 
     fun openPasswordVault() {
-        analyticsTracker.recordFeatureUsed("password_vault")
+        analyticsTracker.recordFeatureUsed("password_vault", isIncognito = _uiState.value.activeTab?.isIncognito == true)
         _uiState.update {
             it.copy(
                 activeOverlay = ActiveOverlay.PASSWORDS,
@@ -4882,7 +4890,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     // --- Crash Reporting & Diagnostics ---
 
     fun openCrashReports() {
-        analyticsTracker.recordFeatureUsed("crash_reports")
+        analyticsTracker.recordFeatureUsed("crash_reports", isIncognito = _uiState.value.activeTab?.isIncognito == true)
         _uiState.update {
             it.copy(
                 activeOverlay = ActiveOverlay.CRASH_REPORTS,
@@ -5023,7 +5031,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             showMessage(_uiState.value.passwordVaultError ?: "Encrypted password vault is unavailable")
             return
         }
-        analyticsTracker.recordPasswordSaved()
+        analyticsTracker.recordPasswordSaved(isIncognito = _uiState.value.activeTab?.isIncognito == true)
         _uiState.update {
             it.copy(
                 pendingCredentialPrompt = null,
@@ -5080,7 +5088,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             password = credential.password
         ) { filled ->
             if (filled) {
-                analyticsTracker.recordPasswordAutofilled()
+                analyticsTracker.recordPasswordAutofilled(isIncognito = tab.isIncognito)
                 showMessage("Auto-filled ${credential.username.ifBlank { credential.host }}")
             } else {
                 showMessage("Open a login form on ${tab.displayHost} to auto-fill")
@@ -5108,7 +5116,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             showMessage(_uiState.value.passwordVaultError ?: "Encrypted password vault is unavailable")
             return
         }
-        analyticsTracker.recordPasswordSaved()
+        analyticsTracker.recordPasswordSaved(isIncognito = _uiState.value.activeTab?.isIncognito == true)
         showMessage(if (existingId != null) "Updated login for $normHost" else "Saved encrypted login for $normHost")
     }
 
