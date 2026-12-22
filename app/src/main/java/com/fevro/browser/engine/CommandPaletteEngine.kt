@@ -82,7 +82,7 @@ object CommandPaletteEngine {
         BuiltInAction(CommandActionId.USER_SCRIPTS, "User Scripts & CSS", "inject custom css js tampermonkey"),
         BuiltInAction(CommandActionId.READING_LIST, "Reading List & Saved", "saved pages offline articles bookmarks"),
         BuiltInAction(CommandActionId.DOWNLOADS, "Downloads", "files manager queue"),
-        BuiltInAction(CommandActionId.PASSWORDS, "Password Vault", "credentials logins autofill"),
+        BuiltInAction(CommandActionId.PASSWORDS, "Password Manager", "credentials logins autofill passwords"),
         BuiltInAction(CommandActionId.AUTO_SCROLL, "Auto-Scroll Page", "hands free scroll read manga slow fast", requiresLivePage = true),
         BuiltInAction(CommandActionId.HIBERNATE_IDLE_TABS, "Hibernate Idle Tabs", "memory saver sleep ram free boost"),
         BuiltInAction(CommandActionId.SETTINGS, "Settings", "preferences config shield privacy"),

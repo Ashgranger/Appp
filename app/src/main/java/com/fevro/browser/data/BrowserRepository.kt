@@ -211,6 +211,15 @@ class BrowserRepository(
         bookmarkDao.update(bookmark.copy(isSpeedDial = !bookmark.isSpeedDial))
     }
 
+    suspend fun updateBookmark(bookmark: BookmarkEntity, title: String, url: String) {
+        bookmarkDao.update(
+            bookmark.copy(
+                title = title.ifBlank { url },
+                url = url
+            )
+        )
+    }
+
     suspend fun deleteBookmark(id: Long) = bookmarkDao.deleteById(id)
     suspend fun deleteBookmarkByUrl(url: String) = bookmarkDao.deleteByUrl(url)
 

@@ -97,6 +97,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.fevro.browser.data.BookmarkEntity
 import com.fevro.browser.data.BrowserPreferencesState
 import com.fevro.browser.data.DarkWebpageMode
 import com.fevro.browser.data.OmniboxPosition
@@ -123,14 +124,20 @@ import kotlin.math.roundToInt
 fun CustomizationScreen(
     section: CustomizationSection,
     preferences: BrowserPreferencesState,
+    speedDials: List<BookmarkEntity> = emptyList(),
     onSectionChange: (CustomizationSection) -> Unit,
     onUpdatePreferences: ((BrowserPreferencesState) -> BrowserPreferencesState) -> Unit,
     onRestoreDismissedMostVisited: () -> Unit,
+    onAddSpeedDial: (title: String, url: String) -> Unit = { _, _ -> },
+    onUpdateSpeedDial: (BookmarkEntity, String, String) -> Unit = { _, _, _ -> },
+    onDeleteSpeedDial: (Long) -> Unit = {},
     onOpenNewsFeedManager: () -> Unit = {},
     onOpenSettings: () -> Unit,
     onClose: () -> Unit
 ) {
     var homepageDraft by remember(preferences.customHomepageUrl) { mutableStateOf(preferences.customHomepageUrl) }
+    var showAddShortcutDialog by remember { mutableStateOf(false) }
+    var editingShortcut by remember { mutableStateOf<BookmarkEntity?>(null) }
     val strings = LocalAppStrings.current
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -507,159 +514,28 @@ fun CustomizationScreen(
 
                         item { SettingsSectionTitle("Start Page Wallpaper") }
                         item {
-                            Surface(
-                                shape = RoundedCornerShape(18.dp),
-                                color = MaterialTheme.colorScheme.surface,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(14.dp),
-                                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .horizontalScroll(rememberScrollState()),
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                    ) {
-                                        StartPageWallpaper.entries.forEach { wp ->
-                                            val isSelected = preferences.startPageWallpaper == wp
-                                            Column(
-                                                horizontalAlignment = Alignment.CenterHorizontally,
-                                                verticalArrangement = Arrangement.spacedBy(5.dp),
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(14.dp))
-                                                    .clickable {
-                                                        if (wp == StartPageWallpaper.CUSTOM) {
-                                                            wallpaperPicker.launch(
-                                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                                            )
-                                                        } else {
-                                                            onUpdatePreferences { it.copy(startPageWallpaper = wp) }
-                                                        }
-                                                    }
-                                                    .padding(2.dp)
-                                                    .testTag("wallpaper_${wp.name.lowercase()}")
-                                            ) {
-                                                Box(
-                                                    contentAlignment = Alignment.Center,
-                                                    modifier = Modifier
-                                                        .size(width = 64.dp, height = 84.dp)
-                                                        .clip(RoundedCornerShape(14.dp))
-                                                        .border(
-                                                            width = if (isSelected) 2.5.dp else 1.dp,
-                                                            color = if (isSelected) MaterialTheme.colorScheme.primary
-                                                            else MaterialTheme.colorScheme.outlineVariant,
-                                                            shape = RoundedCornerShape(14.dp)
-                                                        )
-                                                ) {
-                                                    when (wp) {
-                                                        StartPageWallpaper.NONE -> {
-                                                            Box(
-                                                                contentAlignment = Alignment.Center,
-                                                                modifier = Modifier
-                                                                    .fillMaxSize()
-                                                                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                                                            ) {
-                                                                Icon(
-                                                                    imageVector = Icons.Rounded.Block,
-                                                                    contentDescription = "No wallpaper",
-                                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                                    modifier = Modifier.size(22.dp)
-                                                                )
-                                                            }
-                                                        }
-                                                        StartPageWallpaper.CUSTOM -> {
-                                                            if (preferences.customWallpaperUri.isNotBlank()) {
-                                                                StartPageWallpaperBackdrop(
-                                                                    wallpaper = StartPageWallpaper.CUSTOM,
-                                                                    customUri = preferences.customWallpaperUri,
-                                                                    dimAlpha = 0.2f,
-                                                                    modifier = Modifier.fillMaxSize()
-                                                                )
-                                                            } else {
-                                                                Box(
-                                                                    contentAlignment = Alignment.Center,
-                                                                    modifier = Modifier
-                                                                        .fillMaxSize()
-                                                                        .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f))
-                                                                ) {
-                                                                    Icon(
-                                                                        imageVector = Icons.Rounded.Image,
-                                                                        contentDescription = "Pick custom wallpaper",
-                                                                        tint = MaterialTheme.colorScheme.primary,
-                                                                        modifier = Modifier.size(24.dp)
-                                                                    )
-                                                                }
-                                                            }
-                                                        }
-                                                        else -> {
-                                                            StartPageWallpaperBackdrop(
-                                                                wallpaper = wp,
-                                                                customUri = "",
-                                                                dimAlpha = 0.1f,
-                                                                modifier = Modifier.fillMaxSize()
-                                                            )
-                                                        }
-                                                    }
-                                                    if (isSelected) {
-                                                        Box(
-                                                            contentAlignment = Alignment.Center,
-                                                            modifier = Modifier
-                                                                .size(24.dp)
-                                                                .clip(CircleShape)
-                                                                .background(MaterialTheme.colorScheme.primary)
-                                                        ) {
-                                                            Icon(
-                                                                imageVector = Icons.Rounded.Check,
-                                                                contentDescription = null,
-                                                                tint = MaterialTheme.colorScheme.onPrimary,
-                                                                modifier = Modifier.size(15.dp)
-                                                            )
-                                                        }
-                                                    }
-                                                }
-                                                Text(
-                                                    text = if (wp == StartPageWallpaper.CUSTOM) "Photo" else wp.label,
-                                                    style = MaterialTheme.typography.labelSmall.copy(
-                                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
-                                                    ),
-                                                    color = if (isSelected) MaterialTheme.colorScheme.primary
-                                                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    maxLines = 1
-                                                )
-                                            }
-                                        }
+                            StartPageWallpaperPickerCard(
+                                preferences = preferences,
+                                onSelectWallpaper = { wp -> onUpdatePreferences { it.copy(startPageWallpaper = wp) } },
+                                onPickCustomPhoto = {
+                                    wallpaperPicker.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                },
+                                onRemoveCustomPhoto = {
+                                    onUpdatePreferences {
+                                        it.copy(
+                                            startPageWallpaper = if (it.startPageWallpaper == StartPageWallpaper.CUSTOM) {
+                                                StartPageWallpaper.NONE
+                                            } else it.startPageWallpaper,
+                                            customWallpaperUri = ""
+                                        )
                                     }
-
-                                    if (preferences.startPageWallpaper != StartPageWallpaper.NONE) {
-                                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Text(
-                                                    text = if (LocalIsDarkTheme.current) "Background Dim" else "Wallpaper Softness",
-                                                    style = MaterialTheme.typography.labelMedium
-                                                )
-                                                Text("${preferences.wallpaperDimAmount}%", style = MonoCodeStyle)
-                                            }
-                                            Slider(
-                                                value = preferences.wallpaperDimAmount.toFloat(),
-                                                onValueChange = { v ->
-                                                    onUpdatePreferences { it.copy(wallpaperDimAmount = v.roundToInt().coerceIn(0, 80)) }
-                                                },
-                                                valueRange = 0f..80f,
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .testTag("wallpaper_dim_slider")
-                                            )
-                                        }
-                                    }
-                                }
-                            }
+                                },
+                                onDimChange = { dim -> onUpdatePreferences { it.copy(wallpaperDimAmount = dim) } },
+                                onBlurChange = { blur -> onUpdatePreferences { it.copy(wallpaperBlurAmount = blur) } },
+                                tagPrefix = "wallpaper"
+                            )
                         }
 
                         item { SettingsSectionTitle("Web Page Dark Mode") }
@@ -685,6 +561,73 @@ fun CustomizationScreen(
                     }
 
                     CustomizationSection.START_PAGE -> {
+                        item {
+                            StartPageLivePreviewCard(
+                                preferences = preferences,
+                                speedDials = speedDials
+                            )
+                        }
+
+                        item { SettingsSectionTitle("Background Wallpaper") }
+                        item {
+                            StartPageWallpaperPickerCard(
+                                preferences = preferences,
+                                onSelectWallpaper = { wp -> onUpdatePreferences { it.copy(startPageWallpaper = wp) } },
+                                onPickCustomPhoto = {
+                                    wallpaperPicker.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                },
+                                onRemoveCustomPhoto = {
+                                    onUpdatePreferences {
+                                        it.copy(
+                                            startPageWallpaper = if (it.startPageWallpaper == StartPageWallpaper.CUSTOM) {
+                                                StartPageWallpaper.NONE
+                                            } else it.startPageWallpaper,
+                                            customWallpaperUri = ""
+                                        )
+                                    }
+                                },
+                                onDimChange = { dim -> onUpdatePreferences { it.copy(wallpaperDimAmount = dim) } },
+                                onBlurChange = { blur -> onUpdatePreferences { it.copy(wallpaperBlurAmount = blur) } },
+                                tagPrefix = "start_wallpaper"
+                            )
+                        }
+
+                        item { SettingsSectionTitle("Quick Shortcut Tiles") }
+                        item {
+                            SettingSwitchRow(
+                                title = "Show Quick Shortcuts",
+                                checked = preferences.startPageShowShortcuts,
+                                onCheckedChange = { v -> onUpdatePreferences { it.copy(startPageShowShortcuts = v) } },
+                                tag = "setting_show_shortcuts"
+                            )
+                        }
+                        if (preferences.startPageShowShortcuts) {
+                            item {
+                                QuickShortcutTilesSettingsCard(
+                                    preferences = preferences,
+                                    onUpdatePreferences = onUpdatePreferences
+                                )
+                            }
+                            item {
+                                SettingSwitchRow(
+                                    title = "Show Tile Labels",
+                                    checked = preferences.showShortcutLabels,
+                                    onCheckedChange = { v -> onUpdatePreferences { it.copy(showShortcutLabels = v) } },
+                                    tag = "setting_show_shortcut_labels"
+                                )
+                            }
+                            item {
+                                ManageQuickShortcutsCard(
+                                    speedDials = speedDials,
+                                    onAddClick = { showAddShortcutDialog = true },
+                                    onEditClick = { editingShortcut = it },
+                                    onDeleteClick = onDeleteSpeedDial
+                                )
+                            }
+                        }
+
                         item { SettingsSectionTitle("Start Page Sections") }
                         item {
                             SettingSwitchRow(
@@ -722,53 +665,6 @@ fun CustomizationScreen(
                                         .testTag("settings_restore_most_visited")
                                 ) {
                                     Text("Restore ${preferences.dismissedMostVisitedHosts.size} Dismissed Most Visited Site(s)")
-                                }
-                            }
-                        }
-
-                        item { SettingsSectionTitle("Speed Dial Grid") }
-                        item {
-                            Surface(
-                                shape = RoundedCornerShape(16.dp),
-                                color = MaterialTheme.colorScheme.surface,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(14.dp),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    Text(
-                                        text = "Columns per Row: ${preferences.speedDialColumns}",
-                                        style = MaterialTheme.typography.titleSmall
-                                    )
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        listOf(3, 4, 5).forEach { cols ->
-                                            FilterChip(
-                                                selected = preferences.speedDialColumns == cols,
-                                                onClick = { onUpdatePreferences { it.copy(speedDialColumns = cols) } },
-                                                label = { Text("$cols Columns") },
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .testTag("speed_dial_cols_$cols")
-                                            )
-                                        }
-                                    }
-                                    // Mini visual grid preview
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        repeat(preferences.speedDialColumns) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .height(28.dp)
-                                                    .clip(RoundedCornerShape(8.dp))
-                                                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f))
-                                            )
-                                        }
-                                    }
                                 }
                             }
                         }
@@ -1227,6 +1123,30 @@ fun CustomizationScreen(
             }
         }
     }
+
+    if (showAddShortcutDialog) {
+        AddOrEditShortcutDialog(
+            isEditing = false,
+            onDismiss = { showAddShortcutDialog = false },
+            onSave = { title, url ->
+                onAddSpeedDial(title, url)
+                showAddShortcutDialog = false
+            }
+        )
+    }
+
+    editingShortcut?.let { target ->
+        AddOrEditShortcutDialog(
+            initialTitle = target.title,
+            initialUrl = target.url,
+            isEditing = true,
+            onDismiss = { editingShortcut = null },
+            onSave = { title, url ->
+                onUpdateSpeedDial(target, title, url)
+                editingShortcut = null
+            }
+        )
+    }
 }
 
 @Composable
@@ -1293,6 +1213,7 @@ private fun BrowserAppearancePreviewCard(preferences: BrowserPreferencesState) {
                             wallpaper = preferences.startPageWallpaper,
                             customUri = preferences.customWallpaperUri,
                             dimAlpha = (preferences.wallpaperDimAmount / 100f).coerceIn(0f, 0.72f),
+                            blurRadiusDp = preferences.wallpaperBlurAmount,
                             modifier = Modifier.matchParentSize()
                         )
                     }

@@ -147,8 +147,8 @@ import com.fevro.browser.ui.screens.NewsFeedManagerScreen
 import com.fevro.browser.ui.screens.OfflineBrowsingScreen
 import com.fevro.browser.ui.screens.OnboardingScreen
 import com.fevro.browser.ui.screens.PageMediaScreen
-import com.fevro.browser.ui.screens.SiteNotesScreen
 import com.fevro.browser.ui.screens.PasswordVaultScreen
+import com.fevro.browser.ui.screens.SiteNotesScreen
 import com.fevro.browser.ui.screens.ReaderViewOverlay
 import com.fevro.browser.ui.screens.ReadingListScreen
 import com.fevro.browser.ui.screens.SettingsAndFiltersScreen
@@ -484,7 +484,7 @@ fun BrowserRootScreen(
         ActiveOverlay.DEV_TOOLS -> "dev_tools"
         ActiveOverlay.LIBRARY -> "library"
         ActiveOverlay.DOWNLOADS -> "downloads"
-        ActiveOverlay.PASSWORDS -> "password_vault"
+        ActiveOverlay.PASSWORDS -> "password_manager"
         ActiveOverlay.CUSTOMIZATION -> "customization"
         ActiveOverlay.SETTINGS -> "settings"
         ActiveOverlay.SITE_TRACKER_INSPECTOR -> "site_tracker_inspector"
@@ -730,6 +730,7 @@ fun BrowserRootScreen(
                 wallpaper = state.preferences.startPageWallpaper,
                 customUri = state.preferences.customWallpaperUri,
                 dimAlpha = (state.preferences.wallpaperDimAmount / 100f).coerceIn(0f, 0.85f),
+                blurRadiusDp = state.preferences.wallpaperBlurAmount,
                 isDarkTheme = isDarkTheme,
                 modifier = Modifier.fillMaxSize()
             )
@@ -795,13 +796,15 @@ fun BrowserRootScreen(
                 !topStripActive &&
                 (isBottomBar || (!state.isChromeVisible && !state.findInPage.isActive))
             val bottomSafeInset = !isInPictureInPictureMode && !isBottomBar && activeTab.isStartPage
+            val parentTabForReturn = if (isInPictureInPictureMode) null else state.activeParentTab
             val showAutofillBar = !isInPictureInPictureMode &&
+                state.activeOverlay == ActiveOverlay.NONE &&
                 !activeTab.isStartPage &&
+                !activeTab.isIncognito &&
                 !activeTab.hasError &&
                 state.preferences.passwordManagerEnabled &&
                 state.autofillMatchesForActiveTab.isNotEmpty() &&
                 state.autofillBannerDismissedForHost != activeTab.displayHost
-            val parentTabForReturn = if (isInPictureInPictureMode) null else state.activeParentTab
 
             Box(
                 modifier = Modifier
@@ -890,6 +893,9 @@ fun BrowserRootScreen(
                                 onAddSpeedDial = { title, url ->
                                     viewModel.saveCustomBookmark(title, url, "Speed Dial", isSpeedDial = true)
                                 },
+                                onUpdateSpeedDial = { bookmark, title, url ->
+                                    viewModel.updateSpeedDial(bookmark, title, url)
+                                },
                                 onDeleteSpeedDial = { viewModel.deleteBookmark(it) },
                                 onSelectNewsCategory = { viewModel.selectNewsCategory(it) },
                                 onRefreshNews = { viewModel.refreshNewsFeed(forceRefresh = true) },
@@ -975,15 +981,6 @@ fun BrowserRootScreen(
                                 onSwipeForward = { viewModel.goForward() },
                                 modifier = Modifier.fillMaxSize()
                             )
-
-                            // Contextual Local Encrypted Password Auto-Fill Floating Bar
-                            AutofillFloatingBar(
-                                visible = showAutofillBar,
-                                matches = state.autofillMatchesForActiveTab,
-                                onAutofill = { cred -> viewModel.autofillActiveTab(cred) },
-                                onDismiss = { viewModel.dismissAutofillBanner() },
-                                modifier = Modifier.align(Alignment.BottomCenter)
-                            )
                         }
                     }
                 }
@@ -1018,8 +1015,8 @@ fun BrowserRootScreen(
                     state.activeMediaTabId == activeTab.id &&
                     (state.isWebMediaPlaying || state.isWebVideoPlaying) &&
                     state.dismissedMediaPillTabId != activeTab.id &&
-                    !showAutofillBar &&
-                    parentTabForReturn == null
+                    parentTabForReturn == null &&
+                    !showAutofillBar
 
                 AnimatedVisibility(
                     visible = showMediaQuickPill,
@@ -1186,6 +1183,18 @@ fun BrowserRootScreen(
                         )
                     }
                 }
+
+                // Floating Password Auto-Fill Pill when saved logins match the current HTTPS site
+                AutofillFloatingBar(
+                    visible = showAutofillBar,
+                    matches = state.autofillMatchesForActiveTab,
+                    onAutofill = { cred -> viewModel.autofillActiveTab(cred) },
+                    onDismiss = { viewModel.dismissAutofillBanner() },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .then(if (!isBottomBar) Modifier.navigationBarsPadding() else Modifier)
+                        .padding(bottom = 8.dp)
+                )
 
                 // Optional floating Quick-Scroll Top/Bottom edge buttons
                 AnimatedVisibility(
@@ -1584,8 +1593,8 @@ fun BrowserRootScreen(
                     onClearAll = { viewModel.clearAllSavedCredentials() },
                     onImportPasswordsCsv = { viewModel.importPasswordsFromCsv(it) },
                     onExportPasswordsCsv = { viewModel.exportPasswordsToCsv() },
-                    onOpenUrl = { viewModel.navigateActiveTab(it) },
-                    onCopiedMessage = { viewModel.showMessage(it) },
+                    onOpenUrl = { url -> viewModel.navigateActiveTab(url) },
+                    onCopiedMessage = { msg -> viewModel.showMessage(msg) },
                     onClose = { viewModel.setOverlay(ActiveOverlay.NONE) }
                 )
             }
@@ -1593,8 +1602,16 @@ fun BrowserRootScreen(
                 CustomizationScreen(
                     section = state.activeCustomizationSection,
                     preferences = state.preferences,
+                    speedDials = state.speedDials,
                     onSectionChange = { viewModel.setCustomizationSection(it) },
                     onUpdatePreferences = { viewModel.updatePreferences(it) },
+                    onAddSpeedDial = { title, url ->
+                        viewModel.saveCustomBookmark(title, url, "Speed Dial", isSpeedDial = true)
+                    },
+                    onUpdateSpeedDial = { bookmark, title, url ->
+                        viewModel.updateSpeedDial(bookmark, title, url)
+                    },
+                    onDeleteSpeedDial = { viewModel.deleteBookmark(it) },
                     onRestoreDismissedMostVisited = { viewModel.restoreAllDismissedMostVisited() },
                     onOpenNewsFeedManager = { viewModel.openNewsFeedManager() },
                     onOpenSettings = { viewModel.openSettings(SettingsSection.GENERAL) },
@@ -1643,6 +1660,7 @@ fun BrowserRootScreen(
                     onRemoveAllowlistedHost = { viewModel.removeAllowlistedHost(it) },
                     onClearAllAllowlistedHosts = { viewModel.clearAllAllowlistedHosts() },
                     onOpenCustomization = { viewModel.openCustomization() },
+                    onOpenStartPageCustomization = { viewModel.openCustomization(CustomizationSection.START_PAGE) },
                     onOpenDownloads = { viewModel.openDownloads() },
                     onOpenPasswordVault = { viewModel.openPasswordVault() },
                     onOpenFeedback = { viewModel.openFeedbackSheet() },
@@ -2237,7 +2255,7 @@ fun BrowserRootScreen(
                 state.pendingCredentialPrompt?.let { prompt ->
                     SavePasswordPromptSheet(
                         prompt = prompt,
-                        onSave = { user, pass -> viewModel.savePendingCredential(user, pass) },
+                        onSave = { username, password -> viewModel.savePendingCredential(username, password) },
                         onNeverForSite = { viewModel.neverSaveForPendingHost() },
                         onDismiss = { viewModel.dismissSavePasswordPrompt() }
                     )

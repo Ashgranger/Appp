@@ -15,6 +15,11 @@ import android.os.Looper
 import android.os.PersistableBundle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -34,11 +39,9 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
@@ -85,17 +88,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.fevro.browser.util.ImportExportHelper
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -105,13 +100,21 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.fevro.browser.data.EncryptedPasswordStore
 import com.fevro.browser.data.SavedCredential
 import com.fevro.browser.ui.theme.MonoCodeStyle
 import com.fevro.browser.ui.theme.ShieldEmerald
+import com.fevro.browser.util.ImportExportHelper
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -164,7 +167,7 @@ fun PasswordVaultScreen(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             runCatching {
                 val builder = BiometricPrompt.Builder(context)
-                    .setTitle("Unlock Password Vault")
+                    .setTitle("Unlock Password Manager")
                     .setSubtitle("Verify your identity to view or copy saved passwords")
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     builder.setAllowedAuthenticators(
@@ -192,10 +195,9 @@ fun PasswordVaultScreen(
                     }
                 )
             }.onFailure {
-                // Fall back to device credential confirmation activity if BiometricPrompt fails
                 @Suppress("DEPRECATION")
                 val confirmIntent = keyguardManager?.createConfirmDeviceCredentialIntent(
-                    "Unlock Password Vault",
+                    "Unlock Password Manager",
                     "Verify your identity to access saved passwords"
                 )
                 if (confirmIntent != null) {
@@ -207,7 +209,7 @@ fun PasswordVaultScreen(
         } else {
             @Suppress("DEPRECATION")
             val confirmIntent = keyguardManager?.createConfirmDeviceCredentialIntent(
-                "Unlock Password Vault",
+                "Unlock Password Manager",
                 "Verify your identity to access saved passwords"
             )
             if (confirmIntent != null) {
@@ -260,16 +262,16 @@ fun PasswordVaultScreen(
                                 onClick = onClose,
                                 modifier = Modifier.testTag("password_vault_locked_close")
                             ) {
-                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Close Password Vault")
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Close Password Manager")
                             }
                             Text(
-                                text = "Password Vault",
+                                text = "Password Manager",
                                 style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold)
                             )
                         }
                         HorizontalDivider(
                             thickness = 0.5.dp,
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
                         )
                     }
                 }
@@ -279,57 +281,50 @@ fun PasswordVaultScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
-                    .padding(24.dp),
+                    .padding(horizontal = 32.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
-                    tonalElevation = 0.dp,
-                    modifier = Modifier.fillMaxWidth()
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    Column(
-                        modifier = Modifier.padding(28.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(72.dp)
+                            .clip(CircleShape)
+                            .background(ShieldEmerald.copy(alpha = 0.12f))
                     ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(72.dp)
-                                .clip(CircleShape)
-                                .background(ShieldEmerald.copy(alpha = 0.14f))
-                                .border(1.dp, ShieldEmerald.copy(alpha = 0.35f), CircleShape)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Fingerprint,
-                                contentDescription = null,
-                                tint = ShieldEmerald,
-                                modifier = Modifier.size(36.dp)
-                            )
-                        }
-                        Text(
-                            text = "Vault Locked",
-                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+                        Icon(
+                            imageVector = Icons.Filled.Fingerprint,
+                            contentDescription = null,
+                            tint = ShieldEmerald,
+                            modifier = Modifier.size(34.dp)
                         )
-                        Text(
-                            text = authFailureMessage
-                                ?: "Use biometrics or your device PIN/pattern to unlock your saved credentials.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center
-                        )
-                        Button(
-                            onClick = { triggerVaultAuthPrompt() },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("password_vault_unlock_button")
-                        ) {
-                            Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("Unlock Vault")
-                        }
+                    }
+                    Text(
+                        text = "Password Manager locked",
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+                        textAlign = TextAlign.Center
+                    )
+                    Text(
+                        text = authFailureMessage ?: "Verify your identity to continue.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Button(
+                        onClick = { triggerVaultAuthPrompt() },
+                        shape = RoundedCornerShape(50),
+                        contentPadding = PaddingValues(horizontal = 28.dp, vertical = 14.dp),
+                        modifier = Modifier
+                            .height(50.dp)
+                            .testTag("password_vault_unlock_button")
+                    ) {
+                        Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Unlock")
                     }
                 }
             }
@@ -420,31 +415,21 @@ fun PasswordVaultScreen(
                             onClick = onClose,
                             modifier = Modifier.testTag("password_vault_close")
                         ) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Close Password Vault")
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Close Password Manager")
                         }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Password Vault",
-                                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold)
-                            )
-                            Text(
-                                text = "${credentials.size} saved • AES-256 local",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Button(
+                        Text(
+                            text = "Password Manager",
+                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
                             onClick = { showAddDialog = true },
                             enabled = !isVaultLocked,
-                            shape = RoundedCornerShape(50),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                            modifier = Modifier
-                                .padding(end = 2.dp)
-                                .testTag("password_vault_add_button")
+                            modifier = Modifier.testTag("password_vault_add_button")
                         ) {
-                            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Add", style = MaterialTheme.typography.labelMedium)
+                            Icon(Icons.Filled.Add, contentDescription = "Add password")
                         }
                         Box {
                             IconButton(
@@ -454,7 +439,7 @@ fun PasswordVaultScreen(
                             ) {
                                 Icon(
                                     Icons.Filled.MoreVert,
-                                    contentDescription = "Import, export, or clear passwords",
+                                    contentDescription = "More options",
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
@@ -463,7 +448,7 @@ fun PasswordVaultScreen(
                                 onDismissRequest = { showVaultOverflowMenu = false }
                             ) {
                                 DropdownMenuItem(
-                                    text = { Text("Import Passwords (Chrome / Firefox CSV)") },
+                                    text = { Text("Import CSV") },
                                     leadingIcon = { Icon(Icons.Filled.FileUpload, contentDescription = null) },
                                     onClick = {
                                         showVaultOverflowMenu = false
@@ -472,7 +457,7 @@ fun PasswordVaultScreen(
                                     modifier = Modifier.testTag("password_vault_import_csv")
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("Export Passwords (CSV)") },
+                                    text = { Text("Export CSV") },
                                     leadingIcon = { Icon(Icons.Filled.FileDownload, contentDescription = null) },
                                     enabled = credentials.isNotEmpty(),
                                     onClick = {
@@ -484,8 +469,14 @@ fun PasswordVaultScreen(
                                 if (credentials.isNotEmpty()) {
                                     HorizontalDivider()
                                     DropdownMenuItem(
-                                        text = { Text("Clear All Passwords") },
-                                        leadingIcon = { Icon(Icons.Filled.DeleteSweep, contentDescription = null) },
+                                        text = { Text("Clear all", color = MaterialTheme.colorScheme.error) },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Filled.DeleteSweep,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.error
+                                            )
+                                        },
                                         onClick = {
                                             showVaultOverflowMenu = false
                                             showClearConfirm = true
@@ -500,9 +491,9 @@ fun PasswordVaultScreen(
                     if (showExportConfirm) {
                         AlertDialog(
                             onDismissRequest = { showExportConfirm = false },
-                            title = { Text("Export Passwords as CSV?") },
+                            title = { Text("Export passwords?") },
                             text = {
-                                Text("Your exported CSV file is Chrome/Firefox compatible and contains readable passwords. Keep it safe and delete it after importing into another browser.")
+                                Text("The exported CSV file contains readable passwords. Keep it safe and delete it after importing.")
                             },
                             confirmButton = {
                                 Button(
@@ -512,7 +503,7 @@ fun PasswordVaultScreen(
                                     },
                                     modifier = Modifier.testTag("password_vault_export_confirm")
                                 ) {
-                                    Text("Export CSV")
+                                    Text("Export")
                                 }
                             },
                             dismissButton = {
@@ -523,64 +514,68 @@ fun PasswordVaultScreen(
                         )
                     }
 
-                    // Clean Pill Search Bar
-                    Surface(
-                        shape = RoundedCornerShape(50),
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp)
-                            .padding(bottom = 10.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    // Show search only when there are enough entries to search or a query is active
+                    if (credentials.size > 3 || searchQuery.isNotEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp)
+                                .padding(bottom = 10.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.Search,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            BasicTextField(
-                                value = searchQuery,
-                                onValueChange = { searchQuery = it },
-                                singleLine = true,
-                                textStyle = MaterialTheme.typography.bodyMedium.copy(
-                                    color = MaterialTheme.colorScheme.onSurface
-                                ),
-                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("password_vault_search"),
-                                decorationBox = { inner ->
-                                    if (searchQuery.isEmpty()) {
-                                        Text(
-                                            text = "Search sites or usernames...",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            Row(
+                                modifier = Modifier.padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Search,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                BasicTextField(
+                                    value = searchQuery,
+                                    onValueChange = { searchQuery = it },
+                                    singleLine = true,
+                                    textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    ),
+                                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(vertical = 8.dp)
+                                        .testTag("password_vault_search"),
+                                    decorationBox = { inner ->
+                                        if (searchQuery.isEmpty()) {
+                                            Text(
+                                                text = "Search passwords",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        inner()
+                                    }
+                                )
+                                if (searchQuery.isNotEmpty()) {
+                                    IconButton(onClick = { searchQuery = "" }) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Close,
+                                            contentDescription = "Clear search",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp)
                                         )
                                     }
-                                    inner()
+                                } else {
+                                    Spacer(Modifier.width(10.dp))
                                 }
-                            )
-                            if (searchQuery.isNotEmpty()) {
-                                Icon(
-                                    imageVector = Icons.Filled.Close,
-                                    contentDescription = "Clear search",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier
-                                        .size(18.dp)
-                                        .clickable { searchQuery = "" }
-                                )
                             }
                         }
                     }
                     HorizontalDivider(
                         thickness = 0.5.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
                     )
                 }
             }
@@ -592,24 +587,23 @@ fun PasswordVaultScreen(
                 .padding(innerPadding)
                 .navigationBarsPadding(),
             contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             if (isVaultLocked) {
                 item(key = "vault_error_banner") {
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.errorContainer,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("password_vault_error_banner")
                     ) {
                         Column(
-                            modifier = Modifier.padding(14.dp),
+                            modifier = Modifier.padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Text(
-                                text = "Encrypted Vault Unavailable",
+                                text = "Password Manager unavailable",
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                 color = MaterialTheme.colorScheme.onErrorContainer
                             )
@@ -623,7 +617,7 @@ fun PasswordVaultScreen(
                                     onClick = onRetryUnlock,
                                     modifier = Modifier.testTag("password_vault_retry_unlock")
                                 ) {
-                                    Text("Retry Unlock")
+                                    Text("Retry")
                                 }
                                 if (isVaultCorrupted) {
                                     OutlinedButton(
@@ -633,7 +627,7 @@ fun PasswordVaultScreen(
                                         ),
                                         modifier = Modifier.testTag("password_vault_reset_button")
                                     ) {
-                                        Text("Reset Vault")
+                                        Text("Reset")
                                     }
                                 }
                             }
@@ -642,85 +636,54 @@ fun PasswordVaultScreen(
                 }
             }
 
-            // Local-only AES-256 info strip
-            item(key = "vault_security_badge") {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                    border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Lock,
-                            contentDescription = null,
-                            tint = ShieldEmerald,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = "Stored exclusively on this device with Android EncryptedSharedPreferences (AES-256-GCM). Never synced to the cloud.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-
             if (filtered.isEmpty()) {
                 item(key = "vault_empty_state") {
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
-                        tonalElevation = 0.dp,
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 8.dp)
+                            .padding(horizontal = 24.dp, vertical = 64.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Column(
-                            modifier = Modifier.padding(28.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(64.dp)
+                                .clip(CircleShape)
+                                .background(ShieldEmerald.copy(alpha = 0.12f))
                         ) {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .size(56.dp)
-                                    .clip(CircleShape)
-                                    .background(ShieldEmerald.copy(alpha = 0.12f))
+                            Icon(
+                                imageVector = Icons.Filled.Key,
+                                contentDescription = null,
+                                tint = ShieldEmerald,
+                                modifier = Modifier.size(28.dp)
+                            )
+                        }
+                        Text(
+                            text = if (searchQuery.isBlank()) "No saved passwords" else "No matching logins",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            textAlign = TextAlign.Center
+                        )
+                        Text(
+                            text = if (searchQuery.isBlank()) {
+                                "Saved logins stay encrypted on this device."
+                            } else {
+                                "Try a different site or username."
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
+                        if (searchQuery.isBlank()) {
+                            Spacer(Modifier.height(4.dp))
+                            Button(
+                                onClick = { showAddDialog = true },
+                                shape = RoundedCornerShape(50),
+                                contentPadding = PaddingValues(horizontal = 22.dp, vertical = 12.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Key,
-                                    contentDescription = null,
-                                    tint = ShieldEmerald,
-                                    modifier = Modifier.size(26.dp)
-                                )
-                            }
-                            Text(
-                                text = if (searchQuery.isBlank()) "Your Local Vault is Ready" else "No Matching Logins",
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                                textAlign = TextAlign.Center
-                            )
-                            Text(
-                                text = if (searchQuery.isBlank()) {
-                                    "Sign in on any website to save credentials automatically, or add a login manually with the strong password generator."
-                                } else {
-                                    "Try another site name or username."
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center
-                            )
-                            if (searchQuery.isBlank()) {
-                                Button(onClick = { showAddDialog = true }) {
-                                    Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Add Login Manually")
-                                }
+                                Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Add password")
                             }
                         }
                     }
@@ -749,42 +712,49 @@ fun PasswordVaultScreen(
             if (neverSaveHosts.isNotEmpty()) {
                 item(key = "never_save_header") {
                     Text(
-                        text = "Never Save Sites (${neverSaveHosts.size})",
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        text = "Never save",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 8.dp)
+                        modifier = Modifier.padding(top = 12.dp, start = 4.dp)
                     )
                 }
                 item(key = "never_save_card") {
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column(modifier = Modifier.padding(8.dp)) {
+                        Column {
                             neverSaveHosts.sorted().forEachIndexed { idx, host ->
+                                if (idx > 0) {
+                                    HorizontalDivider(
+                                        thickness = 0.5.dp,
+                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                                        modifier = Modifier.padding(horizontal = 14.dp)
+                                    )
+                                }
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                        .padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
                                         text = host,
-                                        style = MonoCodeStyle,
-                                        modifier = Modifier.weight(1f)
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        modifier = Modifier.weight(1f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                     IconButton(onClick = { onRemoveNeverSaveHost(host) }) {
                                         Icon(
                                             Icons.Filled.Delete,
                                             contentDescription = "Allow saving for $host",
-                                            modifier = Modifier.size(20.dp)
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(19.dp)
                                         )
                                     }
-                                }
-                                if (idx < neverSaveHosts.size - 1) {
-                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                                 }
                             }
                         }
@@ -799,10 +769,10 @@ fun PasswordVaultScreen(
     if (showResetVaultConfirm) {
         AlertDialog(
             onDismissRequest = { showResetVaultConfirm = false },
-            title = { Text("Reset encrypted vault?") },
+            title = { Text("Reset password storage?") },
             text = {
                 Text(
-                    "This will permanently erase the unreadable encrypted key store and create a fresh empty vault. Previously saved passwords cannot be recovered."
+                    "This will permanently erase the unreadable encrypted key store and start fresh. Previously saved passwords cannot be recovered."
                 )
             },
             confirmButton = {
@@ -814,7 +784,7 @@ fun PasswordVaultScreen(
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                     modifier = Modifier.testTag("password_vault_confirm_reset")
                 ) {
-                    Text("Reset Vault")
+                    Text("Reset")
                 }
             },
             dismissButton = {
@@ -850,7 +820,7 @@ fun PasswordVaultScreen(
     if (showClearConfirm) {
         AlertDialog(
             onDismissRequest = { showClearConfirm = false },
-            title = { Text("Delete All Saved Passwords?") },
+            title = { Text("Delete all saved passwords?") },
             text = { Text("This permanently removes all ${credentials.size} encrypted credentials from this device.") },
             confirmButton = {
                 Button(
@@ -879,124 +849,204 @@ private fun CredentialCard(
     onDelete: () -> Unit,
     onOpenSite: () -> Unit
 ) {
+    var expanded by remember(credential.id) { mutableStateOf(false) }
     var passwordVisible by remember(credential.id) { mutableStateOf(false) }
+    var showRowMenu by remember(credential.id) { mutableStateOf(false) }
 
     val palette = listOf(
-        Color(0xFF2563EB) to Color(0xFF60A5FA),
-        Color(0xFF059669) to Color(0xFF34D399),
-        Color(0xFF7C3AED) to Color(0xFFA78BFA),
-        Color(0xFFD97706) to Color(0xFFFBBF24),
-        Color(0xFFE11D48) to Color(0xFFFB7185),
-        Color(0xFF0891B2) to Color(0xFF22D3EE)
+        Color(0xFF2563EB),
+        Color(0xFF059669),
+        Color(0xFF7C3AED),
+        Color(0xFFD97706),
+        Color(0xFFE11D48),
+        Color(0xFF0891B2)
     )
-    val (c1, c2) = palette[abs(credential.host.hashCode()) % palette.size]
+    val accent = palette[abs(credential.host.hashCode()) % palette.size]
     val initial = credential.host.firstOrNull()?.uppercaseChar()?.toString() ?: "K"
 
     Surface(
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        tonalElevation = 1.dp,
+        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
         modifier = Modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .clickable { expanded = !expanded }
             .testTag("credential_card_${credential.id}")
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
             Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 14.dp, end = 2.dp, top = 8.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(42.dp)
-                        .clip(RoundedCornerShape(13.dp))
-                        .background(Brush.linearGradient(listOf(c1.copy(alpha = 0.22f), c2.copy(alpha = 0.14f))))
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(accent.copy(alpha = 0.14f))
                 ) {
                     Text(
                         text = initial,
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = c1
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = accent
                     )
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = credential.host,
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Text(
-                        text = credential.username.ifBlank { "(No username)" },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    if (credential.username.isNotBlank()) {
+                        Text(
+                            text = credential.username,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
-                IconButton(onClick = onOpenSite, modifier = Modifier.size(38.dp)) {
-                    Icon(Icons.Filled.OpenInNew, contentDescription = "Open website", modifier = Modifier.size(19.dp))
-                }
-                IconButton(onClick = onEdit, modifier = Modifier.size(38.dp)) {
-                    Icon(Icons.Filled.Edit, contentDescription = "Edit credential", modifier = Modifier.size(19.dp))
-                }
-                IconButton(onClick = onDelete, modifier = Modifier.size(38.dp)) {
+                IconButton(onClick = onCopyPassword) {
                     Icon(
-                        Icons.Filled.Delete,
-                        contentDescription = "Delete credential",
-                        tint = MaterialTheme.colorScheme.error,
+                        Icons.Filled.ContentCopy,
+                        contentDescription = "Copy password",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(19.dp)
                     )
                 }
+                Box {
+                    IconButton(onClick = { showRowMenu = true }) {
+                        Icon(
+                            Icons.Filled.MoreVert,
+                            contentDescription = "Login options",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = showRowMenu,
+                        onDismissRequest = { showRowMenu = false }
+                    ) {
+                        if (credential.username.isNotBlank()) {
+                            DropdownMenuItem(
+                                text = { Text("Copy username") },
+                                leadingIcon = { Icon(Icons.Filled.Person, contentDescription = null) },
+                                onClick = {
+                                    showRowMenu = false
+                                    onCopyUsername()
+                                }
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text(if (passwordVisible && expanded) "Hide password" else "Show password") },
+                            leadingIcon = {
+                                Icon(
+                                    if (passwordVisible && expanded) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                    contentDescription = null
+                                )
+                            },
+                            onClick = {
+                                showRowMenu = false
+                                if (!expanded) {
+                                    expanded = true
+                                    passwordVisible = true
+                                } else {
+                                    passwordVisible = !passwordVisible
+                                }
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Open site") },
+                            leadingIcon = { Icon(Icons.Filled.OpenInNew, contentDescription = null) },
+                            onClick = {
+                                showRowMenu = false
+                                onOpenSite()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Edit") },
+                            leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },
+                            onClick = {
+                                showRowMenu = false
+                                onEdit()
+                            }
+                        )
+                        HorizontalDivider()
+                        DropdownMenuItem(
+                            text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Filled.Delete,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                            },
+                            onClick = {
+                                showRowMenu = false
+                                onDelete()
+                            }
+                        )
+                    }
+                }
             }
 
-            // Password Preview & Quick Copy Strip
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                modifier = Modifier.fillMaxWidth()
+            AnimatedVisibility(
+                visible = expanded,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = if (passwordVisible) credential.password else "•".repeat(credential.password.length.coerceIn(8, 16)),
-                        style = MonoCodeStyle,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
+                Column {
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                        modifier = Modifier.padding(horizontal = 14.dp)
                     )
-                    IconButton(
-                        onClick = { passwordVisible = !passwordVisible },
-                        modifier = Modifier.size(36.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = if (passwordVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                            contentDescription = if (passwordVisible) "Hide password" else "Show password",
-                            modifier = Modifier.size(18.dp)
+                        Text(
+                            text = if (passwordVisible) credential.password else "•".repeat(credential.password.length.coerceIn(8, 16)),
+                            style = MonoCodeStyle,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
                         )
-                    }
-                    if (credential.username.isNotBlank()) {
-                        IconButton(onClick = onCopyUsername, modifier = Modifier.size(36.dp)) {
-                            Icon(Icons.Filled.Person, contentDescription = "Copy username", modifier = Modifier.size(18.dp))
+                        IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                            Icon(
+                                imageVector = if (passwordVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                contentDescription = if (passwordVisible) "Hide password" else "Show password",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(19.dp)
+                            )
                         }
-                    }
-                    IconButton(onClick = onCopyPassword, modifier = Modifier.size(36.dp)) {
-                        Icon(
-                            Icons.Filled.ContentCopy,
-                            contentDescription = "Copy password",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp)
-                        )
+                        if (credential.username.isNotBlank()) {
+                            IconButton(onClick = onCopyUsername) {
+                                Icon(
+                                    Icons.Filled.Person,
+                                    contentDescription = "Copy username",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                        }
+                        IconButton(onClick = onEdit) {
+                            Icon(
+                                Icons.Filled.Edit,
+                                contentDescription = "Edit login",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -1021,13 +1071,14 @@ private fun AddOrEditCredentialDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (existing == null) "Add Encrypted Login" else "Edit Login") },
+        title = { Text(if (existing == null) "Add password" else "Edit password") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
                     value = host,
                     onValueChange = { host = it },
-                    label = { Text("Website (e.g. github.com)") },
+                    label = { Text("Website") },
+                    placeholder = { Text("example.com") },
                     singleLine = true,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1036,7 +1087,7 @@ private fun AddOrEditCredentialDialog(
                 OutlinedTextField(
                     value = username,
                     onValueChange = { username = it },
-                    label = { Text("Username or Email") },
+                    label = { Text("Username") },
                     singleLine = true,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1061,7 +1112,6 @@ private fun AddOrEditCredentialDialog(
                         .testTag("vault_dialog_password")
                 )
 
-                // Built-in Strong Password Generator
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
@@ -1166,9 +1216,6 @@ private fun copySensitivePasswordToClipboard(context: Context, password: String)
     val clearTask = Runnable {
         runCatching {
             val desc = cm.primaryClipDescription
-            // On Android 10+, reading primaryClip text while backgrounded returns null and triggers
-            // clipboard-access notifications; check the clip description label instead so passwords
-            // still clear reliably after 45s without wiping unrelated clips copied by the user.
             val isStillOurPasswordClip = desc == null || desc.label?.toString() == SENSITIVE_PASSWORD_CLIP_LABEL
             if (isStillOurPasswordClip) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {

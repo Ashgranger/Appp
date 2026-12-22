@@ -2,16 +2,20 @@ package com.fevro.browser.ui.screens
 
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.fevro.browser.data.StartPageWallpaper
 import com.fevro.browser.ui.theme.LocalIsDarkTheme
@@ -78,8 +82,15 @@ internal fun StartPageWallpaperBackdrop(
     customUri: String,
     dimAlpha: Float,
     modifier: Modifier = Modifier,
+    blurRadiusDp: Int = 0,
     isDarkTheme: Boolean = LocalIsDarkTheme.current
 ) {
+    val safeBlurDp = blurRadiusDp.coerceIn(0, 24)
+    val blurModifier = if (safeBlurDp > 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        Modifier.blur(radius = safeBlurDp.dp, edgeTreatment = BlurredEdgeTreatment.Rectangle)
+    } else {
+        Modifier
+    }
     Box(modifier = modifier) {
         if (wallpaper == StartPageWallpaper.CUSTOM && customUri.isNotBlank()) {
             val model: Any = if (customUri.startsWith("/")) File(customUri) else Uri.parse(customUri)
@@ -87,7 +98,9 @@ internal fun StartPageWallpaperBackdrop(
                 model = model,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(blurModifier)
             )
         } else {
             val colors = wallpaperGradientColors(wallpaper, isDarkTheme = isDarkTheme)
@@ -96,6 +109,7 @@ internal fun StartPageWallpaperBackdrop(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .then(blurModifier)
                     .background(Brush.linearGradient(colors = colors))
                     .drawBehind {
                         drawCircle(
@@ -116,25 +130,33 @@ internal fun StartPageWallpaperBackdrop(
             )
         }
 
+        val fallbackBlurScrim = if (safeBlurDp > 0 && Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            (safeBlurDp / 24f) * 0.18f
+        } else {
+            0f
+        }
+
         if (isDarkTheme) {
-            if (dimAlpha > 0.01f) {
+            val effectiveDim = (dimAlpha + fallbackBlurScrim).coerceIn(0f, 0.88f)
+            if (effectiveDim > 0.01f) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color.Black.copy(alpha = dimAlpha.coerceIn(0f, 0.85f)))
+                        .background(Color.Black.copy(alpha = effectiveDim))
                 )
             }
         } else {
-            val frostAlpha = if (wallpaper == StartPageWallpaper.CUSTOM && customUri.isNotBlank()) {
+            val baseFrost = if (wallpaper == StartPageWallpaper.CUSTOM && customUri.isNotBlank()) {
                 dimAlpha.coerceIn(0.24f, 0.82f)
             } else {
                 (dimAlpha * 0.65f).coerceIn(0f, 0.68f)
             }
-            if (frostAlpha > 0.01f) {
+            val effectiveFrost = (baseFrost + fallbackBlurScrim).coerceIn(0f, 0.85f)
+            if (effectiveFrost > 0.01f) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color.White.copy(alpha = frostAlpha))
+                        .background(Color.White.copy(alpha = effectiveFrost))
                 )
             }
         }

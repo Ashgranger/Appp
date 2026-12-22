@@ -129,6 +129,7 @@ fun StartPageView(
     onDismissMostVisited: (String) -> Unit,
     onRestoreDismissedMostVisited: () -> Unit,
     onAddSpeedDial: (title: String, url: String) -> Unit,
+    onUpdateSpeedDial: (BookmarkEntity, String, String) -> Unit = { _, _, _ -> },
     onDeleteSpeedDial: (Long) -> Unit,
     onSelectNewsCategory: (NewsCategory) -> Unit,
     onRefreshNews: () -> Unit,
@@ -151,6 +152,7 @@ fun StartPageView(
 ) {
     var showAddDialog by remember { mutableStateOf(false) }
     var editingBookmark by remember { mutableStateOf<BookmarkEntity?>(null) }
+    var renamingBookmark by remember { mutableStateOf<BookmarkEntity?>(null) }
     var selectedMostVisited by remember { mutableStateOf<MostVisitedSite?>(null) }
     var selectedArticleForMenu by remember { mutableStateOf<NewsArticle?>(null) }
     var showBurnConfirm by remember { mutableStateOf(false) }
@@ -204,6 +206,7 @@ fun StartPageView(
                 wallpaper = preferences.startPageWallpaper,
                 customUri = preferences.customWallpaperUri,
                 dimAlpha = dimAlpha,
+                blurRadiusDp = preferences.wallpaperBlurAmount,
                 isDarkTheme = isDarkTheme,
                 modifier = Modifier.fillMaxSize()
             )
@@ -456,6 +459,10 @@ fun StartPageView(
                             items(mostVisitedSites, key = { "mv_${it.host}" }) { site ->
                                 MostVisitedTile(
                                     site = site,
+                                    tileShape = preferences.shortcutTileShape,
+                                    tileStyle = preferences.shortcutTileStyle,
+                                    showLabel = preferences.showShortcutLabels,
+                                    hasWallpaper = hasWallpaper,
                                     onClick = { onNavigateUrl(site.url) },
                                     onLongClick = { selectedMostVisited = site }
                                 )
@@ -464,71 +471,81 @@ fun StartPageView(
                     }
                 }
 
-                // 4. Clean Shortcuts Grid (no heavy section headers or duplicate Add buttons)
-                if (speedDials.isEmpty()) {
-                    item(key = "speed_dial_empty") {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 6.dp)
-                                .testTag("speed_dial_empty_state"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Surface(
-                                onClick = { showAddDialog = true },
-                                shape = RoundedCornerShape(50),
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                                border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
-                                modifier = Modifier.testTag("add_speed_dial_button")
+                // 4. Clean Shortcuts Grid (configurable visibility, columns, shape, style, labels)
+                if (preferences.startPageShowShortcuts) {
+                    if (speedDials.isEmpty()) {
+                        item(key = "speed_dial_empty") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 6.dp)
+                                    .testTag("speed_dial_empty_state"),
+                                contentAlignment = Alignment.Center
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                Surface(
+                                    onClick = { showAddDialog = true },
+                                    shape = RoundedCornerShape(50),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                    border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                                    modifier = Modifier.testTag("add_speed_dial_button")
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Add,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Text(
-                                        text = strings.addPin,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Add,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = strings.addPin,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
                                 }
                             }
                         }
-                    }
-                } else {
-                    val cols = preferences.speedDialColumns.coerceIn(3, 5)
-                    val gridEntries: List<BookmarkEntity?> = speedDials + listOf(null)
-                    val rows = gridEntries.chunked(cols)
+                    } else {
+                        val cols = preferences.speedDialColumns.coerceIn(3, 5)
+                        val gridEntries: List<BookmarkEntity?> = speedDials + listOf(null)
+                        val rows = gridEntries.chunked(cols)
 
-                    items(rows.size, key = { "sd_row_$it" }) { rowIndex ->
-                        val rowItems = rows[rowIndex]
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            rowItems.forEach { dial ->
-                                if (dial != null) {
-                                    SpeedDialTile(
-                                        bookmark = dial,
-                                        onClick = { onNavigateUrl(dial.url) },
-                                        onLongClick = { editingBookmark = dial },
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                } else {
-                                    AddFavoriteGridTile(
-                                        onClick = { showAddDialog = true },
-                                        modifier = Modifier.weight(1f)
-                                    )
+                        items(rows.size, key = { "sd_row_$it" }) { rowIndex ->
+                            val rowItems = rows[rowIndex]
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                rowItems.forEach { dial ->
+                                    if (dial != null) {
+                                        SpeedDialTile(
+                                            bookmark = dial,
+                                            tileShape = preferences.shortcutTileShape,
+                                            tileStyle = preferences.shortcutTileStyle,
+                                            showLabel = preferences.showShortcutLabels,
+                                            hasWallpaper = hasWallpaper,
+                                            onClick = { onNavigateUrl(dial.url) },
+                                            onLongClick = { editingBookmark = dial },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    } else {
+                                        AddFavoriteGridTile(
+                                            tileShape = preferences.shortcutTileShape,
+                                            tileStyle = preferences.shortcutTileStyle,
+                                            showLabel = preferences.showShortcutLabels,
+                                            hasWallpaper = hasWallpaper,
+                                            onClick = { showAddDialog = true },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
                                 }
-                            }
-                            repeat(cols - rowItems.size) {
-                                Spacer(modifier = Modifier.weight(1f))
+                                repeat(cols - rowItems.size) {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
                             }
                         }
                     }
@@ -672,11 +689,25 @@ fun StartPageView(
     }
 
     if (showAddDialog) {
-        AddSpeedDialDialog(
+        AddOrEditShortcutDialog(
+            isEditing = false,
             onDismiss = { showAddDialog = false },
             onSave = { title, url ->
                 onAddSpeedDial(title, url)
                 showAddDialog = false
+            }
+        )
+    }
+
+    renamingBookmark?.let { target ->
+        AddOrEditShortcutDialog(
+            initialTitle = target.title,
+            initialUrl = target.url,
+            isEditing = true,
+            onDismiss = { renamingBookmark = null },
+            onSave = { title, url ->
+                onUpdateSpeedDial(target, title, url)
+                renamingBookmark = null
             }
         )
     }
@@ -727,6 +758,17 @@ fun StartPageView(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
+                    OutlinedButton(
+                        onClick = {
+                            renamingBookmark = target
+                            editingBookmark = null
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Rounded.Tune, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Edit Shortcut")
+                    }
                     OutlinedButton(
                         onClick = {
                             onOpenInNewTab(target.url, false)
@@ -946,11 +988,21 @@ private fun ModePillItem(
 @Composable
 private fun MostVisitedTile(
     site: MostVisitedSite,
+    tileShape: com.fevro.browser.data.ShortcutTileShape,
+    tileStyle: com.fevro.browser.data.ShortcutTileStyle,
+    showLabel: Boolean,
+    hasWallpaper: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val isDark = LocalIsDarkTheme.current
+    val resolvedShape = resolveShortcutTileShape(tileShape)
+    val (bgColor, borderStroke) = resolveShortcutTileContainerColors(
+        style = tileStyle,
+        isDark = isDark,
+        hasWallpaper = hasWallpaper
+    )
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(5.dp),
@@ -963,13 +1015,10 @@ private fun MostVisitedTile(
             .testTag("most_visited_${site.host}")
     ) {
         Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = MaterialTheme.colorScheme.surface.copy(alpha = if (isDark) 0.72f else 0.90f),
-            border = BorderStroke(
-                width = 0.8.dp,
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.55f else 0.85f)
-            ),
-            shadowElevation = if (isDark) 0.dp else 1.5.dp,
+            shape = resolvedShape,
+            color = bgColor,
+            border = borderStroke,
+            shadowElevation = if (isDark || tileStyle != com.fevro.browser.data.ShortcutTileStyle.SURFACE) 0.dp else 1.5.dp,
             modifier = Modifier.size(44.dp)
         ) {
             Box(contentAlignment = Alignment.Center) {
@@ -981,15 +1030,17 @@ private fun MostVisitedTile(
                 )
             }
         }
-        Text(
-            text = site.title,
-            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-            color = MaterialTheme.colorScheme.onBackground,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth()
-        )
+        if (showLabel) {
+            Text(
+                text = site.title,
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
     }
 }
 
@@ -997,11 +1048,21 @@ private fun MostVisitedTile(
 @Composable
 private fun SpeedDialTile(
     bookmark: BookmarkEntity,
+    tileShape: com.fevro.browser.data.ShortcutTileShape,
+    tileStyle: com.fevro.browser.data.ShortcutTileStyle,
+    showLabel: Boolean,
+    hasWallpaper: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val isDark = LocalIsDarkTheme.current
+    val resolvedShape = resolveShortcutTileShape(tileShape)
+    val (bgColor, borderStroke) = resolveShortcutTileContainerColors(
+        style = tileStyle,
+        isDark = isDark,
+        hasWallpaper = hasWallpaper
+    )
     Column(
         modifier = modifier
             .minimumInteractiveComponentSize()
@@ -1013,12 +1074,9 @@ private fun SpeedDialTile(
         verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surface.copy(alpha = if (isDark) 0.72f else 0.94f),
-            border = BorderStroke(
-                width = 0.75.dp,
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (isDark) 0.45f else 0.7f)
-            ),
+            shape = resolvedShape,
+            color = bgColor,
+            border = borderStroke,
             modifier = Modifier.size(48.dp)
         ) {
             Box(contentAlignment = Alignment.Center) {
@@ -1030,25 +1088,39 @@ private fun SpeedDialTile(
                 )
             }
         }
-        Text(
-            text = bookmark.title,
-            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.88f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth()
-        )
+        if (showLabel) {
+            Text(
+                text = bookmark.title,
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.88f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
     }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun AddFavoriteGridTile(
+    tileShape: com.fevro.browser.data.ShortcutTileShape,
+    tileStyle: com.fevro.browser.data.ShortcutTileStyle,
+    showLabel: Boolean,
+    hasWallpaper: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val isDark = LocalIsDarkTheme.current
+    val resolvedShape = resolveShortcutTileShape(tileShape)
+    val (bgColor, borderStroke) = resolveShortcutTileContainerColors(
+        style = if (tileStyle == com.fevro.browser.data.ShortcutTileStyle.MINIMAL) {
+            com.fevro.browser.data.ShortcutTileStyle.GLASS
+        } else tileStyle,
+        isDark = isDark,
+        hasWallpaper = hasWallpaper
+    )
     Column(
         modifier = modifier
             .minimumInteractiveComponentSize()
@@ -1060,12 +1132,9 @@ private fun AddFavoriteGridTile(
         verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (isDark) 0.42f else 0.58f),
-            border = BorderStroke(
-                width = 0.75.dp,
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
-            ),
+            shape = resolvedShape,
+            color = bgColor,
+            border = borderStroke,
             modifier = Modifier.size(48.dp)
         ) {
             Box(contentAlignment = Alignment.Center) {
@@ -1077,15 +1146,17 @@ private fun AddFavoriteGridTile(
                 )
             }
         }
-        Text(
-            text = "Add",
-            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth()
-        )
+        if (showLabel) {
+            Text(
+                text = "Add",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
     }
 }
 

@@ -99,7 +99,7 @@ class EncryptedPasswordStore private constructor(
                 val corrupted = isLikelyCorruptionError(err)
                 _isVaultCorruptedFlow.value = corrupted
                 _vaultErrorFlow.value = if (corrupted) {
-                    "Encrypted vault key could not be verified. Password saving is paused to protect your data. Retry or reset the vault if this persists."
+                    "Password Manager key could not be verified. Password saving is paused to protect your data. Retry or reset if this persists."
                 } else {
                     "Device secure storage is temporarily unavailable. Password saving is paused until Android Keystore unlocks."
                 }

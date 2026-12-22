@@ -4254,6 +4254,18 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun updateSpeedDial(bookmark: BookmarkEntity, title: String, url: String) {
+        val normalized = resolveInputToUrl(url)
+        viewModelScope.launch {
+            repository.updateBookmark(
+                bookmark = bookmark,
+                title = title.trim().ifBlank { normalized },
+                url = normalized
+            )
+            showMessage("Shortcut updated")
+        }
+    }
+
     fun toggleSpeedDialPin(bookmark: BookmarkEntity) {
         viewModelScope.launch { repository.toggleSpeedDial(bookmark) }
     }
@@ -4778,7 +4790,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     // --- Local Encrypted Password Manager & Quick Feedback ---
 
     fun openPasswordVault() {
-        analyticsTracker.recordFeatureUsed("password_vault", isIncognito = _uiState.value.activeTab?.isIncognito == true)
+        analyticsTracker.recordFeatureUsed("password_manager", isIncognito = _uiState.value.activeTab?.isIncognito == true)
         _uiState.update {
             it.copy(
                 activeOverlay = ActiveOverlay.PASSWORDS,
@@ -5028,7 +5040,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             password = cleanPass
         )
         if (saved == null) {
-            showMessage(_uiState.value.passwordVaultError ?: "Encrypted password vault is unavailable")
+            showMessage(_uiState.value.passwordVaultError ?: "Password Manager is unavailable")
             return
         }
         analyticsTracker.recordPasswordSaved(isIncognito = _uiState.value.activeTab?.isIncognito == true)
@@ -5044,7 +5056,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun neverSaveForPendingHost() {
         val pending = _uiState.value.pendingCredentialPrompt ?: return
         if (!passwordStore.addNeverSaveHost(pending.host)) {
-            showMessage(_uiState.value.passwordVaultError ?: "Encrypted password vault is unavailable")
+            showMessage(_uiState.value.passwordVaultError ?: "Password Manager is unavailable")
             return
         }
         _uiState.update {
@@ -5113,7 +5125,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             existingId = existingId
         )
         if (saved == null) {
-            showMessage(_uiState.value.passwordVaultError ?: "Encrypted password vault is unavailable")
+            showMessage(_uiState.value.passwordVaultError ?: "Password Manager is unavailable")
             return
         }
         analyticsTracker.recordPasswordSaved(isIncognito = _uiState.value.activeTab?.isIncognito == true)
@@ -5124,13 +5136,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         if (passwordStore.deleteCredential(id)) {
             showMessage("Deleted saved password")
         } else {
-            showMessage(_uiState.value.passwordVaultError ?: "Encrypted password vault is unavailable")
+            showMessage(_uiState.value.passwordVaultError ?: "Password Manager is unavailable")
         }
     }
 
     fun removeNeverSavePasswordHost(host: String) {
         if (!passwordStore.removeNeverSaveHost(host)) {
-            showMessage(_uiState.value.passwordVaultError ?: "Encrypted password vault is unavailable")
+            showMessage(_uiState.value.passwordVaultError ?: "Password Manager is unavailable")
         }
     }
 
@@ -5138,7 +5150,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         if (passwordStore.clearAllCredentials()) {
             showMessage("Cleared all saved passwords")
         } else {
-            showMessage(_uiState.value.passwordVaultError ?: "Encrypted password vault is unavailable")
+            showMessage(_uiState.value.passwordVaultError ?: "Password Manager is unavailable")
         }
     }
 
@@ -5199,9 +5211,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 if (saved != null) importedCount++
             }
             if (importedCount > 0) {
-                showMessage("Imported $importedCount password${if (importedCount == 1) "" else "s"} into encrypted vault")
+                showMessage("Imported $importedCount password${if (importedCount == 1) "" else "s"} into Password Manager")
             } else {
-                showMessage(_uiState.value.passwordVaultError ?: "Could not import passwords into vault")
+                showMessage(_uiState.value.passwordVaultError ?: "Could not import passwords into Password Manager")
             }
         }
     }
@@ -5313,7 +5325,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun retryUnlockPasswordVault() {
         if (passwordStore.retryUnlock()) {
-            showMessage("Encrypted password vault unlocked")
+            showMessage("Password Manager unlocked")
         } else {
             showMessage(_uiState.value.passwordVaultError ?: "Secure storage is still unavailable")
         }
@@ -5321,7 +5333,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun resetCorruptedPasswordVault() {
         if (passwordStore.resetCorruptedVault()) {
-            showMessage("Password vault reset and ready")
+            showMessage("Password Manager reset and ready")
         } else {
             showMessage("Could not re-initialize encrypted storage on this device")
         }

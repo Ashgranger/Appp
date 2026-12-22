@@ -13,6 +13,8 @@ import com.fevro.browser.data.ReaderFontChoice
 import com.fevro.browser.data.ReaderLineSpacing
 import com.fevro.browser.data.ReaderPaperTheme
 import com.fevro.browser.data.SecureDnsProvider
+import com.fevro.browser.data.ShortcutTileShape
+import com.fevro.browser.data.ShortcutTileStyle
 import com.fevro.browser.data.StartPageWallpaper
 import com.fevro.browser.data.StartupBehavior
 import com.fevro.browser.data.TabAutoArchivePeriod
@@ -48,9 +50,11 @@ object SettingsBackupHelper {
                 put("accentPreset", prefs.accentPreset.name)
                 put("startPageWallpaper", if (prefs.startPageWallpaper == StartPageWallpaper.CUSTOM) StartPageWallpaper.NONE.name else prefs.startPageWallpaper.name)
                 put("wallpaperDimAmount", prefs.wallpaperDimAmount)
+                put("wallpaperBlurAmount", prefs.wallpaperBlurAmount)
                 put("darkWebpageMode", prefs.darkWebpageMode.name)
                 put("startPageShowHero", prefs.startPageShowHero)
                 put("startPageShowStats", prefs.startPageShowStats)
+                put("startPageShowShortcuts", prefs.startPageShowShortcuts)
                 put("startPageShowMostVisited", prefs.startPageShowMostVisited)
                 put("startPageShowNews", prefs.startPageShowNews)
                 put("newsCardStyle", prefs.newsCardStyle.name)
@@ -59,6 +63,9 @@ object SettingsBackupHelper {
                 put("newsMutedSources", JSONArray(prefs.newsMutedSources.toList()))
                 put("newsMutedKeywords", JSONArray(prefs.newsMutedKeywords.toList()))
                 put("speedDialColumns", prefs.speedDialColumns)
+                put("shortcutTileShape", prefs.shortcutTileShape.name)
+                put("shortcutTileStyle", prefs.shortcutTileStyle.name)
+                put("showShortcutLabels", prefs.showShortcutLabels)
                 put("customHomepageUrl", prefs.customHomepageUrl)
                 put("omniboxPosition", prefs.omniboxPosition.name)
                 put("autoHideToolbarOnScroll", prefs.autoHideToolbarOnScroll)
@@ -195,9 +202,11 @@ object SettingsBackupHelper {
             accentPreset = optEnum("accentPreset", current.accentPreset, AccentPreset::valueOf),
             startPageWallpaper = safeWallpaper,
             wallpaperDimAmount = obj.optInt("wallpaperDimAmount", current.wallpaperDimAmount).coerceIn(0, 80),
+            wallpaperBlurAmount = obj.optInt("wallpaperBlurAmount", current.wallpaperBlurAmount).coerceIn(0, 24),
             darkWebpageMode = optEnum("darkWebpageMode", current.darkWebpageMode, DarkWebpageMode::valueOf),
             startPageShowHero = obj.optBoolean("startPageShowHero", current.startPageShowHero),
             startPageShowStats = obj.optBoolean("startPageShowStats", current.startPageShowStats),
+            startPageShowShortcuts = obj.optBoolean("startPageShowShortcuts", current.startPageShowShortcuts),
             startPageShowMostVisited = obj.optBoolean("startPageShowMostVisited", current.startPageShowMostVisited),
             startPageShowNews = obj.optBoolean("startPageShowNews", current.startPageShowNews),
             newsCardStyle = optEnum("newsCardStyle", current.newsCardStyle, NewsCardStyle::valueOf),
@@ -206,6 +215,9 @@ object SettingsBackupHelper {
             newsMutedSources = optStringSet("newsMutedSources", current.newsMutedSources),
             newsMutedKeywords = optStringSet("newsMutedKeywords", current.newsMutedKeywords),
             speedDialColumns = obj.optInt("speedDialColumns", current.speedDialColumns).coerceIn(3, 5),
+            shortcutTileShape = optEnum("shortcutTileShape", current.shortcutTileShape, ShortcutTileShape::valueOf),
+            shortcutTileStyle = optEnum("shortcutTileStyle", current.shortcutTileStyle, ShortcutTileStyle::valueOf),
+            showShortcutLabels = obj.optBoolean("showShortcutLabels", current.showShortcutLabels),
             customHomepageUrl = sanitizeSafeHttpUrl(obj.optString("customHomepageUrl", current.customHomepageUrl), httpsOnly = false),
             omniboxPosition = optEnum("omniboxPosition", current.omniboxPosition, OmniboxPosition::valueOf),
             autoHideToolbarOnScroll = obj.optBoolean("autoHideToolbarOnScroll", current.autoHideToolbarOnScroll),

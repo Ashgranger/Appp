@@ -75,9 +75,9 @@ internal fun buildSearchableSettings(
     onUpdatePreferences: ((BrowserPreferencesState) -> BrowserPreferencesState) -> Unit,
     onOpenLanguageDialog: () -> Unit,
     onOpenCustomization: () -> Unit,
+    onOpenStartPageCustomization: () -> Unit = onOpenCustomization,
     onRequestSetDefaultBrowser: () -> Unit,
     onOpenAddSearchEngineDialog: () -> Unit,
-    onOpenPasswordVault: () -> Unit,
     onOpenFeedback: () -> Unit,
     onOpenUserScripts: () -> Unit = {},
     activeUserScriptsCount: Int = 0,
@@ -91,6 +91,7 @@ internal fun buildSearchableSettings(
     onOpenAddWhitelistDialog: () -> Unit = {},
     onRequestClearAllData: () -> Unit,
     onOpenDownloads: () -> Unit,
+    onOpenPasswordVault: () -> Unit = {},
     onRequestResetSitePermissions: () -> Unit,
     onRequestResetAllSettings: () -> Unit,
     onExportSettingsBackup: () -> Unit = {},
@@ -163,8 +164,52 @@ internal fun buildSearchableSettings(
             title = "Start Page Wallpaper & Theme",
             subtitle = "${preferences.startPageWallpaper.label} • ${preferences.themeMode.label}",
             section = SettingsSection.GENERAL,
-            keywords = "wallpaper background theme accent color customization start page omnibox layout",
+            keywords = "wallpaper background theme accent color customization start page omnibox layout blur dim photo",
             onClick = onOpenCustomization
+        ),
+        SettingsSearchResult.Action(
+            id = "start_page_wallpaper",
+            title = "Start Page Background Wallpaper",
+            subtitle = "${preferences.startPageWallpaper.label} • Dim ${preferences.wallpaperDimAmount}% • Blur ${preferences.wallpaperBlurAmount}",
+            section = SettingsSection.GENERAL,
+            keywords = "wallpaper background photo image preset aurora midnight sunset forest ocean blur dim haze softness start page",
+            badgeText = preferences.startPageWallpaper.label,
+            onClick = onOpenStartPageCustomization
+        ),
+        SettingsSearchResult.Toggle(
+            id = "start_page_shortcuts",
+            title = "Show Quick Shortcut Tiles",
+            subtitle = "",
+            section = SettingsSection.GENERAL,
+            keywords = "shortcuts speed dial tiles grid start page quick links show hide",
+            checked = preferences.startPageShowShortcuts,
+            onCheckedChange = { v -> onUpdatePreferences { it.copy(startPageShowShortcuts = v) } }
+        ),
+        SettingsSearchResult.Action(
+            id = "shortcut_tile_style",
+            title = "Quick Shortcut Tile Shape & Style",
+            subtitle = "${preferences.speedDialColumns} columns per row",
+            section = SettingsSection.GENERAL,
+            keywords = "shortcut tile shape style rounded circle soft card glass minimal columns grid start page",
+            badgeText = "${preferences.shortcutTileShape.label} • ${preferences.shortcutTileStyle.label}",
+            onClick = onOpenStartPageCustomization
+        ),
+        SettingsSearchResult.Toggle(
+            id = "shortcut_tile_labels",
+            title = "Show Shortcut Tile Labels",
+            subtitle = "",
+            section = SettingsSection.GENERAL,
+            keywords = "shortcut tile labels title text names hide show start page",
+            checked = preferences.showShortcutLabels,
+            onCheckedChange = { v -> onUpdatePreferences { it.copy(showShortcutLabels = v) } }
+        ),
+        SettingsSearchResult.Action(
+            id = "manage_shortcuts",
+            title = "Manage Pinned Shortcuts",
+            subtitle = "Add, edit, or remove quick shortcut tiles",
+            section = SettingsSection.GENERAL,
+            keywords = "manage pinned shortcuts speed dial add edit remove delete start page",
+            onClick = onOpenStartPageCustomization
         ),
         SettingsSearchResult.Action(
             id = "default_browser",
@@ -323,7 +368,7 @@ internal fun buildSearchableSettings(
             title = "Enable Password Manager & Auto-Fill",
             subtitle = "",
             section = SettingsSection.GENERAL,
-            keywords = "password vault login credentials autofill encryption aes",
+            keywords = "password manager vault login credentials autofill encrypted",
             checked = preferences.passwordManagerEnabled,
             onCheckedChange = { v -> onUpdatePreferences { it.copy(passwordManagerEnabled = v) } }
         ),
@@ -332,17 +377,17 @@ internal fun buildSearchableSettings(
             title = "Offer to Save Passwords",
             subtitle = "",
             section = SettingsSection.GENERAL,
-            keywords = "password save prompt login credentials",
+            keywords = "save password prompt ask login credentials password manager",
             checked = preferences.autoPromptSavePasswords,
             onCheckedChange = { v -> onUpdatePreferences { it.copy(autoPromptSavePasswords = v) } }
         ),
         SettingsSearchResult.Action(
             id = "open_password_vault",
-            title = "Open Password Vault",
-            subtitle = "",
+            title = "Open Password Manager",
+            subtitle = "${diagnostics.savedPasswordsCount} saved",
             section = SettingsSection.GENERAL,
-            keywords = "password vault saved logins credentials",
-            badgeText = "${diagnostics.savedPasswordsCount} saved",
+            keywords = "password manager vault login credentials autofill passwords",
+            badgeText = if (diagnostics.savedPasswordsCount > 0) "${diagnostics.savedPasswordsCount}" else null,
             onClick = onOpenPasswordVault
         ),
         SettingsSearchResult.Action(

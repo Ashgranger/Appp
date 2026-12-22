@@ -94,9 +94,7 @@ class MainActivity : ComponentActivity() {
             val mediaState by BrowserMediaHub.stateFlow.collectAsStateWithLifecycle()
             val isIncognito = state.activeTab?.isIncognito == true ||
                 (state.activeOverlay == ActiveOverlay.TAB_SWITCHER && state.tabSwitcherIncognitoSegment)
-            val protectScreenContent = (isIncognito && state.preferences.blockIncognitoScreenshots) ||
-                state.activeOverlay == ActiveOverlay.PASSWORDS ||
-                state.activeSheet == ActiveBottomSheet.SAVE_PASSWORD
+            val protectScreenContent = isIncognito && state.preferences.blockIncognitoScreenshots
 
             LaunchedEffect(protectScreenContent) {
                 if (protectScreenContent) {

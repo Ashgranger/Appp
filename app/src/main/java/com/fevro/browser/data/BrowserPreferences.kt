@@ -180,6 +180,18 @@ enum class StartPageWallpaper(val label: String) {
     CUSTOM("Custom")
 }
 
+enum class ShortcutTileShape(val label: String) {
+    ROUNDED("Rounded"),
+    CIRCLE("Circle"),
+    SOFT("Soft")
+}
+
+enum class ShortcutTileStyle(val label: String) {
+    SURFACE("Card"),
+    GLASS("Glass"),
+    MINIMAL("Minimal")
+}
+
 enum class StartupBehavior(val label: String, val subtitle: String) {
     CONTINUE_LAST("Continue where you left off", "Restore your previous tabs on launch"),
     START_PAGE("Open Start Page", "Begin each launch on a fresh Start Page"),
@@ -214,9 +226,11 @@ data class BrowserPreferencesState(
     val startPageWallpaper: StartPageWallpaper = StartPageWallpaper.NONE,
     val customWallpaperUri: String = "",
     val wallpaperDimAmount: Int = 28,
+    val wallpaperBlurAmount: Int = 0,
     val darkWebpageMode: DarkWebpageMode = DarkWebpageMode.AUTO,
     val startPageShowHero: Boolean = false,
     val startPageShowStats: Boolean = false,
+    val startPageShowShortcuts: Boolean = true,
     val startPageShowMostVisited: Boolean = true,
     val startPageShowNews: Boolean = !RegionDetector.isChinaMainland,
     val newsCardStyle: NewsCardStyle = NewsCardStyle.COMPACT,
@@ -227,6 +241,9 @@ data class BrowserPreferencesState(
     val defaultBrowserPromptDismissed: Boolean = false,
     val dismissedMostVisitedHosts: Set<String> = emptySet(),
     val speedDialColumns: Int = 4,
+    val shortcutTileShape: ShortcutTileShape = ShortcutTileShape.ROUNDED,
+    val shortcutTileStyle: ShortcutTileStyle = ShortcutTileStyle.SURFACE,
+    val showShortcutLabels: Boolean = true,
     val customHomepageUrl: String = "",
     // Layout & Navigation Customization
     val omniboxPosition: OmniboxPosition = OmniboxPosition.BOTTOM,
@@ -340,9 +357,11 @@ class BrowserPreferencesStore(private val context: Context) {
         val START_WALLPAPER = stringPreferencesKey("start_wallpaper")
         val CUSTOM_WALLPAPER_URI = stringPreferencesKey("custom_wallpaper_uri")
         val WALLPAPER_DIM = intPreferencesKey("wallpaper_dim")
+        val WALLPAPER_BLUR = intPreferencesKey("wallpaper_blur")
         val DARK_WEBPAGE_MODE = stringPreferencesKey("dark_webpage_mode")
         val START_SHOW_HERO = booleanPreferencesKey("start_show_hero")
         val START_SHOW_STATS = booleanPreferencesKey("start_show_stats")
+        val START_SHOW_SHORTCUTS = booleanPreferencesKey("start_show_shortcuts")
         val START_SHOW_MOST_VISITED = booleanPreferencesKey("start_show_most_visited")
         val START_SHOW_NEWS = booleanPreferencesKey("start_show_news")
         val NEWS_CARD_STYLE = stringPreferencesKey("news_card_style")
@@ -353,6 +372,9 @@ class BrowserPreferencesStore(private val context: Context) {
         val DEFAULT_BROWSER_PROMPT_DISMISSED = booleanPreferencesKey("default_browser_prompt_dismissed")
         val DISMISSED_MOST_VISITED_HOSTS = stringSetPreferencesKey("dismissed_most_visited_hosts")
         val SPEED_DIAL_COLUMNS = intPreferencesKey("speed_dial_columns")
+        val SHORTCUT_TILE_SHAPE = stringPreferencesKey("shortcut_tile_shape")
+        val SHORTCUT_TILE_STYLE = stringPreferencesKey("shortcut_tile_style")
+        val SHOW_SHORTCUT_LABELS = booleanPreferencesKey("show_shortcut_labels")
         val CUSTOM_HOMEPAGE = stringPreferencesKey("custom_homepage")
 
         val OMNIBOX_POSITION = stringPreferencesKey("omnibox_position")
@@ -460,10 +482,12 @@ class BrowserPreferencesStore(private val context: Context) {
         startPageWallpaper = p[Keys.START_WALLPAPER]?.let { runCatching { StartPageWallpaper.valueOf(it) }.getOrNull() } ?: StartPageWallpaper.NONE,
         customWallpaperUri = p[Keys.CUSTOM_WALLPAPER_URI] ?: "",
         wallpaperDimAmount = (p[Keys.WALLPAPER_DIM] ?: 28).coerceIn(0, 80),
+        wallpaperBlurAmount = (p[Keys.WALLPAPER_BLUR] ?: 0).coerceIn(0, 24),
         darkWebpageMode = p[Keys.DARK_WEBPAGE_MODE]?.let { runCatching { DarkWebpageMode.valueOf(it) }.getOrNull() }
             ?: if (p[Keys.FORCE_DARK] == true) DarkWebpageMode.ALWAYS else DarkWebpageMode.AUTO,
         startPageShowHero = p[Keys.START_SHOW_HERO] ?: false,
         startPageShowStats = p[Keys.START_SHOW_STATS] ?: false,
+        startPageShowShortcuts = p[Keys.START_SHOW_SHORTCUTS] ?: true,
         startPageShowMostVisited = p[Keys.START_SHOW_MOST_VISITED] ?: true,
         startPageShowNews = p[Keys.START_SHOW_NEWS] ?: !RegionDetector.isChinaMainland,
         newsCardStyle = p[Keys.NEWS_CARD_STYLE]?.let { runCatching { NewsCardStyle.valueOf(it) }.getOrNull() } ?: NewsCardStyle.COMPACT,
@@ -474,6 +498,9 @@ class BrowserPreferencesStore(private val context: Context) {
         defaultBrowserPromptDismissed = p[Keys.DEFAULT_BROWSER_PROMPT_DISMISSED] ?: false,
         dismissedMostVisitedHosts = p[Keys.DISMISSED_MOST_VISITED_HOSTS] ?: emptySet(),
         speedDialColumns = (p[Keys.SPEED_DIAL_COLUMNS] ?: 4).coerceIn(3, 5),
+        shortcutTileShape = p[Keys.SHORTCUT_TILE_SHAPE]?.let { runCatching { ShortcutTileShape.valueOf(it) }.getOrNull() } ?: ShortcutTileShape.ROUNDED,
+        shortcutTileStyle = p[Keys.SHORTCUT_TILE_STYLE]?.let { runCatching { ShortcutTileStyle.valueOf(it) }.getOrNull() } ?: ShortcutTileStyle.SURFACE,
+        showShortcutLabels = p[Keys.SHOW_SHORTCUT_LABELS] ?: true,
         customHomepageUrl = p[Keys.CUSTOM_HOMEPAGE] ?: "",
         omniboxPosition = p[Keys.OMNIBOX_POSITION]?.let { runCatching { OmniboxPosition.valueOf(it) }.getOrNull() } ?: OmniboxPosition.BOTTOM,
         autoHideToolbarOnScroll = p[Keys.AUTO_HIDE_TOOLBAR] ?: true,
@@ -588,9 +615,11 @@ class BrowserPreferencesStore(private val context: Context) {
             p[Keys.START_WALLPAPER] = updated.startPageWallpaper.name
             p[Keys.CUSTOM_WALLPAPER_URI] = updated.customWallpaperUri
             p[Keys.WALLPAPER_DIM] = updated.wallpaperDimAmount.coerceIn(0, 80)
+            p[Keys.WALLPAPER_BLUR] = updated.wallpaperBlurAmount.coerceIn(0, 24)
             p[Keys.DARK_WEBPAGE_MODE] = updated.darkWebpageMode.name
             p[Keys.START_SHOW_HERO] = updated.startPageShowHero
             p[Keys.START_SHOW_STATS] = updated.startPageShowStats
+            p[Keys.START_SHOW_SHORTCUTS] = updated.startPageShowShortcuts
             p[Keys.START_SHOW_MOST_VISITED] = updated.startPageShowMostVisited
             p[Keys.START_SHOW_NEWS] = updated.startPageShowNews
             p[Keys.NEWS_CARD_STYLE] = updated.newsCardStyle.name
@@ -601,6 +630,9 @@ class BrowserPreferencesStore(private val context: Context) {
             p[Keys.DEFAULT_BROWSER_PROMPT_DISMISSED] = updated.defaultBrowserPromptDismissed
             p[Keys.DISMISSED_MOST_VISITED_HOSTS] = updated.dismissedMostVisitedHosts
             p[Keys.SPEED_DIAL_COLUMNS] = updated.speedDialColumns.coerceIn(3, 5)
+            p[Keys.SHORTCUT_TILE_SHAPE] = updated.shortcutTileShape.name
+            p[Keys.SHORTCUT_TILE_STYLE] = updated.shortcutTileStyle.name
+            p[Keys.SHOW_SHORTCUT_LABELS] = updated.showShortcutLabels
             p[Keys.CUSTOM_HOMEPAGE] = updated.customHomepageUrl
             p[Keys.OMNIBOX_POSITION] = updated.omniboxPosition.name
             p[Keys.AUTO_HIDE_TOOLBAR] = updated.autoHideToolbarOnScroll

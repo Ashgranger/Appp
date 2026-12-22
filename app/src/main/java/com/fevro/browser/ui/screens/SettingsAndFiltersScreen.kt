@@ -152,8 +152,9 @@ fun SettingsAndFiltersScreen(
     onRemoveAllowlistedHost: (String) -> Unit,
     onClearAllAllowlistedHosts: () -> Unit = {},
     onOpenCustomization: () -> Unit,
+    onOpenStartPageCustomization: () -> Unit = onOpenCustomization,
     onOpenDownloads: () -> Unit,
-    onOpenPasswordVault: () -> Unit,
+    onOpenPasswordVault: () -> Unit = {},
     onOpenFeedback: () -> Unit,
     onOpenUserScripts: () -> Unit = {},
     activeUserScriptsCount: Int = 0,
@@ -268,9 +269,9 @@ fun SettingsAndFiltersScreen(
                 onUpdatePreferences = onUpdatePreferences,
                 onOpenLanguageDialog = { showLanguageDialog = true },
                 onOpenCustomization = onOpenCustomization,
+                onOpenStartPageCustomization = onOpenStartPageCustomization,
                 onRequestSetDefaultBrowser = onRequestSetDefaultBrowser,
                 onOpenAddSearchEngineDialog = { showAddEngineDialog = true },
-                onOpenPasswordVault = onOpenPasswordVault,
                 onOpenFeedback = onOpenFeedback,
                 onOpenUserScripts = onOpenUserScripts,
                 activeUserScriptsCount = activeUserScriptsCount,
@@ -284,6 +285,7 @@ fun SettingsAndFiltersScreen(
                 onOpenAddWhitelistDialog = { showAddWhitelistDialog = true },
                 onRequestClearAllData = { showClearAllDataConfirm = true },
                 onOpenDownloads = onOpenDownloads,
+                onOpenPasswordVault = onOpenPasswordVault,
                 onRequestResetSitePermissions = { showResetSitePermsConfirm = true },
                 onRequestResetAllSettings = { showResetAllSettingsConfirm = true },
                 onExportSettingsBackup = { exportSettingsLauncher.launch("fevro-settings-backup.json") },
@@ -764,6 +766,42 @@ fun SettingsAndFiltersScreen(
                                             tint = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
+
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+
+                                    // Start Page Wallpaper & Quick Shortcuts entry
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable(onClick = onOpenStartPageCustomization)
+                                            .padding(vertical = 4.dp)
+                                            .testTag("settings_start_page_customization_shortcut"),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Tune,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Start Page Wallpaper & Shortcuts",
+                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                                            )
+                                            Text(
+                                                text = "${preferences.startPageWallpaper.label} wallpaper • ${preferences.speedDialColumns} columns • ${preferences.shortcutTileShape.label}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Icon(
+                                            imageVector = Icons.Filled.ChevronRight,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1051,8 +1089,8 @@ fun SettingsAndFiltersScreen(
                             )
                         }
 
-                        // Local Encrypted Password Manager
-                        item { SettingsSectionTitle("Local Encrypted Password Manager") }
+                        // Password Manager
+                        item { SettingsSectionTitle("Password Manager") }
                         item {
                             SettingSwitchRow(
                                 title = "Enable Password Manager & Auto-Fill",
@@ -1078,7 +1116,7 @@ fun SettingsAndFiltersScreen(
                             ) {
                                 Icon(Icons.Filled.Key, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(8.dp))
-                                Text("Open Password Vault (${diagnostics.savedPasswordsCount} saved)")
+                                Text("Open Password Manager (${diagnostics.savedPasswordsCount} saved)")
                             }
                         }
 

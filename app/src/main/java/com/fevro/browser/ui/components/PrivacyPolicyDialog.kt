@@ -232,7 +232,7 @@ fun FirstLaunchPrivacyDialog(
                             )
                             PrivacyBulletItem(
                                 title = "Local-First Browsing Data",
-                                body = "Your bookmarks, history, downloads, reading list, and encrypted password vault are stored locally on your device and can be cleared anytime in Settings."
+                                body = "Your bookmarks, history, downloads, reading list, and Password Manager data are stored locally on your device and can be cleared anytime in Settings."
                             )
                             PrivacyBulletItem(
                                 title = "Permissions Only When Needed",
