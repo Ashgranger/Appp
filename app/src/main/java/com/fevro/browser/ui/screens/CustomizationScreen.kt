@@ -568,6 +568,14 @@ fun CustomizationScreen(
                             )
                         }
 
+                        item { SettingsSectionTitle("Start Page Layout") }
+                        item {
+                            StartPageLayoutPickerCard(
+                                selectedStyle = preferences.startPageStyle,
+                                onSelectStyle = { style -> onUpdatePreferences { it.copy(startPageStyle = style) } }
+                            )
+                        }
+
                         item { SettingsSectionTitle("Background Wallpaper") }
                         item {
                             StartPageWallpaperPickerCard(

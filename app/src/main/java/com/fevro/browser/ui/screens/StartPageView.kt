@@ -44,6 +44,7 @@ import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
@@ -91,6 +92,7 @@ import com.fevro.browser.R
 import com.fevro.browser.data.BookmarkEntity
 import com.fevro.browser.data.BrowserPreferencesState
 import com.fevro.browser.data.NewsCardStyle
+import com.fevro.browser.data.StartPageStyle
 import com.fevro.browser.data.StartPageWallpaper
 import com.fevro.browser.engine.NewsArticle
 import com.fevro.browser.engine.NewsCategory
@@ -120,6 +122,7 @@ fun StartPageView(
     isLoadingNews: Boolean,
     newsError: String?,
     onOpenOmnibox: () -> Unit,
+    onOpenQrScanner: () -> Unit = {},
     onVoiceSearch: () -> Unit = {},
     onNavigateUrl: (String) -> Unit,
     onOpenInNewTab: (url: String, incognito: Boolean) -> Unit,
@@ -220,6 +223,44 @@ fun StartPageView(
         LaunchedEffect(scrollPosition) {
             onScrollPositionChanged(scrollPosition.first, scrollPosition.second)
         }
+        if (preferences.startPageStyle == StartPageStyle.MODERN) {
+            ModernStartPageContent(
+                listState = listState,
+                topStatusInset = topStatusInset,
+                isDarkTheme = isDarkTheme,
+                hasWallpaper = hasWallpaper,
+                isIncognito = isIncognito,
+                showTopModeBar = showTopModeBar,
+                strings = strings,
+                preferences = preferences,
+                activeSearchEngineName = activeSearchEngineName,
+                clipboardUrl = clipboardUrl,
+                mostVisitedSites = mostVisitedSites,
+                speedDials = speedDials,
+                selectedNewsCategory = selectedNewsCategory,
+                enabledNewsCategories = enabledNewsCategories,
+                newsArticles = newsArticles,
+                isLoadingNews = isLoadingNews,
+                newsError = newsError,
+                isOnline = isOnline,
+                onSwitchMode = onSwitchMode,
+                onOpenSettings = onOpenSettings,
+                onOpenOmnibox = onOpenOmnibox,
+                onOpenQrScanner = onOpenQrScanner,
+                onVoiceSearch = onVoiceSearch,
+                onConsumeClipboardUrl = onConsumeClipboardUrl,
+                onDismissClipboardLocally = { clipboardDismissedLocally = true },
+                onNavigateUrl = onNavigateUrl,
+                onSelectMostVisited = { selectedMostVisited = it },
+                onSelectSpeedDialForEdit = { editingBookmark = it },
+                onAddSpeedDialClick = { showAddDialog = true },
+                onSelectNewsCategory = onSelectNewsCategory,
+                onOpenNewsFeedManager = onOpenNewsFeedManager,
+                onRefreshNews = onRefreshNews,
+                onOpenNetworkSettings = onOpenNetworkSettings,
+                onSelectArticleForMenu = { selectedArticleForMenu = it }
+            )
+        } else {
         LazyColumn(
             state = listState,
             modifier = Modifier
@@ -343,6 +384,19 @@ fun StartPageView(
                             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                             maxLines = 1
                         )
+                        IconButton(
+                            onClick = onOpenQrScanner,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("start_qr_scanner_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.QrCodeScanner,
+                                contentDescription = "Scan QR code",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                         IconButton(
                             onClick = onVoiceSearch,
                             modifier = Modifier
@@ -685,6 +739,7 @@ fun StartPageView(
             item(key = "bottom_breathing_space") {
                 Spacer(Modifier.height(14.dp))
             }
+        }
         }
     }
 

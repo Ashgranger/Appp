@@ -192,6 +192,11 @@ enum class ShortcutTileStyle(val label: String) {
     MINIMAL("Minimal")
 }
 
+enum class StartPageStyle(val label: String, val subtitle: String) {
+    MODERN("Modern (Default)", "Circular quick access, frosted search pill & sleek news card"),
+    CLASSIC("Classic (Backup)", "Original layout with customizable shortcut tile cards")
+}
+
 enum class StartupBehavior(val label: String, val subtitle: String) {
     CONTINUE_LAST("Continue where you left off", "Restore your previous tabs on launch"),
     START_PAGE("Open Start Page", "Begin each launch on a fresh Start Page"),
@@ -240,6 +245,7 @@ data class BrowserPreferencesState(
     val newsMutedKeywords: Set<String> = emptySet(),
     val defaultBrowserPromptDismissed: Boolean = false,
     val dismissedMostVisitedHosts: Set<String> = emptySet(),
+    val startPageStyle: StartPageStyle = StartPageStyle.MODERN,
     val speedDialColumns: Int = 4,
     val shortcutTileShape: ShortcutTileShape = ShortcutTileShape.ROUNDED,
     val shortcutTileStyle: ShortcutTileStyle = ShortcutTileStyle.SURFACE,
@@ -373,6 +379,7 @@ class BrowserPreferencesStore(private val context: Context) {
         val DISMISSED_MOST_VISITED_HOSTS = stringSetPreferencesKey("dismissed_most_visited_hosts")
         val SPEED_DIAL_COLUMNS = intPreferencesKey("speed_dial_columns")
         val SHORTCUT_TILE_SHAPE = stringPreferencesKey("shortcut_tile_shape")
+        val START_PAGE_STYLE = stringPreferencesKey("start_page_style")
         val SHORTCUT_TILE_STYLE = stringPreferencesKey("shortcut_tile_style")
         val SHOW_SHORTCUT_LABELS = booleanPreferencesKey("show_shortcut_labels")
         val CUSTOM_HOMEPAGE = stringPreferencesKey("custom_homepage")
@@ -499,6 +506,7 @@ class BrowserPreferencesStore(private val context: Context) {
         dismissedMostVisitedHosts = p[Keys.DISMISSED_MOST_VISITED_HOSTS] ?: emptySet(),
         speedDialColumns = (p[Keys.SPEED_DIAL_COLUMNS] ?: 4).coerceIn(3, 5),
         shortcutTileShape = p[Keys.SHORTCUT_TILE_SHAPE]?.let { runCatching { ShortcutTileShape.valueOf(it) }.getOrNull() } ?: ShortcutTileShape.ROUNDED,
+        startPageStyle = p[Keys.START_PAGE_STYLE]?.let { runCatching { StartPageStyle.valueOf(it) }.getOrNull() } ?: StartPageStyle.MODERN,
         shortcutTileStyle = p[Keys.SHORTCUT_TILE_STYLE]?.let { runCatching { ShortcutTileStyle.valueOf(it) }.getOrNull() } ?: ShortcutTileStyle.SURFACE,
         showShortcutLabels = p[Keys.SHOW_SHORTCUT_LABELS] ?: true,
         customHomepageUrl = p[Keys.CUSTOM_HOMEPAGE] ?: "",
@@ -631,6 +639,7 @@ class BrowserPreferencesStore(private val context: Context) {
             p[Keys.DISMISSED_MOST_VISITED_HOSTS] = updated.dismissedMostVisitedHosts
             p[Keys.SPEED_DIAL_COLUMNS] = updated.speedDialColumns.coerceIn(3, 5)
             p[Keys.SHORTCUT_TILE_SHAPE] = updated.shortcutTileShape.name
+            p[Keys.START_PAGE_STYLE] = updated.startPageStyle.name
             p[Keys.SHORTCUT_TILE_STYLE] = updated.shortcutTileStyle.name
             p[Keys.SHOW_SHORTCUT_LABELS] = updated.showShortcutLabels
             p[Keys.CUSTOM_HOMEPAGE] = updated.customHomepageUrl

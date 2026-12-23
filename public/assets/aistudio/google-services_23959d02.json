@@ -1,0 +1,48 @@
+{
+  "project_info": {
+    "project_number": "841486440843",
+    "firebase_url": "https://gen-lang-client-0651876307-default-rtdb.firebaseio.com",
+    "project_id": "gen-lang-client-0651876307",
+    "storage_bucket": "gen-lang-client-0651876307.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:841486440843:android:63fcc79e8d44f5aa43b78e",
+        "android_client_info": {
+          "package_name": "com.fevro.browser"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "841486440843-12vpgth5pbujmp02jit5ig2d0r9t8llq.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.fevro.browser",
+            "certificate_hash": "331abbb6be45ff48c4a9ebe29c0cfaf2bed0d811"
+          }
+        },
+        {
+          "client_id": "841486440843-9a3bsa0hjkbq7t0nj78ntinkb9j5vvfu.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBRM5plxFEuBqIV-8HsSO6wO9nR0rgOL5I"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "841486440843-9a3bsa0hjkbq7t0nj78ntinkb9j5vvfu.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

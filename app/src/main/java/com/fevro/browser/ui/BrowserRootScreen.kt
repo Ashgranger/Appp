@@ -148,6 +148,7 @@ import com.fevro.browser.ui.screens.OfflineBrowsingScreen
 import com.fevro.browser.ui.screens.OnboardingScreen
 import com.fevro.browser.ui.screens.PageMediaScreen
 import com.fevro.browser.ui.screens.PasswordVaultScreen
+import com.fevro.browser.ui.screens.QrScannerScreen
 import com.fevro.browser.ui.screens.SiteNotesScreen
 import com.fevro.browser.ui.screens.ReaderViewOverlay
 import com.fevro.browser.ui.screens.ReadingListScreen
@@ -495,6 +496,7 @@ fun BrowserRootScreen(
         ActiveOverlay.PAGE_MEDIA -> "page_media"
         ActiveOverlay.COMMAND_PALETTE -> "command_palette"
         ActiveOverlay.SITE_NOTES -> "site_notes"
+        ActiveOverlay.QR_SCANNER -> "qr_scanner"
     }
     LaunchedEffect(currentScreenName) {
         viewModel.recordScreenView(currentScreenName)
@@ -888,6 +890,7 @@ fun BrowserRootScreen(
                                 isLoadingNews = state.isLoadingNews,
                                 newsError = state.newsError,
                                 onOpenOmnibox = { viewModel.openOmnibox() },
+                                onOpenQrScanner = { viewModel.setOverlay(ActiveOverlay.QR_SCANNER) },
                                 onVoiceSearch = { launchVoiceSearch() },
                                 onNavigateUrl = { viewModel.navigateActiveTab(it) },
                                 onOpenInNewTab = { url, incognito ->
@@ -1865,6 +1868,15 @@ fun BrowserRootScreen(
                     onDeleteNote = { host -> viewModel.deleteSiteNote(host) },
                     onShareText = { text -> shareUrl(text, "Site Notes") },
                     onCopiedMessage = { viewModel.showMessage(it) },
+                    onClose = { viewModel.setOverlay(ActiveOverlay.NONE) }
+                )
+            }
+            ActiveOverlay.QR_SCANNER -> {
+                QrScannerScreen(
+                    onOpenUrl = { url -> viewModel.navigateActiveTab(url) },
+                    onSearchText = { text -> viewModel.navigateActiveTab(text) },
+                    onCopyText = { text -> clipboard.setText(AnnotatedString(text)) },
+                    onShowMessage = { msg -> viewModel.showMessage(msg) },
                     onClose = { viewModel.setOverlay(ActiveOverlay.NONE) }
                 )
             }

@@ -350,7 +350,8 @@ enum class ActiveOverlay {
     SETTINGS,
     SITE_TRACKER_INSPECTOR,
     CRASH_REPORTS,
-    NEWS_FEED_MANAGER
+    NEWS_FEED_MANAGER,
+    QR_SCANNER
 }
 
 enum class ActiveBottomSheet {

@@ -279,24 +279,10 @@ fun FavoriteSiteIcon(
                     contentDescription = "$title icon",
                     contentScale = ContentScale.Fit,
                     loading = {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(identity.startColor.copy(alpha = 0.18f), shape)
-                        ) {
-                            FallbackSiteGlyph(identity = identity, initial = initial, iconSize = size)
-                        }
+                        FallbackSiteGlyph(identity = identity, initial = initial, iconSize = size)
                     },
                     error = {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(identity.startColor.copy(alpha = 0.18f), shape)
-                        ) {
-                            FallbackSiteGlyph(identity = identity, initial = initial, iconSize = size)
-                        }
+                        FallbackSiteGlyph(identity = identity, initial = initial, iconSize = size)
                     },
                     success = { state ->
                         Image(
@@ -311,14 +297,7 @@ fun FavoriteSiteIcon(
                     modifier = Modifier.fillMaxSize()
                 )
             } else {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(identity.startColor.copy(alpha = 0.18f), shape)
-                ) {
-                    FallbackSiteGlyph(identity = identity, initial = initial, iconSize = size)
-                }
+                FallbackSiteGlyph(identity = identity, initial = initial, iconSize = size)
             }
         }
         return

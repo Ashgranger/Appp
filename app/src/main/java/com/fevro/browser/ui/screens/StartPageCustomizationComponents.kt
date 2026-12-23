@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -63,7 +64,9 @@ import com.fevro.browser.data.BookmarkEntity
 import com.fevro.browser.data.BrowserPreferencesState
 import com.fevro.browser.data.ShortcutTileShape
 import com.fevro.browser.data.ShortcutTileStyle
+import com.fevro.browser.data.StartPageStyle
 import com.fevro.browser.data.StartPageWallpaper
+import com.fevro.browser.ui.components.CircularBrandSiteIcon
 import com.fevro.browser.ui.components.FavoriteSiteIcon
 import com.fevro.browser.ui.theme.LocalIsDarkTheme
 import com.fevro.browser.ui.theme.MonoCodeStyle
@@ -160,7 +163,7 @@ internal fun StartPageLivePreviewCard(
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    text = "${preferences.startPageWallpaper.label} • ${preferences.shortcutTileShape.label}",
+                    text = "${if (preferences.startPageStyle == StartPageStyle.MODERN) "Modern" else "Classic"} • ${preferences.startPageWallpaper.label}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -211,7 +214,14 @@ internal fun StartPageLivePreviewCard(
                                 Text(
                                     text = "Search or enter URL",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Icon(
+                                    imageVector = Icons.Rounded.QrCodeScanner,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(14.dp)
                                 )
                             }
                         }
@@ -227,19 +237,28 @@ internal fun StartPageLivePreviewCard(
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                         verticalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
-                                        Surface(
-                                            shape = tileShape,
-                                            color = tileBg,
-                                            border = tileBorder,
-                                            modifier = Modifier.size(36.dp)
-                                        ) {
-                                            Box(contentAlignment = Alignment.Center) {
-                                                FavoriteSiteIcon(
-                                                    title = title,
-                                                    url = url,
-                                                    size = 18.dp,
-                                                    showOuterBubble = false
-                                                )
+                                        if (preferences.startPageStyle == StartPageStyle.MODERN) {
+                                            CircularBrandSiteIcon(
+                                                title = title,
+                                                url = url,
+                                                size = 32.dp,
+                                                isDarkTheme = isDark
+                                            )
+                                        } else {
+                                            Surface(
+                                                shape = tileShape,
+                                                color = tileBg,
+                                                border = tileBorder,
+                                                modifier = Modifier.size(36.dp)
+                                            ) {
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    FavoriteSiteIcon(
+                                                        title = title,
+                                                        url = url,
+                                                        size = 18.dp,
+                                                        showOuterBubble = false
+                                                    )
+                                                }
                                             }
                                         }
                                         if (preferences.showShortcutLabels) {
@@ -258,6 +277,92 @@ internal fun StartPageLivePreviewCard(
                                         }
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun StartPageLayoutPickerCard(
+    selectedStyle: StartPageStyle,
+    onSelectStyle: (StartPageStyle) -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            StartPageStyle.entries.forEach { style ->
+                val selected = selectedStyle == style
+                Surface(
+                    onClick = { onSelectStyle(style) },
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (selected) {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                    },
+                    border = BorderStroke(
+                        width = if (selected) 1.5.dp else 0.75.dp,
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                        }
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("start_page_style_${style.name.lowercase()}")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = style.label,
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                }
+                            )
+                            Text(
+                                text = style.subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (selected) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(24.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primary)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = "Selected",
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(15.dp)
+                                )
                             }
                         }
                     }

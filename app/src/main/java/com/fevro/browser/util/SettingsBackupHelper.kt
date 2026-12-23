@@ -15,6 +15,7 @@ import com.fevro.browser.data.ReaderPaperTheme
 import com.fevro.browser.data.SecureDnsProvider
 import com.fevro.browser.data.ShortcutTileShape
 import com.fevro.browser.data.ShortcutTileStyle
+import com.fevro.browser.data.StartPageStyle
 import com.fevro.browser.data.StartPageWallpaper
 import com.fevro.browser.data.StartupBehavior
 import com.fevro.browser.data.TabAutoArchivePeriod
@@ -63,6 +64,7 @@ object SettingsBackupHelper {
                 put("newsMutedSources", JSONArray(prefs.newsMutedSources.toList()))
                 put("newsMutedKeywords", JSONArray(prefs.newsMutedKeywords.toList()))
                 put("speedDialColumns", prefs.speedDialColumns)
+                put("startPageStyle", prefs.startPageStyle.name)
                 put("shortcutTileShape", prefs.shortcutTileShape.name)
                 put("shortcutTileStyle", prefs.shortcutTileStyle.name)
                 put("showShortcutLabels", prefs.showShortcutLabels)
@@ -215,6 +217,7 @@ object SettingsBackupHelper {
             newsMutedSources = optStringSet("newsMutedSources", current.newsMutedSources),
             newsMutedKeywords = optStringSet("newsMutedKeywords", current.newsMutedKeywords),
             speedDialColumns = obj.optInt("speedDialColumns", current.speedDialColumns).coerceIn(3, 5),
+            startPageStyle = optEnum("startPageStyle", current.startPageStyle, StartPageStyle::valueOf),
             shortcutTileShape = optEnum("shortcutTileShape", current.shortcutTileShape, ShortcutTileShape::valueOf),
             shortcutTileStyle = optEnum("shortcutTileStyle", current.shortcutTileStyle, ShortcutTileStyle::valueOf),
             showShortcutLabels = obj.optBoolean("showShortcutLabels", current.showShortcutLabels),

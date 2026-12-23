@@ -168,6 +168,15 @@ internal fun buildSearchableSettings(
             onClick = onOpenCustomization
         ),
         SettingsSearchResult.Action(
+            id = "start_page_layout",
+            title = "Start Page Layout (Modern / Classic)",
+            subtitle = preferences.startPageStyle.label,
+            section = SettingsSection.GENERAL,
+            keywords = "start page layout ui modern classic backup switch theme redesign quick access",
+            badgeText = preferences.startPageStyle.label.substringBefore(" "),
+            onClick = onOpenStartPageCustomization
+        ),
+        SettingsSearchResult.Action(
             id = "start_page_wallpaper",
             title = "Start Page Background Wallpaper",
             subtitle = "${preferences.startPageWallpaper.label} • Dim ${preferences.wallpaperDimAmount}% • Blur ${preferences.wallpaperBlurAmount}",
