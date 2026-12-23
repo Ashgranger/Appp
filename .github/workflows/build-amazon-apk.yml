@@ -182,13 +182,16 @@ jobs:
           AAPT2_BIN=$(find "$ANDROID_HOME/build-tools" -name aapt2 2>/dev/null | sort -V | tail -n 1 || true)
           APK_CHECK="skipped (aapt2 not found)"
           if [ -n "$AAPT2_BIN" ] && [ -x "$AAPT2_BIN" ]; then
-            APK_DUMP=$("$AAPT2_BIN" dump resources release-output/fevro-browser-release.apk 2>/dev/null || true)
+            APK_DUMP_FILE="/tmp/fevro-apk-resources.txt"
+            "$AAPT2_BIN" dump resources release-output/fevro-browser-release.apk > "$APK_DUMP_FILE" 2>/dev/null || true
             for KEY in google_app_id google_api_key project_id gcm_defaultSenderId; do
-              if ! printf '%s' "$APK_DUMP" | grep -q "string/$KEY"; then
+              if ! grep -Fq "string/$KEY" "$APK_DUMP_FILE"; then
                 echo "::error::Final fevro-browser-release.apk is missing string/$KEY!"
+                rm -f "$APK_DUMP_FILE"
                 exit 1
               fi
             done
+            rm -f "$APK_DUMP_FILE"
             APK_CHECK="PASSED (google_app_id, google_api_key, project_id, gcm_defaultSenderId confirmed inside APK)"
           fi
           {
