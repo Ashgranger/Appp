@@ -537,8 +537,6 @@ fun BrowserToolsSheet(
                 SheetMenuRow(
                     icon = Icons.Filled.MenuBook,
                     label = strings.readingList,
-                    subtitle = if (unreadReadingListCount > 0) "$unreadReadingListCount" else null,
-                    badgeCount = unreadReadingListCount,
                     tag = "menu_reading_list",
                     onClick = onOpenReadingList
                 )
@@ -546,7 +544,6 @@ fun BrowserToolsSheet(
                 SheetMenuRow(
                     icon = Icons.Filled.Key,
                     label = strings.passwordVault,
-                    subtitle = if (savedPasswordCount > 0) "$savedPasswordCount" else null,
                     tag = "menu_password_vault",
                     onClick = onOpenPasswords
                 )
