@@ -127,6 +127,34 @@ jobs:
             echo "KEY_PASSWORD=$GENERATED_PASS" >> "$GITHUB_ENV"
           fi
 
+      - name: Ensure Firebase google-services.json is present
+        shell: bash
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          if [ ! -f app/google-services.json ]; then
+            if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+              echo "Restoring app/google-services.json from GOOGLE_SERVICES_JSON secret..."
+              printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+            elif [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
+              echo "Restoring app/google-services.json from GOOGLE_SERVICES_JSON_BASE64 secret..."
+              printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '[:space:]' | base64 -d > app/google-services.json
+            else
+              echo "::error::app/google-services.json is missing! Either upload google-services.json into the app/ folder in GitHub OR add it as a repository secret named GOOGLE_SERVICES_JSON (raw JSON) or GOOGLE_SERVICES_JSON_BASE64."
+              exit 1
+            fi
+          fi
+          if ! grep -q '"package_name"[[:space:]]*:[[:space:]]*"com.fevro.browser"' app/google-services.json; then
+            echo "::error::app/google-services.json does not contain package_name com.fevro.browser!"
+            exit 1
+          fi
+          if ! grep -q '"mobilesdk_app_id"' app/google-services.json; then
+            echo "::error::app/google-services.json is invalid (missing mobilesdk_app_id)."
+            exit 1
+          fi
+          echo "Verified app/google-services.json for com.fevro.browser."
+
       - name: Build Fevro Browser Release AAB and APK
         shell: bash
         run: gradle :app:bundleRelease :app:assembleRelease --no-daemon --stacktrace
@@ -141,8 +169,31 @@ jobs:
           BC_FILE="app/build/generated/source/buildConfig/release/com/fevro/browser/BuildConfig.java"
           MANIFEST_FILE="app/build/intermediates/merged_manifest/release/processReleaseMainManifest/AndroidManifest.xml"
           GS_VALUES="app/build/generated/res/processReleaseGoogleServices/values/values.xml"
+          if [ ! -f "$GS_VALUES" ]; then
+            echo "::error::Missing $GS_VALUES — google-services plugin did not run!"
+            exit 1
+          fi
+          for KEY in google_app_id google_api_key project_id gcm_defaultSenderId; do
+            if ! grep -q "name=\"$KEY\"" "$GS_VALUES"; then
+              echo "::error::Release build is missing required Firebase resource '$KEY'!"
+              exit 1
+            fi
+          done
+          AAPT2_BIN=$(find "$ANDROID_HOME/build-tools" -name aapt2 2>/dev/null | sort -V | tail -n 1 || true)
+          APK_CHECK="skipped (aapt2 not found)"
+          if [ -n "$AAPT2_BIN" ] && [ -x "$AAPT2_BIN" ]; then
+            APK_DUMP=$("$AAPT2_BIN" dump resources release-output/fevro-browser-release.apk 2>/dev/null || true)
+            for KEY in google_app_id google_api_key project_id gcm_defaultSenderId; do
+              if ! printf '%s' "$APK_DUMP" | grep -q "string/$KEY"; then
+                echo "::error::Final fevro-browser-release.apk is missing string/$KEY!"
+                exit 1
+              fi
+            done
+            APK_CHECK="PASSED (google_app_id, google_api_key, project_id, gcm_defaultSenderId confirmed inside APK)"
+          fi
           {
             echo "### Main Release Build Firebase Verification (\`fevro-browser-release.apk\` / \`.aab\`)"
+            echo "- APK resource check: **$APK_CHECK**"
             echo "- \`FIREBASE_ANALYTICS_ENABLED\`: $(grep 'FIREBASE_ANALYTICS_ENABLED' "$BC_FILE" | tr -d ' ' || echo 'missing')"
             echo "- \`APPGALLERY_EDITION\`: $(grep 'APPGALLERY_EDITION' "$BC_FILE" | tr -d ' ' || echo 'missing')"
             echo "- \`CHINA_MAINLAND_EDITION\`: $(grep 'CHINA_MAINLAND_EDITION' "$BC_FILE" | tr -d ' ' || echo 'missing')"

@@ -16,8 +16,8 @@ android {
     applicationId = "com.fevro.browser"
     minSdk = 24
     targetSdk = 36
-    versionCode = 7
-    versionName = "1.5.1"
+    versionCode = 8
+    versionName = "1.5.2"
 
     val appGalleryEdition =
       providers.gradleProperty("appGalleryEdition").orNull.equals("true", ignoreCase = true)
@@ -114,7 +114,7 @@ secrets {
   ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
 }
 
-googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
+googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.ERROR }
 
 // Some unused dependencies are commented out below instead of being removed.
 // This makes it easy to add them back in the future if needed.
