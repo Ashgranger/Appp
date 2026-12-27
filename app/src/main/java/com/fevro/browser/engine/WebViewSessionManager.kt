@@ -72,6 +72,7 @@ import com.fevro.browser.viewmodel.PendingFileChooserRequest
 import com.fevro.browser.viewmodel.PendingSitePermissionPrompt
 import com.fevro.browser.viewmodel.PendingWebDialog
 import com.fevro.browser.viewmodel.SitePermissionKind
+import com.fevro.browser.viewmodel.PendingExternalAppPrompt
 import com.fevro.browser.viewmodel.TabHistoryEntry
 import org.json.JSONObject
 import java.security.SecureRandom
@@ -107,6 +108,8 @@ interface WebViewSessionListener {
     fun onFullscreenShow(view: View, callback: WebChromeClient.CustomViewCallback)
     fun onFullscreenHide()
     fun onOpenNewTabUrl(url: String, isIncognito: Boolean)
+    fun onExternalAppPromptRequested(prompt: PendingExternalAppPrompt) {}
+    fun onExternalAppUnavailable(tabId: String, scheme: String) {}
     fun onLoginFormDetected(tabId: String, pageUrl: String)
     fun onLoginCredentialsCaptured(tabId: String, originUrl: String, username: String, password: String)
     fun onReaderEligibilityDetected(tabId: String, eligible: Boolean)
@@ -162,6 +165,8 @@ class WebViewSessionManager(
     private val hostDesktopOverrideTabs = ConcurrentHashMap.newKeySet<String>()
     private val pendingSafeBrowsingResponses = ConcurrentHashMap<String, SafeBrowsingResponse>()
     private val bypassedSafeBrowsingUrls = ConcurrentHashMap.newKeySet<String>()
+    private val bypassedHttpsUpgradeHosts = ConcurrentHashMap.newKeySet<String>()
+    private val httpsUpgradedHostsByTab = ConcurrentHashMap<String, String>()
     private val pendingWebPermissionRequests = ConcurrentHashMap<String, Triple<String, PermissionRequest, Array<String>>>()
     private val pendingGeolocationCallbacks = ConcurrentHashMap<String, Triple<String, String, GeolocationPermissions.Callback>>()
     private val pendingFilePathCallbacks = ConcurrentHashMap<String, Pair<String, ValueCallback<Array<Uri>>>>()
@@ -596,6 +601,52 @@ class WebViewSessionManager(
         }
     }
 
+    fun wasTabHttpsUpgraded(tabId: String, url: String): Boolean {
+        val upgradedHost = httpsUpgradedHostsByTab[tabId] ?: return false
+        val host = SwiftShieldEngine.normalizeHost(url)
+        return host.isNotBlank() && host == upgradedHost && host !in bypassedHttpsUpgradeHosts
+    }
+
+    fun loadUrlOverHttpFallback(
+        tabId: String,
+        url: String,
+        isIncognito: Boolean,
+        isDesktopMode: Boolean,
+        textZoomPercent: Int
+    ): String? {
+        val httpUrl = BrowserEngineGuards.buildHttpFallbackUrl(url) ?: return null
+        val host = SwiftShieldEngine.normalizeHost(httpUrl)
+        if (host.isNotBlank()) {
+            bypassedHttpsUpgradeHosts.add(host)
+        }
+        httpsUpgradedHostsByTab.remove(tabId)
+        loadUrl(
+            tabId = tabId,
+            url = httpUrl,
+            isIncognito = isIncognito,
+            isDesktopMode = isDesktopMode,
+            textZoomPercent = textZoomPercent
+        )
+        return httpUrl
+    }
+
+    private fun maybeUpgradeToHttps(tabId: String?, rawUrl: String): String {
+        val host = SwiftShieldEngine.normalizeHost(rawUrl)
+        if (host.isNotBlank() && host in bypassedHttpsUpgradeHosts) {
+            if (tabId != null) httpsUpgradedHostsByTab.remove(tabId)
+            return rawUrl.trim()
+        }
+        val upgraded = BrowserEngineGuards.upgradeToHttpsIfEligible(rawUrl, currentPrefs.httpsOnlyMode)
+        if (tabId != null) {
+            if (upgraded != rawUrl.trim() && host.isNotBlank()) {
+                httpsUpgradedHostsByTab[tabId] = host
+            } else {
+                httpsUpgradedHostsByTab.remove(tabId)
+            }
+        }
+        return upgraded
+    }
+
     fun resolvePendingSitePermission(promptId: String, allow: Boolean) {
         val webEntry = pendingWebPermissionRequests.entries.firstOrNull { it.value.first == promptId }
         if (webEntry != null) {
@@ -920,7 +971,7 @@ class WebViewSessionManager(
         val webView = getOrCreateWebView(tabId, isIncognito, isDesktopMode, textZoomPercent)
 
         // Apply HTTPS-First upgrade, Desktop subdomain rewrite, and tracking-parameter cleanup consistently on direct loads
-        var targetUrl = BrowserEngineGuards.upgradeToHttpsIfEligible(trimmed, currentPrefs.httpsOnlyMode)
+        var targetUrl = maybeUpgradeToHttps(tabId, trimmed)
         if (isDesktopMode) {
             targetUrl = BrowserEngineGuards.rewriteUrlForDesktopMode(targetUrl, desktopEnabled = true)
         }
@@ -1780,6 +1831,57 @@ class WebViewSessionManager(
         }
     }
 
+    fun getCookiesForSite(urlOrHost: String): List<com.fevro.browser.viewmodel.SiteCookieEntry> {
+        val host = SwiftShieldEngine.normalizeHost(urlOrHost)
+        if (host.isBlank()) return emptyList()
+        val cm = runCatching { CookieManager.getInstance() }.getOrNull() ?: return emptyList()
+        val origins = linkedSetOf(
+            "https://$host",
+            "https://www.$host",
+            "http://$host"
+        )
+        val merged = linkedMapOf<String, String>()
+        origins.forEach { origin ->
+            val raw = runCatching { cm.getCookie(origin) }.getOrNull()
+            parseCookieHeader(raw).forEach { entry ->
+                merged.putIfAbsent(entry.name, entry.value)
+            }
+        }
+        return merged.entries
+            .map { (name, value) -> com.fevro.browser.viewmodel.SiteCookieEntry(name = name, value = value) }
+            .sortedBy { it.name.lowercase(java.util.Locale.US) }
+    }
+
+    fun deleteCookieForSite(urlOrHost: String, cookieName: String) {
+        val host = SwiftShieldEngine.normalizeHost(urlOrHost)
+        val cleanName = cookieName.trim()
+        if (host.isBlank() || cleanName.isEmpty()) return
+        val cm = runCatching { CookieManager.getInstance() }.getOrNull() ?: return
+        val baseHost = host.removePrefix("www.")
+        val hosts = linkedSetOf(host, baseHost, "www.$baseHost")
+        val origins = hosts.flatMap { listOf("https://$it", "http://$it") }
+        runCatching {
+            origins.forEach { origin ->
+                cm.setCookie(origin, "$cleanName=; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/")
+                hosts.forEach { h ->
+                    cm.setCookie(origin, "$cleanName=; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Domain=$h; Path=/")
+                    cm.setCookie(origin, "$cleanName=; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Domain=.$h; Path=/")
+                }
+            }
+            cm.flush()
+        }
+    }
+
+    fun clearCookiesForSite(urlOrHost: String) {
+        val host = SwiftShieldEngine.normalizeHost(urlOrHost)
+        if (host.isBlank()) return
+        val cm = runCatching { CookieManager.getInstance() }.getOrNull() ?: return
+        val baseHost = host.removePrefix("www.")
+        val hosts = linkedSetOf(host, baseHost, "www.$baseHost")
+        val origins = hosts.flatMap { listOf("https://$it", "http://$it") }
+        expireCookiesForOrigins(cm, origins, hosts)
+    }
+
     fun readSelectedText(tabId: String, onResult: (String) -> Unit) {
         val wv = pool[tabId] ?: run { onResult(""); return }
         wv.evaluateJavascript("(function(){return window.getSelection?window.getSelection().toString():'';})()") { raw ->
@@ -2389,17 +2491,16 @@ class WebViewSessionManager(
                                 mainHandler.removeCallbacks(cleanup)
                                 if (destScheme == "http" || destScheme == "https") {
                                     handleNewWindowUrl(tabId, destUrl, pageHost, blockPopups, isIncognito)
-                                } else if (currentPrefs.openLinksInExternalApps &&
-                                    BrowserEngineGuards.isAllowedExternalAppScheme(destScheme)
-                                ) {
-                                    runCatching {
-                                        val externalIntent = Intent(Intent.ACTION_VIEW, destUri).apply {
-                                            addCategory(Intent.CATEGORY_BROWSABLE)
-                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                            clipData = null
-                                        }
-                                        context.startActivity(externalIntent)
-                                    }
+                                } else {
+                                    handleExternalNavigation(
+                                        tabId = tabId,
+                                        view = pool[tabId],
+                                        uri = destUri,
+                                        rawUrl = destUrl,
+                                        scheme = destScheme,
+                                        hasGesture = req?.hasGesture() ?: true,
+                                        pageHost = pageHost
+                                    )
                                 }
                                 mainHandler.post { runCatching { v?.destroy() } }
                             }
@@ -2656,86 +2757,15 @@ class WebViewSessionManager(
                     return true
                 }
                 if (scheme != "http" && scheme != "https") {
-                    // Require an explicit user tap gesture before launching external apps (prevents silent drive-by intent hijacks)
-                    if (currentPrefs.openLinksInExternalApps &&
-                        request.hasGesture() &&
-                        BrowserEngineGuards.isAllowedExternalAppScheme(scheme)
-                    ) {
-                        var fallbackUrl: String? = null
-                        val launched = runCatching {
-                            val externalIntent = if (scheme == "intent") {
-                                val parsed = Intent.parseUri(rawUrl, Intent.URI_INTENT_SCHEME)
-                                fallbackUrl = parsed.getStringExtra("browser_fallback_url")
-                                // Only allow browsable VIEW intents targeting external apps (never self or internal components)
-                                if (parsed.action != null && parsed.action != Intent.ACTION_VIEW) {
-                                    return@runCatching false
-                                }
-                                val embeddedScheme = parsed.data?.scheme?.lowercase().orEmpty()
-                                if (embeddedScheme.isNotEmpty() && BrowserEngineGuards.isBlockedNavigationScheme(embeddedScheme)) {
-                                    return@runCatching false
-                                }
-                                if (parsed.`package`?.equals(context.packageName, ignoreCase = true) == true) {
-                                    return@runCatching false
-                                }
-                                parsed.apply {
-                                    action = Intent.ACTION_VIEW
-                                    addCategory(Intent.CATEGORY_BROWSABLE)
-                                    component = null
-                                    selector = null
-                                    clipData = null
-                                    flags = flags and (
-                                        Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                                            Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
-                                            Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
-                                            Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
-                                        ).inv()
-                                }
-                            } else {
-                                Intent(Intent.ACTION_VIEW, uri).apply {
-                                    addCategory(Intent.CATEGORY_BROWSABLE)
-                                    clipData = null
-                                }
-                            }
-                            externalIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            context.startActivity(externalIntent)
-                            true
-                        }.getOrDefault(false)
-
-                        // Safely fall back to browser_fallback_url if external app is not installed
-                        val safeFallback = fallbackUrl?.trim()
-                        if (!launched && !safeFallback.isNullOrBlank() &&
-                            (safeFallback.startsWith("http://", true) || safeFallback.startsWith("https://", true))
-                        ) {
-                            val pageHost = currentHostByTab[tabId]
-                            val popupOverride = pageHost?.let { sitePermissionsByHost[it]?.popupsPolicy }
-                            if (popupOverride != SitePermissionPolicy.ALLOW &&
-                                shieldEngine.isPopupOrAdRedirect(safeFallback, pageHost)
-                            ) {
-                                listener.onPopupOrRedirectBlocked(tabId, safeFallback)
-                            } else {
-                                val upgradedFallback = BrowserEngineGuards.upgradeToHttpsIfEligible(
-                                    safeFallback,
-                                    currentPrefs.httpsOnlyMode
-                                )
-                                val sanitizedFallback = shieldEngine.sanitizeTrackingParameters(upgradedFallback)
-                                if (sanitizedFallback.strippedCount > 0) {
-                                    listener.onTrackingParamsStripped(tabId, sanitizedFallback.strippedCount)
-                                }
-                                val finalFallback = sanitizedFallback.cleanUrl
-                                val threat = if (currentPrefs.safeBrowsingWarningsEnabled && finalFallback !in bypassedSafeBrowsingUrls) {
-                                    SafeBrowsingGuard.evaluateUrl(finalFallback)
-                                } else {
-                                    null
-                                }
-                                if (threat != null) {
-                                    listener.onSafeBrowsingThreat(tabId, threat)
-                                } else {
-                                    val isDesk = (view?.getTag(DESKTOP_TAG_KEY) as? Boolean) ?: false
-                                    view?.loadUrl(finalFallback, buildPrivacyRequestHeaders(isDesktopMode = isDesk))
-                                }
-                            }
-                        }
-                    }
+                    handleExternalNavigation(
+                        tabId = tabId,
+                        view = view,
+                        uri = uri,
+                        rawUrl = rawUrl,
+                        scheme = scheme,
+                        hasGesture = request.hasGesture(),
+                        pageHost = currentHostByTab[tabId]
+                    )
                     return true
                 }
 
@@ -2766,8 +2796,8 @@ class WebViewSessionManager(
                         return true
                     }
 
-                    // Upgrade public HTTP -> HTTPS when HTTPS-First is enabled (preserve local LAN/router IPs)
-                    var nextUrl = BrowserEngineGuards.upgradeToHttpsIfEligible(rawUrl, currentPrefs.httpsOnlyMode)
+                    // Upgrade public HTTP -> HTTPS when HTTPS-First is enabled (preserve local LAN/router IPs & per-host session bypasses)
+                    var nextUrl = maybeUpgradeToHttps(tabId, rawUrl)
 
                     // Prevent sites from silently bouncing Desktop Mode back to mobile subdomains (with loop guard)
                     if (isDesktopMode && BrowserEngineGuards.isMobileSubdomainHost(destHost)) {
@@ -3140,12 +3170,175 @@ class WebViewSessionManager(
                 return
             }
         }
-        val upgraded = BrowserEngineGuards.upgradeToHttpsIfEligible(targetUrl, currentPrefs.httpsOnlyMode)
+        val upgraded = maybeUpgradeToHttps(null, targetUrl)
         val sanitized = shieldEngine.sanitizeTrackingParameters(upgraded)
         if (sanitized.strippedCount > 0) {
             listener.onTrackingParamsStripped(tabId, sanitized.strippedCount)
         }
         listener.onOpenNewTabUrl(sanitized.cleanUrl, isIncognito)
+    }
+
+    private fun buildSafeExternalIntent(
+        rawUrl: String,
+        uri: Uri,
+        scheme: String
+    ): Pair<Intent?, String?> {
+        var fallbackUrl: String? = null
+        val intent = runCatching {
+            val built = if (scheme == "intent") {
+                val parsed = Intent.parseUri(rawUrl, Intent.URI_INTENT_SCHEME)
+                fallbackUrl = BrowserEngineGuards.sanitizeExternalFallbackUrl(
+                    parsed.getStringExtra("browser_fallback_url")
+                )
+                if (parsed.action != null && parsed.action != Intent.ACTION_VIEW) {
+                    return@runCatching null
+                }
+                val embeddedScheme = parsed.data?.scheme?.lowercase().orEmpty()
+                if (embeddedScheme.isNotEmpty() && BrowserEngineGuards.isBlockedNavigationScheme(embeddedScheme)) {
+                    return@runCatching null
+                }
+                if (parsed.`package`?.equals(context.packageName, ignoreCase = true) == true) {
+                    return@runCatching null
+                }
+                parsed.apply {
+                    action = Intent.ACTION_VIEW
+                    addCategory(Intent.CATEGORY_BROWSABLE)
+                    component = null
+                    selector = null
+                    clipData = null
+                    flags = flags and (
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                            Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                            Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+                            Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+                        ).inv()
+                }
+            } else {
+                Intent(Intent.ACTION_VIEW, uri).apply {
+                    addCategory(Intent.CATEGORY_BROWSABLE)
+                    clipData = null
+                }
+            }
+            built.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            built
+        }.getOrNull()
+        return intent to fallbackUrl
+    }
+
+    private fun handleExternalNavigation(
+        tabId: String,
+        view: WebView?,
+        uri: Uri?,
+        rawUrl: String,
+        scheme: String,
+        hasGesture: Boolean,
+        pageHost: String?
+    ) {
+        if (uri == null || BrowserEngineGuards.isBlockedNavigationScheme(scheme)) return
+        if (!hasGesture) return
+        if (!BrowserEngineGuards.isAllowedExternalAppScheme(scheme)) {
+            listener.onExternalAppUnavailable(tabId, scheme)
+            return
+        }
+        val (safeIntent, fallbackUrl) = buildSafeExternalIntent(rawUrl, uri, scheme)
+        if (safeIntent == null) {
+            if (!fallbackUrl.isNullOrBlank()) {
+                loadExternalFallbackInternally(tabId, view, fallbackUrl, pageHost)
+            } else {
+                listener.onExternalAppUnavailable(tabId, scheme)
+            }
+            return
+        }
+        if (currentPrefs.openLinksInExternalApps) {
+            val launched = runCatching {
+                context.startActivity(safeIntent)
+                true
+            }.getOrDefault(false)
+            if (!launched) {
+                if (!fallbackUrl.isNullOrBlank()) {
+                    loadExternalFallbackInternally(tabId, view, fallbackUrl, pageHost)
+                } else {
+                    listener.onExternalAppUnavailable(tabId, scheme)
+                }
+            }
+        } else {
+            listener.onExternalAppPromptRequested(
+                PendingExternalAppPrompt(
+                    tabId = tabId,
+                    rawUrl = rawUrl,
+                    scheme = scheme,
+                    displayLabel = BrowserEngineGuards.describeExternalScheme(scheme),
+                    fallbackUrl = fallbackUrl
+                )
+            )
+        }
+    }
+
+    fun openExternalAppUrl(
+        tabId: String,
+        rawUrl: String,
+        scheme: String,
+        fallbackUrl: String?
+    ): Boolean {
+        val uri = runCatching { Uri.parse(rawUrl) }.getOrNull() ?: return false
+        if (BrowserEngineGuards.isBlockedNavigationScheme(scheme) ||
+            !BrowserEngineGuards.isAllowedExternalAppScheme(scheme)
+        ) {
+            return false
+        }
+        val (safeIntent, parsedFallback) = buildSafeExternalIntent(rawUrl, uri, scheme)
+        val effectiveFallback = BrowserEngineGuards.sanitizeExternalFallbackUrl(fallbackUrl) ?: parsedFallback
+        val launched = safeIntent?.let { intent ->
+            runCatching {
+                context.startActivity(intent)
+                true
+            }.getOrDefault(false)
+        } ?: false
+        if (!launched && !effectiveFallback.isNullOrBlank()) {
+            loadExternalFallbackInternally(tabId, pool[tabId], effectiveFallback, currentHostByTab[tabId])
+            return true
+        }
+        if (!launched) {
+            listener.onExternalAppUnavailable(tabId, scheme)
+        }
+        return launched
+    }
+
+    fun loadExternalFallbackUrl(tabId: String, fallbackUrl: String) {
+        val safe = BrowserEngineGuards.sanitizeExternalFallbackUrl(fallbackUrl) ?: return
+        loadExternalFallbackInternally(tabId, pool[tabId], safe, currentHostByTab[tabId])
+    }
+
+    private fun loadExternalFallbackInternally(
+        tabId: String,
+        view: WebView?,
+        safeFallback: String,
+        pageHost: String?
+    ) {
+        val popupOverride = pageHost?.let { sitePermissionsByHost[it]?.popupsPolicy }
+        if (popupOverride != SitePermissionPolicy.ALLOW &&
+            shieldEngine.isPopupOrAdRedirect(safeFallback, pageHost)
+        ) {
+            listener.onPopupOrRedirectBlocked(tabId, safeFallback)
+            return
+        }
+        val upgradedFallback = maybeUpgradeToHttps(tabId, safeFallback)
+        val sanitizedFallback = shieldEngine.sanitizeTrackingParameters(upgradedFallback)
+        if (sanitizedFallback.strippedCount > 0) {
+            listener.onTrackingParamsStripped(tabId, sanitizedFallback.strippedCount)
+        }
+        val finalFallback = sanitizedFallback.cleanUrl
+        val threat = if (currentPrefs.safeBrowsingWarningsEnabled && finalFallback !in bypassedSafeBrowsingUrls) {
+            SafeBrowsingGuard.evaluateUrl(finalFallback)
+        } else {
+            null
+        }
+        if (threat != null) {
+            listener.onSafeBrowsingThreat(tabId, threat)
+        } else {
+            val isDesk = (view?.getTag(DESKTOP_TAG_KEY) as? Boolean) ?: false
+            view?.loadUrl(finalFallback, buildPrivacyRequestHeaders(isDesktopMode = isDesk))
+        }
     }
 
     private fun injectEarlyScripts(view: WebView?, tabId: String, pageUrl: String) {
@@ -3186,6 +3379,18 @@ class WebViewSessionManager(
     }
 
     companion object {
+        fun parseCookieHeader(raw: String?): List<com.fevro.browser.viewmodel.SiteCookieEntry> {
+            if (raw.isNullOrBlank()) return emptyList()
+            return raw.split(';')
+                .mapNotNull { part ->
+                    val eqIdx = part.indexOf('=')
+                    if (eqIdx <= 0) return@mapNotNull null
+                    val name = part.substring(0, eqIdx).trim()
+                    if (name.isEmpty()) return@mapNotNull null
+                    val value = part.substring(eqIdx + 1).trim()
+                    com.fevro.browser.viewmodel.SiteCookieEntry(name = name, value = value)
+                }
+        }
         private const val MAX_RESIDENT_WEBVIEWS = 6
         private const val NATIVE_MESSAGE_CHANNEL = "FevroNativeChannel"
         private const val NORMAL_TAG = "normal"

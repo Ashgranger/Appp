@@ -1,0 +1,314 @@
+package com.fevro.browser
+
+import com.fevro.browser.data.EncryptedPasswordStore
+import com.fevro.browser.engine.BrowserEngineGuards
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+@RunWith(RobolectricTestRunner::class)
+class BrowserImprovementsTest {
+
+    @Test
+    fun externalSchemeDescriptionsAndAllowedListWork() {
+        assertTrue(BrowserEngineGuards.isAllowedExternalAppScheme("upi"))
+        assertTrue(BrowserEngineGuards.isAllowedExternalAppScheme("whatsapp"))
+        assertTrue(BrowserEngineGuards.isAllowedExternalAppScheme("tg"))
+        assertTrue(BrowserEngineGuards.isAllowedExternalAppScheme("mailto"))
+        assertFalse(BrowserEngineGuards.isAllowedExternalAppScheme("javascript"))
+        assertFalse(BrowserEngineGuards.isAllowedExternalAppScheme("file"))
+        assertEquals("Payment app", BrowserEngineGuards.describeExternalScheme("upi"))
+        assertEquals("WhatsApp", BrowserEngineGuards.describeExternalScheme("whatsapp"))
+        assertEquals("Telegram", BrowserEngineGuards.describeExternalScheme("tg"))
+    }
+
+    @Test
+    fun sanitizeExternalFallbackUrlAllowsOnlyHttpAndHttps() {
+        assertEquals(
+            "https://example.com/app",
+            BrowserEngineGuards.sanitizeExternalFallbackUrl("https://example.com/app")
+        )
+        assertEquals(
+            "http://example.com/fallback",
+            BrowserEngineGuards.sanitizeExternalFallbackUrl("http://example.com/fallback")
+        )
+        assertNull(BrowserEngineGuards.sanitizeExternalFallbackUrl("javascript:alert(1)"))
+        assertNull(BrowserEngineGuards.sanitizeExternalFallbackUrl("intent://evil#Intent;end"))
+        assertNull(BrowserEngineGuards.sanitizeExternalFallbackUrl("file:///etc/passwd"))
+        assertNull(BrowserEngineGuards.sanitizeExternalFallbackUrl("   "))
+    }
+
+    @Test
+    fun autofillOriginMatcherAllowsExactAndSingleWwwPairOnly() {
+        assertTrue(
+            EncryptedPasswordStore.isEquivalentOriginForAutofill(
+                savedUrlOrHost = "https://example.com/login",
+                activeUrl = "https://example.com/account"
+            )
+        )
+        assertTrue(
+            EncryptedPasswordStore.isEquivalentOriginForAutofill(
+                savedUrlOrHost = "https://example.com/login",
+                activeUrl = "https://www.example.com/login"
+            )
+        )
+        assertTrue(
+            EncryptedPasswordStore.isEquivalentOriginForAutofill(
+                savedUrlOrHost = "www.example.com",
+                activeUrl = "https://example.com/signin"
+            )
+        )
+        // Reject arbitrary subdomains
+        assertFalse(
+            EncryptedPasswordStore.isEquivalentOriginForAutofill(
+                savedUrlOrHost = "https://example.com",
+                activeUrl = "https://evil.example.com/login"
+            )
+        )
+        // Reject HTTP downgrade or non-HTTPS active page
+        assertFalse(
+            EncryptedPasswordStore.isEquivalentOriginForAutofill(
+                savedUrlOrHost = "https://example.com",
+                activeUrl = "http://example.com/login"
+            )
+        )
+        assertFalse(
+            EncryptedPasswordStore.isEquivalentOriginForAutofill(
+                savedUrlOrHost = "http://example.com",
+                activeUrl = "https://example.com/login"
+            )
+        )
+        // Reject mismatched ports
+        assertFalse(
+            EncryptedPasswordStore.isEquivalentOriginForAutofill(
+                savedUrlOrHost = "https://example.com:8443",
+                activeUrl = "https://example.com/login"
+            )
+        )
+    }
+
+    @Test
+    fun stripSingleLeadingWwwPreservesSubdomains() {
+        assertEquals("example.com", EncryptedPasswordStore.stripSingleLeadingWww("www.example.com"))
+        assertEquals("www.example.com", EncryptedPasswordStore.stripSingleLeadingWww("www.www.example.com"))
+        assertEquals("mail.example.com", EncryptedPasswordStore.stripSingleLeadingWww("mail.example.com"))
+        assertEquals("example.com", EncryptedPasswordStore.stripSingleLeadingWww("EXAMPLE.COM."))
+    }
+
+    @Test
+    fun buildHttpFallbackUrlOnlyConvertsValidHttpsUrls() {
+        assertEquals(
+            "http://legacy.example.com/page?a=1",
+            BrowserEngineGuards.buildHttpFallbackUrl("https://legacy.example.com/page?a=1")
+        )
+        assertNull(BrowserEngineGuards.buildHttpFallbackUrl("http://example.com"))
+        assertNull(BrowserEngineGuards.buildHttpFallbackUrl("javascript:alert(1)"))
+        assertNull(BrowserEngineGuards.buildHttpFallbackUrl("not a url"))
+    }
+
+    @Test
+    fun legacyStandardDefaultsMigrationRunsOnceAndPreservesCustomOrStrictProfiles() {
+        assertTrue(
+            com.fevro.browser.data.BrowserPreferencesStore.shouldMigrateLegacyStandardDefaults(
+                alreadyMigrated = false,
+                privacyLevel = com.fevro.browser.data.PrivacyLevel.STANDARD,
+                blockThirdPartyCookies = true,
+                mixedContentPolicy = com.fevro.browser.data.MixedContentPolicy.NEVER_ALLOW,
+                enableWebRtcProtection = true,
+                enableAntiFingerprinting = true
+            )
+        )
+        assertFalse(
+            com.fevro.browser.data.BrowserPreferencesStore.shouldMigrateLegacyStandardDefaults(
+                alreadyMigrated = true,
+                privacyLevel = com.fevro.browser.data.PrivacyLevel.STANDARD,
+                blockThirdPartyCookies = true,
+                mixedContentPolicy = com.fevro.browser.data.MixedContentPolicy.NEVER_ALLOW,
+                enableWebRtcProtection = true,
+                enableAntiFingerprinting = true
+            )
+        )
+        assertFalse(
+            com.fevro.browser.data.BrowserPreferencesStore.shouldMigrateLegacyStandardDefaults(
+                alreadyMigrated = false,
+                privacyLevel = com.fevro.browser.data.PrivacyLevel.STRICT,
+                blockThirdPartyCookies = true,
+                mixedContentPolicy = com.fevro.browser.data.MixedContentPolicy.NEVER_ALLOW,
+                enableWebRtcProtection = true,
+                enableAntiFingerprinting = true
+            )
+        )
+        assertFalse(
+            com.fevro.browser.data.BrowserPreferencesStore.shouldMigrateLegacyStandardDefaults(
+                alreadyMigrated = false,
+                privacyLevel = com.fevro.browser.data.PrivacyLevel.STANDARD,
+                blockThirdPartyCookies = true,
+                mixedContentPolicy = com.fevro.browser.data.MixedContentPolicy.COMPATIBILITY,
+                enableWebRtcProtection = true,
+                enableAntiFingerprinting = true
+            )
+        )
+    }
+
+    @Test
+    fun defaultBrowserPromptRequiresDeepUsageAndRespectsAutoDismiss() {
+        assertFalse(
+            com.fevro.browser.viewmodel.DefaultBrowserPromptPolicy.shouldShow(
+                isDefaultBrowser = false,
+                promptDismissed = false,
+                autoDismissedThisSession = false,
+                hasCompletedOnboarding = true,
+                isIncognito = false,
+                totalSessions = 5,
+                totalPagesVisited = 10
+            )
+        )
+        assertFalse(
+            com.fevro.browser.viewmodel.DefaultBrowserPromptPolicy.shouldShow(
+                isDefaultBrowser = false,
+                promptDismissed = false,
+                autoDismissedThisSession = false,
+                hasCompletedOnboarding = true,
+                isIncognito = false,
+                totalSessions = 2,
+                totalPagesVisited = 30
+            )
+        )
+        assertTrue(
+            com.fevro.browser.viewmodel.DefaultBrowserPromptPolicy.shouldShow(
+                isDefaultBrowser = false,
+                promptDismissed = false,
+                autoDismissedThisSession = false,
+                hasCompletedOnboarding = true,
+                isIncognito = false,
+                totalSessions = 5,
+                totalPagesVisited = 20
+            )
+        )
+        assertFalse(
+            com.fevro.browser.viewmodel.DefaultBrowserPromptPolicy.shouldShow(
+                isDefaultBrowser = false,
+                promptDismissed = false,
+                autoDismissedThisSession = true,
+                hasCompletedOnboarding = true,
+                isIncognito = false,
+                totalSessions = 10,
+                totalPagesVisited = 50
+            )
+        )
+    }
+
+    @Test
+    fun homeScreenShortcutHelperValidatesUrlsAndProducesStableIds() {
+        assertTrue(com.fevro.browser.engine.HomeScreenShortcutHelper.isSafeWebUrl("https://example.com"))
+        assertTrue(com.fevro.browser.engine.HomeScreenShortcutHelper.isSafeWebUrl("http://example.com/news"))
+        assertFalse(com.fevro.browser.engine.HomeScreenShortcutHelper.isSafeWebUrl("javascript:alert(1)"))
+        assertFalse(com.fevro.browser.engine.HomeScreenShortcutHelper.isSafeWebUrl("file:///etc/passwd"))
+        assertEquals(
+            com.fevro.browser.engine.HomeScreenShortcutHelper.buildShortcutId("https://example.com"),
+            com.fevro.browser.engine.HomeScreenShortcutHelper.buildShortcutId("https://example.com")
+        )
+    }
+
+    @Test
+    fun parseCookieHeaderHandlesMultiplePairsAndMalformedEntries() {
+        val parsed = com.fevro.browser.engine.WebViewSessionManager.parseCookieHeader(
+            "session=abc=123; theme=dark; broken; empty=; =novalue"
+        )
+        assertEquals(3, parsed.size)
+        assertEquals("session", parsed[0].name)
+        assertEquals("abc=123", parsed[0].value)
+        assertEquals("theme", parsed[1].name)
+        assertEquals("dark", parsed[1].value)
+        assertEquals("empty", parsed[2].name)
+        assertEquals("", parsed[2].value)
+    }
+
+    @Test
+    fun autofillStructureParserRequiresHttpsAndDetectsFields() {
+        val httpsForm = com.fevro.browser.autofill.AutofillStructureParser.ParsedForm(
+            webDomain = "example.com",
+            webScheme = "https",
+            usernameId = null,
+            passwordId = null
+        )
+        assertTrue(httpsForm.hasSecureWebDomain)
+        val httpForm = com.fevro.browser.autofill.AutofillStructureParser.ParsedForm(
+            webDomain = "example.com",
+            webScheme = "http",
+            usernameId = null,
+            passwordId = null
+        )
+        assertFalse(httpForm.hasSecureWebDomain)
+        val missingSchemeForm = com.fevro.browser.autofill.AutofillStructureParser.ParsedForm(
+            webDomain = "example.com",
+            webScheme = null,
+            usernameId = null,
+            passwordId = null
+        )
+        assertFalse(missingSchemeForm.hasSecureWebDomain)
+        assertTrue(
+            com.fevro.browser.autofill.AutofillStructureParser.isLikelyPasswordField(
+                hints = arrayOf("password"),
+                inputType = 0,
+                hintText = null
+            )
+        )
+        assertTrue(
+            com.fevro.browser.autofill.AutofillStructureParser.isLikelyUsernameField(
+                hints = null,
+                inputType = 0,
+                hintText = "Email address"
+            )
+        )
+    }
+
+    @Test
+    fun validateAutofillDomainRejectsMalformedAndNormalizesValidDomains() {
+        assertEquals(
+            "example.com",
+            com.fevro.browser.autofill.AutofillStructureParser.validateAutofillDomain("  EXAMPLE.COM.  ")
+        )
+        assertEquals(
+            "accounts.google.com",
+            com.fevro.browser.autofill.AutofillStructureParser.validateAutofillDomain("accounts.google.com")
+        )
+        assertNull(com.fevro.browser.autofill.AutofillStructureParser.validateAutofillDomain("user@example.com"))
+        assertNull(com.fevro.browser.autofill.AutofillStructureParser.validateAutofillDomain("example.com:8443"))
+        assertNull(com.fevro.browser.autofill.AutofillStructureParser.validateAutofillDomain("example.com/login"))
+        assertNull(com.fevro.browser.autofill.AutofillStructureParser.validateAutofillDomain("localhost"))
+        assertNull(com.fevro.browser.autofill.AutofillStructureParser.validateAutofillDomain("   "))
+    }
+
+    @Test
+    fun vaultLockPolicyRespectsThirtySecondGraceWindowAndClockRollbacks() {
+        assertFalse(
+            com.fevro.browser.ui.screens.VaultLockPolicy.shouldRelockOnResume(
+                backgroundedElapsedMs = null,
+                nowElapsedMs = 50_000L
+            )
+        )
+        assertFalse(
+            com.fevro.browser.ui.screens.VaultLockPolicy.shouldRelockOnResume(
+                backgroundedElapsedMs = 10_000L,
+                nowElapsedMs = 39_999L
+            )
+        )
+        assertTrue(
+            com.fevro.browser.ui.screens.VaultLockPolicy.shouldRelockOnResume(
+                backgroundedElapsedMs = 10_000L,
+                nowElapsedMs = 40_000L
+            )
+        )
+        assertTrue(
+            com.fevro.browser.ui.screens.VaultLockPolicy.shouldRelockOnResume(
+                backgroundedElapsedMs = 50_000L,
+                nowElapsedMs = 10_000L
+            )
+        )
+    }
+}

@@ -10,4 +10,11 @@
     <style name="Theme.Fevro.WebView.Light" parent="android:Theme.DeviceDefault.Light.NoActionBar" />
 
     <style name="Theme.Fevro.WebView.Dark" parent="android:Theme.DeviceDefault.NoActionBar" />
+
+    <style name="Theme.Fevro.TranslucentAuth" parent="android:Theme.Translucent.NoTitleBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:backgroundDimEnabled">true</item>
+        <item name="android:backgroundDimAmount">0.4</item>
+    </style>
 </resources>

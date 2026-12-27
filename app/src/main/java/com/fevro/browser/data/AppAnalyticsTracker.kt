@@ -319,6 +319,39 @@ class AppAnalyticsTracker(
     }
 
     @Synchronized
+    fun recordCrashEvent(kind: String, didCrash: Boolean = true) {
+        if (containsPotentialPrivateData(kind)) return
+        val cleanKind = sanitizeOptionToken(kind, maxLength = 24).ifEmpty { "unknown" }
+        val params = Bundle().apply {
+            putString("kind", cleanKind)
+            putString("did_crash", if (didCrash) "true" else "false")
+        }
+        logFirebaseEvent(EVENT_APP_CRASH, params)
+    }
+
+    @Synchronized
+    fun recordExternalLinkEvent(outcome: String, scheme: String) {
+        if (containsPotentialPrivateData(outcome) || containsPotentialPrivateData(scheme)) return
+        val cleanOutcome = sanitizeOptionToken(outcome, maxLength = 24).ifEmpty { "unknown" }
+        val cleanScheme = sanitizeOptionToken(scheme, maxLength = 24).ifEmpty { "other" }
+        val params = Bundle().apply {
+            putString("outcome", cleanOutcome)
+            putString("scheme", cleanScheme)
+        }
+        logFirebaseEvent(EVENT_EXTERNAL_LINK, params)
+    }
+
+    @Synchronized
+    fun recordOnboardingEvent(action: String) {
+        if (containsPotentialPrivateData(action)) return
+        val cleanAction = sanitizeOptionToken(action, maxLength = 24).ifEmpty { "completed" }
+        val params = Bundle().apply {
+            putString("action", cleanAction)
+        }
+        logFirebaseEvent(EVENT_ONBOARDING, params)
+    }
+
+    @Synchronized
     fun resetLocalStats(nowMillis: Long = System.currentTimeMillis()) {
         pendingBlockedMilestoneCount = 0L
         val preservedInstall = prefs.getLong(KEY_FIRST_INSTALLED_AT, 0L).let {
@@ -514,5 +547,8 @@ class AppAnalyticsTracker(
         private const val EVENT_BROWSER_DOWNLOAD = "browser_download"
         private const val EVENT_PASSWORD_SAVED = "password_saved"
         private const val EVENT_PASSWORD_AUTOFILLED = "password_autofilled"
+        private const val EVENT_APP_CRASH = "app_crash_captured"
+        private const val EVENT_EXTERNAL_LINK = "external_link_action"
+        private const val EVENT_ONBOARDING = "onboarding_funnel"
     }
 }

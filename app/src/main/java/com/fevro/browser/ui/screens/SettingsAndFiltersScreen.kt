@@ -71,6 +71,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -1257,15 +1258,43 @@ fun SettingsAndFiltersScreen(
                             }
                         }
                         item {
+                            var cacheSizeRefreshKey by remember { mutableIntStateOf(0) }
+                            var cacheSizeLabel by remember { mutableStateOf<String?>(null) }
+                            LaunchedEffect(cacheSizeRefreshKey) {
+                                cacheSizeLabel = withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        var total = 0L
+                                        val dirs = listOfNotNull(
+                                            context.cacheDir,
+                                            java.io.File(context.applicationInfo.dataDir, "app_webview/Default/Cache"),
+                                            java.io.File(context.applicationInfo.dataDir, "app_webview/Default/Code Cache")
+                                        )
+                                        dirs.forEach { dir ->
+                                            if (dir.exists()) {
+                                                dir.walkTopDown().maxDepth(5).forEach { file ->
+                                                    if (file.isFile) total += file.length()
+                                                }
+                                            }
+                                        }
+                                        android.text.format.Formatter.formatShortFileSize(context, total)
+                                    }.getOrNull()
+                                }
+                            }
                             OutlinedButton(
-                                onClick = onClearCacheOnly,
+                                onClick = {
+                                    onClearCacheOnly()
+                                    cacheSizeRefreshKey++
+                                },
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("settings_clear_cache_only")
                             ) {
                                 Icon(Icons.Filled.DeleteSweep, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(8.dp))
-                                Text("Clear Web Cache Only (Keep Logins)")
+                                Text(
+                                    text = cacheSizeLabel?.let { "Clear Web Cache ($it • Keep Logins)" }
+                                        ?: "Clear Web Cache Only (Keep Logins)"
+                                )
                             }
                         }
 

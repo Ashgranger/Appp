@@ -68,10 +68,12 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -251,6 +253,12 @@ fun BrowserRootScreen(
         if (!launched) {
             pendingVoiceSearchEngineId = null
             viewModel.showMessage("Voice search isn't available on this device")
+        }
+    }
+
+    LaunchedEffect(state.pendingVoiceSearchNonce) {
+        if (state.pendingVoiceSearchNonce > 0L) {
+            launchVoiceSearch()
         }
     }
 
@@ -497,6 +505,7 @@ fun BrowserRootScreen(
         ActiveOverlay.COMMAND_PALETTE -> "command_palette"
         ActiveOverlay.SITE_NOTES -> "site_notes"
         ActiveOverlay.QR_SCANNER -> "qr_scanner"
+        ActiveOverlay.PDF_VIEWER -> "pdf_viewer"
     }
     LaunchedEffect(currentScreenName) {
         viewModel.recordScreenView(currentScreenName)
@@ -928,8 +937,10 @@ fun BrowserRootScreen(
                                 onOpenNewsFeedManager = { viewModel.openNewsFeedManager() },
                                 onMuteNewsSource = { viewModel.muteNewsSource(it) },
                                 isDefaultBrowser = state.isDefaultBrowser,
+                                showDelayedDefaultBrowserPrompt = state.shouldShowDelayedDefaultBrowserPrompt,
                                 onRequestSetDefaultBrowser = { requestSetDefaultBrowser() },
                                 onDismissDefaultBrowserPrompt = { viewModel.dismissDefaultBrowserPrompt() },
+                                onAutoDismissDefaultBrowserPrompt = { viewModel.autoDismissDefaultBrowserBannerForSession() },
                                 consumedClipboardUrls = state.consumedClipboardUrls,
                                 onConsumeClipboardUrl = { viewModel.markClipboardUrlConsumed(it) },
                                 onOpenCustomization = { viewModel.openCustomization(CustomizationSection.START_PAGE) },
@@ -978,6 +989,8 @@ fun BrowserRootScreen(
                                 description = activeTab.errorDescription,
                                 isSecurityBlocked = activeTab.isSecurityBlocked,
                                 securityTitle = activeTab.securityBlockTitle,
+                                canFallbackToHttp = activeTab.canFallbackToHttp,
+                                onOpenOverHttp = { viewModel.openActiveTabOverHttpFallback() },
                                 onRetry = { viewModel.reloadOrStop() },
                                 onGoHome = { viewModel.goHome() }
                             )
@@ -1007,10 +1020,25 @@ fun BrowserRootScreen(
 
                 // Floating Graceful Connectivity Pill while browsing live pages or Start Page
                 val isShowingFullOfflinePage = activeTab.hasError && activeTab.isOfflineError && !activeTab.isSecurityBlocked
-                val showNetworkPill = !isInPictureInPictureMode &&
+                val showOfflineBanner = !isInPictureInPictureMode &&
                     state.activeOverlay == ActiveOverlay.NONE &&
                     !isShowingFullOfflinePage &&
-                    ((!state.isOnline && !state.offlineBannerDismissed) || state.showReconnectedBanner)
+                    !state.isOnline &&
+                    !state.offlineBannerDismissed
+                val showNetworkPill = showOfflineBanner || (
+                    !isInPictureInPictureMode &&
+                        state.activeOverlay == ActiveOverlay.NONE &&
+                        !isShowingFullOfflinePage &&
+                        state.showReconnectedBanner
+                    )
+
+                // Auto-dismiss the floating "No internet" banner after 4 seconds so it never blocks browsing
+                LaunchedEffect(showOfflineBanner) {
+                    if (showOfflineBanner) {
+                        kotlinx.coroutines.delay(4_000L)
+                        viewModel.dismissOfflineBanner()
+                    }
+                }
 
                 NetworkStatusBanner(
                     visible = showNetworkPill,
@@ -1028,6 +1056,7 @@ fun BrowserRootScreen(
                 )
 
                 // Floating PiP + Background Audio Quick Pill when video or media is playing
+                // Auto-dismisses after 4 seconds so it never lingers over videos.
                 val showMediaQuickPill = !isInPictureInPictureMode &&
                     state.activeOverlay == ActiveOverlay.NONE &&
                     !activeTab.isStartPage &&
@@ -1037,6 +1066,13 @@ fun BrowserRootScreen(
                     state.dismissedMediaPillTabId != activeTab.id &&
                     parentTabForReturn == null &&
                     !showAutofillBar
+
+                LaunchedEffect(showMediaQuickPill, activeTab.id) {
+                    if (showMediaQuickPill) {
+                        kotlinx.coroutines.delay(4_000L)
+                        viewModel.dismissMediaPillForActiveTab()
+                    }
+                }
 
                 AnimatedVisibility(
                     visible = showMediaQuickPill,
@@ -1359,6 +1395,27 @@ fun BrowserRootScreen(
                     mostSearchedQueries = state.mostSearchedQueries,
                     consumedClipboardUrls = state.consumedClipboardUrls,
                     onConsumeClipboardUrl = { viewModel.markClipboardUrlConsumed(it) },
+                    currentPageTitle = if (!activeTab.isStartPage) activeTab.title else "",
+                    currentPageUrl = if (!activeTab.isStartPage && activeTab.url.startsWith("http", ignoreCase = true)) activeTab.url else "",
+                    onCopyCurrentUrl = { urlToCopy ->
+                        clipboard.setText(AnnotatedString(urlToCopy))
+                        viewModel.markClipboardUrlConsumed(urlToCopy)
+                        viewModel.recordOptionUsed("copy_url", "omnibox")
+                        viewModel.showMessage("Link copied")
+                    },
+                    onShareCurrentUrl = { urlToShare ->
+                        viewModel.recordOptionUsed("share_url", "omnibox")
+                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, urlToShare)
+                            if (activeTab.title.isNotBlank()) {
+                                putExtra(Intent.EXTRA_SUBJECT, activeTab.title)
+                            }
+                        }
+                        runCatching {
+                            context.startActivity(Intent.createChooser(shareIntent, "Share link"))
+                        }
+                    },
                     onQueryChange = { text, engineId -> viewModel.onOmniboxQueryChange(text, engineId) },
                     onSubmit = { text, engineId -> viewModel.submitOmnibox(text, engineId) },
                     onSuggestionClick = { viewModel.navigateActiveTab(it) },
@@ -1804,6 +1861,19 @@ fun BrowserRootScreen(
                     onClose = { viewModel.setOverlay(ActiveOverlay.NONE) }
                 )
             }
+            ActiveOverlay.PDF_VIEWER -> {
+                val payload = state.activePdfViewer
+                if (payload != null) {
+                    com.fevro.browser.ui.screens.InAppPdfViewerScreen(
+                        uriString = payload.uriString,
+                        title = payload.title,
+                        onShowMessage = { viewModel.showMessage(it) },
+                        onClose = { viewModel.closePdfViewer() }
+                    )
+                } else {
+                    viewModel.closePdfViewer()
+                }
+            }
             ActiveOverlay.USERSCRIPTS -> {
                 UserScriptsScreen(
                     rules = state.userScriptRules,
@@ -1996,6 +2066,10 @@ fun BrowserRootScreen(
                     onPrintPage = {
                         viewModel.recordOptionUsed("print_pdf", "advanced_tools")
                         viewModel.printActivePage(context)
+                    },
+                    onAddToHomeScreen = {
+                        viewModel.recordOptionUsed("add_to_home_screen", "advanced_tools")
+                        viewModel.pinActiveSiteToHomeScreen(context)
                     },
                     onViewSource = {
                         viewModel.recordOptionUsed("view_source", "advanced_tools")
@@ -2227,6 +2301,9 @@ fun BrowserRootScreen(
                             viewModel.updateSitePermissionForActiveHost(transform, reloadAfter)
                         },
                         onToggleShield = { viewModel.toggleProtectionForCurrentSite() },
+                        onLoadCookies = { viewModel.getCookiesForActiveSite() },
+                        onDeleteCookie = { cookieName -> viewModel.deleteCookieForActiveSite(cookieName) },
+                        onClearSiteCookies = { viewModel.clearCookiesForActiveSite() },
                         onClearSiteData = { viewModel.clearDataForCurrentSite() },
                         onResetPermissions = { viewModel.resetSitePermissionsForActiveHost() }
                     )
@@ -2347,6 +2424,90 @@ fun BrowserRootScreen(
             )
         }
 
+        // External App Link Confirmation Dialog (protects users from unexpected app switches)
+        state.pendingExternalAppPrompt?.let { extPrompt ->
+            var alwaysAllowExternal by remember(extPrompt.rawUrl) { mutableStateOf(false) }
+            AlertDialog(
+                onDismissRequest = { viewModel.dismissExternalAppPrompt() },
+                icon = {
+                    Icon(
+                        imageVector = Icons.Rounded.OpenInNew,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                },
+                title = { Text("Open in another app?") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = "This link wants to leave Fevro and open in ${extPrompt.displayLabel}.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = extPrompt.rawUrl.take(140),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { alwaysAllowExternal = !alwaysAllowExternal }
+                                .padding(vertical = 2.dp)
+                        ) {
+                            Checkbox(
+                                checked = alwaysAllowExternal,
+                                onCheckedChange = { alwaysAllowExternal = it }
+                            )
+                            Text(
+                                text = "Always open external app links",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        if (!extPrompt.fallbackUrl.isNullOrBlank()) {
+                            TextButton(
+                                onClick = { viewModel.openExternalFallbackInternally() },
+                                modifier = Modifier
+                                    .align(Alignment.Start)
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("external_link_stay_in_fevro")
+                            ) {
+                                Text("Stay in Fevro")
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = { viewModel.confirmOpenExternalApp(alwaysAllowExternal) },
+                        modifier = Modifier.testTag("external_link_open_button")
+                    ) {
+                        Text("Open")
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = { viewModel.dismissExternalAppPrompt() },
+                        modifier = Modifier.testTag("external_link_cancel_button")
+                    ) {
+                        Text("Cancel")
+                    }
+                }
+            )
+        }
+
         // Download Confirmation Dialog (when "Ask Before Downloading" is enabled)
         state.pendingDownloadConfirmation?.let { pending ->
             val sourceHost = SwiftShieldEngine.normalizeHost(pending.url)
@@ -2411,8 +2572,12 @@ fun BrowserRootScreen(
             state.pendingCrashRecoveryReport?.let { crashReport ->
                 CrashRecoveryDialog(
                     report = crashReport,
-                    onSendReport = { note ->
-                        viewModel.resolveCrashRecoveryPrompt(sendReport = true, userNote = note)
+                    onSendReport = { note, enableAutoSend ->
+                        viewModel.resolveCrashRecoveryPrompt(
+                            sendReport = true,
+                            userNote = note,
+                            enableAutoSend = enableAutoSend
+                        )
                     },
                     onViewDetails = {
                         viewModel.resolveCrashRecoveryPrompt(sendReport = false, openDetails = true)
@@ -2494,7 +2659,7 @@ fun BrowserRootScreen(
             )
         }
 
-        // First-Run 3-Step Onboarding (Default browser, Search engine, One-handed layout)
+        // First-Run 3-Step Onboarding (Welcome, Search engine, One-handed layout)
         AnimatedVisibility(
             visible = state.hasLoadedPreferences &&
                 (!requiresConsentPopup || state.preferences.hasAcceptedPrivacyPolicy) &&
@@ -2513,6 +2678,7 @@ fun BrowserRootScreen(
                 onSelectOmniboxPosition = { pos ->
                     viewModel.updatePreferences { it.copy(omniboxPosition = pos) }
                 },
+                onSkip = { viewModel.skipOnboarding() },
                 onFinish = { viewModel.completeOnboarding() }
             )
         }
@@ -2612,6 +2778,8 @@ private fun WebErrorCard(
     description: String,
     isSecurityBlocked: Boolean = false,
     securityTitle: String = "",
+    canFallbackToHttp: Boolean = false,
+    onOpenOverHttp: () -> Unit = {},
     onRetry: () -> Unit,
     onGoHome: () -> Unit
 ) {
@@ -2698,6 +2866,14 @@ private fun WebErrorCard(
                             Spacer(Modifier.size(6.dp))
                             Text(strings.retry)
                         }
+                    }
+                }
+                if (!isSecurityBlocked && canFallbackToHttp) {
+                    OutlinedButton(
+                        onClick = onOpenOverHttp,
+                        modifier = Modifier.testTag("error_open_over_http_button")
+                    ) {
+                        Text("Open over HTTP (Not secure)")
                     }
                 }
             }

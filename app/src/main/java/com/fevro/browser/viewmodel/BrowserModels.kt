@@ -32,6 +32,51 @@ import com.fevro.browser.engine.TrackerLogEntry
 import com.fevro.browser.engine.ReaderTtsUiState
 import java.util.UUID
 
+object DefaultBrowserPromptPolicy {
+    const val MIN_SESSIONS_BEFORE_PROMPT = 5
+    const val MIN_PAGES_BEFORE_PROMPT = 20
+    const val AUTO_DISMISS_MS = 6_000L
+
+    fun shouldShow(
+        isDefaultBrowser: Boolean,
+        promptDismissed: Boolean,
+        autoDismissedThisSession: Boolean = false,
+        hasCompletedOnboarding: Boolean,
+        isIncognito: Boolean,
+        totalSessions: Int,
+        totalPagesVisited: Int
+    ): Boolean {
+        if (isDefaultBrowser ||
+            promptDismissed ||
+            autoDismissedThisSession ||
+            !hasCompletedOnboarding ||
+            isIncognito
+        ) {
+            return false
+        }
+        return totalSessions >= MIN_SESSIONS_BEFORE_PROMPT &&
+            totalPagesVisited >= MIN_PAGES_BEFORE_PROMPT
+    }
+}
+
+data class SiteCookieEntry(
+    val name: String,
+    val value: String
+)
+
+data class PdfViewerPayload(
+    val uriString: String,
+    val title: String
+)
+
+data class PendingExternalAppPrompt(
+    val tabId: String,
+    val rawUrl: String,
+    val scheme: String,
+    val displayLabel: String,
+    val fallbackUrl: String? = null
+)
+
 data class SearchEngine(
     val id: String,
     val name: String,
@@ -92,6 +137,7 @@ data class TabSession(
     val isOfflineError: Boolean = false,
     val isSecurityBlocked: Boolean = false,
     val securityBlockTitle: String = "",
+    val canFallbackToHttp: Boolean = false,
     val isSafeBrowsingWarning: Boolean = false,
     val safeBrowsingThreatBadge: String = "",
     val safeBrowsingUrl: String = "",
@@ -351,7 +397,8 @@ enum class ActiveOverlay {
     SITE_TRACKER_INSPECTOR,
     CRASH_REPORTS,
     NEWS_FEED_MANAGER,
-    QR_SCANNER
+    QR_SCANNER,
+    PDF_VIEWER
 }
 
 enum class ActiveBottomSheet {
@@ -444,6 +491,7 @@ data class BrowserUiState(
     val omniboxInstantAnswer: String? = null,
     val matchingOpenTabs: List<TabSession> = emptyList(),
     val pendingShareText: String? = null,
+    val pendingVoiceSearchNonce: Long = 0L,
     val dismissedMediaPillTabId: String? = null,
     val findInPage: FindInPageState = FindInPageState(),
     val readerArticle: ReaderArticle? = null,
@@ -495,8 +543,13 @@ data class BrowserUiState(
     val newsFeedProbeError: String? = null,
     // Smooth tab transition direction (-1 = back/left, +1 = forward/right, 0 = zoom/fade)
     val tabTransitionDirection: Int = 0,
-    // System Default Browser status
+    // System Default Browser status & delayed prompt eligibility
     val isDefaultBrowser: Boolean = false,
+    val defaultBrowserBannerAutoDismissed: Boolean = false,
+    val totalSessions: Int = 0,
+    val totalPagesVisited: Int = 0,
+    val pendingExternalAppPrompt: PendingExternalAppPrompt? = null,
+    val activePdfViewer: PdfViewerPayload? = null,
     // Live Network Connectivity State
     val isOnline: Boolean = true,
     val networkTransportLabel: String = "Online",
@@ -508,6 +561,17 @@ data class BrowserUiState(
     val canUndoClosedTabs: Boolean = false,
     val canUndoDismissedMostVisited: Boolean = false
 ) {
+    val shouldShowDelayedDefaultBrowserPrompt: Boolean
+        get() = DefaultBrowserPromptPolicy.shouldShow(
+            isDefaultBrowser = isDefaultBrowser,
+            promptDismissed = preferences.defaultBrowserPromptDismissed,
+            autoDismissedThisSession = defaultBrowserBannerAutoDismissed,
+            hasCompletedOnboarding = preferences.hasCompletedOnboarding,
+            isIncognito = activeTab?.isIncognito == true,
+            totalSessions = totalSessions,
+            totalPagesVisited = totalPagesVisited
+        )
+
     val unreadReadingListCount: Int
         get() = readingList.count { !it.isRead }
     val enabledNewsCategories: List<NewsCategory>

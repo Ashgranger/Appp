@@ -140,8 +140,10 @@ fun StartPageView(
     onOpenNewsFeedManager: () -> Unit = {},
     onMuteNewsSource: (String) -> Unit = {},
     isDefaultBrowser: Boolean,
+    showDelayedDefaultBrowserPrompt: Boolean = false,
     onRequestSetDefaultBrowser: () -> Unit,
     onDismissDefaultBrowserPrompt: () -> Unit,
+    onAutoDismissDefaultBrowserPrompt: () -> Unit = {},
     consumedClipboardUrls: Set<String> = emptySet(),
     onConsumeClipboardUrl: (String) -> Unit = {},
     onOpenCustomization: () -> Unit,
@@ -243,6 +245,10 @@ fun StartPageView(
                 isLoadingNews = isLoadingNews,
                 newsError = newsError,
                 isOnline = isOnline,
+                showDelayedDefaultBrowserPrompt = showDelayedDefaultBrowserPrompt && !isDefaultBrowser && !isIncognito,
+                onRequestSetDefaultBrowser = onRequestSetDefaultBrowser,
+                onDismissDefaultBrowserPrompt = onDismissDefaultBrowserPrompt,
+                onAutoDismissDefaultBrowserPrompt = onAutoDismissDefaultBrowserPrompt,
                 onSwitchMode = onSwitchMode,
                 onOpenSettings = onOpenSettings,
                 onOpenOmnibox = onOpenOmnibox,
@@ -410,6 +416,17 @@ fun StartPageView(
                             )
                         }
                     }
+                }
+            }
+
+            // Delayed, dismissible default browser prompt (only shown after user explores Fevro)
+            if (showDelayedDefaultBrowserPrompt && !isDefaultBrowser && !isIncognito && clipboardUrl == null) {
+                item(key = "delayed_default_browser_banner") {
+                    DelayedDefaultBrowserBanner(
+                        onSetDefault = onRequestSetDefaultBrowser,
+                        onDismiss = onDismissDefaultBrowserPrompt,
+                        onAutoDismiss = onAutoDismissDefaultBrowserPrompt
+                    )
                 }
             }
 
@@ -618,44 +635,54 @@ fun StartPageView(
                                 thickness = 0.5.dp,
                                 color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
                             )
-                            Row(
+                            Column(
                                 modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = "NEWS",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Surface(
+                                        onClick = onOpenNewsFeedManager,
+                                        shape = RoundedCornerShape(50),
+                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (isDarkTheme) 0.48f else 0.62f),
+                                        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("start_manage_news_button")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Tune,
+                                                contentDescription = "Manage news feeds",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                            Text(
+                                                text = "Manage",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
                                 NewsCategoryStrip(
                                     selectedCategory = selectedNewsCategory,
                                     onSelectCategory = onSelectNewsCategory,
                                     categories = enabledNewsCategories,
-                                    modifier = Modifier.weight(1f)
+                                    modifier = Modifier.fillMaxWidth()
                                 )
-                                Surface(
-                                    onClick = onOpenNewsFeedManager,
-                                    shape = RoundedCornerShape(50),
-                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (isDarkTheme) 0.48f else 0.62f),
-                                    border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("start_manage_news_button")
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Tune,
-                                            contentDescription = "Manage news feeds",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                        Text(
-                                            text = "Manage",
-                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
                             }
                         }
                     }
@@ -1257,3 +1284,86 @@ private fun AddSpeedDialDialog(
         }
     )
 }
+
+@Composable
+internal fun DelayedDefaultBrowserBanner(
+    onSetDefault: () -> Unit,
+    onDismiss: () -> Unit,
+    onAutoDismiss: () -> Unit = onDismiss
+) {
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(com.fevro.browser.viewmodel.DefaultBrowserPromptPolicy.AUTO_DISMISS_MS)
+        onAutoDismiss()
+    }
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+        border = BorderStroke(0.85.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("start_delayed_default_browser_banner")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.primaryContainer)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Public,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Make Fevro your default browser",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "Open links faster with built-in protection",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            TextButton(
+                onClick = onSetDefault,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("start_delayed_default_set_button")
+            ) {
+                Text(
+                    text = "Set",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+                )
+            }
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("start_delayed_default_dismiss_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Dismiss default browser suggestion",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+    }
+}
+

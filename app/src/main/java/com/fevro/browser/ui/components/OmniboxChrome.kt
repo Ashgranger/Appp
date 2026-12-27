@@ -103,6 +103,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -1208,6 +1209,10 @@ fun OmniboxSearchOverlay(
     onClearMostSearched: () -> Unit = {},
     consumedClipboardUrls: Set<String> = emptySet(),
     onConsumeClipboardUrl: (String) -> Unit = {},
+    currentPageTitle: String = "",
+    currentPageUrl: String = "",
+    onCopyCurrentUrl: (String) -> Unit = {},
+    onShareCurrentUrl: (String) -> Unit = {},
     onVoiceSearch: (selectedEngineId: String) -> Unit = {},
     onDismiss: () -> Unit
 ) {
@@ -1510,6 +1515,104 @@ fun OmniboxSearchOverlay(
                 reverseLayout = isBottomBar,
                 contentPadding = PaddingValues(vertical = 8.dp)
             ) {
+                // Current Open Page Actions (Copy URL / Share / Edit)
+                if (currentPageUrl.isNotBlank()) {
+                    item(key = "omnibox_current_page_card") {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            border = BorderStroke(
+                                width = 0.75.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                            ),
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 6.dp)
+                                .testTag("omnibox_current_page_card")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                                    modifier = Modifier.size(34.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = if (currentPageUrl.startsWith("https://", ignoreCase = true)) {
+                                                Icons.Filled.Lock
+                                            } else {
+                                                Icons.Filled.Public
+                                            },
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = currentPageTitle.ifBlank { "Current page" },
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = currentPageUrl,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Surface(
+                                    onClick = { onCopyCurrentUrl(currentPageUrl) },
+                                    shape = RoundedCornerShape(50),
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("omnibox_copy_current_url")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.ContentCopy,
+                                            contentDescription = "Copy site URL",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        Text(
+                                            text = "Copy",
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { onShareCurrentUrl(currentPageUrl) },
+                                    modifier = Modifier.testTag("omnibox_share_current_url")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Share,
+                                        contentDescription = "Share site URL",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // Live Omnibox Quick Search Bang Detection (!g, !gh, !w, !yt, !rd, !mdn)
                 if (bangMatch != null) {
                     item(key = "omnibox_bang_match") {

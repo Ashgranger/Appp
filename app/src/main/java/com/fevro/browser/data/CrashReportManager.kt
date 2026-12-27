@@ -125,6 +125,9 @@ object CrashReportManager {
     private val _pendingRecoveryReport = MutableStateFlow<CrashReport?>(null)
     val pendingRecoveryReport: StateFlow<CrashReport?> = _pendingRecoveryReport.asStateFlow()
 
+    @Volatile
+    var onCrashRecorded: ((kind: CrashReportKind, didCrash: Boolean) -> Unit)? = null
+
     fun install(context: Context) {
         synchronized(lock) {
             val ctx = context.applicationContext
@@ -226,6 +229,7 @@ object CrashReportManager {
             )
             persistReportLocked(ctx, report)
             reloadReportsLocked(ctx)
+            runCatching { onCrashRecorded?.invoke(CrashReportKind.RENDERER_CRASH, didCrash) }
             report
         }
     }
@@ -380,6 +384,7 @@ object CrashReportManager {
                 )
                 persistReportLocked(context, report)
             }
+            runCatching { onCrashRecorded?.invoke(CrashReportKind.APP_CRASH, true) }
         }
     }
 

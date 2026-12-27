@@ -94,7 +94,9 @@ class MainActivity : ComponentActivity() {
             val mediaState by BrowserMediaHub.stateFlow.collectAsStateWithLifecycle()
             val isIncognito = state.activeTab?.isIncognito == true ||
                 (state.activeOverlay == ActiveOverlay.TAB_SWITCHER && state.tabSwitcherIncognitoSegment)
-            val protectScreenContent = isIncognito && state.preferences.blockIncognitoScreenshots
+            val isPasswordVaultOpen = state.activeOverlay == ActiveOverlay.PASSWORDS
+            val protectScreenContent = isPasswordVaultOpen ||
+                (isIncognito && state.preferences.blockIncognitoScreenshots)
 
             LaunchedEffect(protectScreenContent) {
                 if (protectScreenContent) {
@@ -453,6 +455,12 @@ class MainActivity : ComponentActivity() {
             ACTION_SHORTCUT_READING_LIST -> {
                 viewModel.handleLauncherShortcut(action)
             }
+            ACTION_WIDGET_SEARCH,
+            ACTION_WIDGET_VOICE_SEARCH,
+            ACTION_WIDGET_QR_SCANNER,
+            ACTION_WIDGET_BOOKMARKS -> {
+                viewModel.handleWidgetAction(action)
+            }
             ACTION_OPEN_DOWNLOADS -> {
                 viewModel.openDownloads()
             }
@@ -478,7 +486,15 @@ class MainActivity : ComponentActivity() {
                 val uri = intent.data
                 val scheme = uri?.scheme?.lowercase(Locale.ROOT)
                 if (uri != null && scheme == "content") {
-                    openLocalHtmlUri(uri)
+                    val mime = runCatching { contentResolver.getType(uri) }.getOrNull().orEmpty()
+                    val displayName = resolveUriDisplayName(uri) ?: uri.lastPathSegment ?: "Document"
+                    if (mime.equals("application/pdf", ignoreCase = true) ||
+                        displayName.endsWith(".pdf", ignoreCase = true)
+                    ) {
+                        viewModel.openPdfInViewer(uri.toString(), displayName)
+                    } else {
+                        openLocalHtmlUri(uri)
+                    }
                 } else if (uri != null && (scheme == "http" || scheme == "https")) {
                     val incomingUrl = intent.dataString
                     if (!incomingUrl.isNullOrBlank()) {
@@ -546,6 +562,10 @@ class MainActivity : ComponentActivity() {
         const val ACTION_SHORTCUT_NEW_TAB = "com.fevro.browser.action.SHORTCUT_NEW_TAB"
         const val ACTION_SHORTCUT_INCOGNITO = "com.fevro.browser.action.SHORTCUT_INCOGNITO"
         const val ACTION_SHORTCUT_READING_LIST = "com.fevro.browser.action.SHORTCUT_READING_LIST"
+        const val ACTION_WIDGET_SEARCH = "com.fevro.browser.action.WIDGET_SEARCH"
+        const val ACTION_WIDGET_VOICE_SEARCH = "com.fevro.browser.action.WIDGET_VOICE_SEARCH"
+        const val ACTION_WIDGET_QR_SCANNER = "com.fevro.browser.action.WIDGET_QR_SCANNER"
+        const val ACTION_WIDGET_BOOKMARKS = "com.fevro.browser.action.WIDGET_BOOKMARKS"
         const val ACTION_OPEN_DOWNLOADS = "com.fevro.browser.action.OPEN_DOWNLOADS"
 
         private const val ACTION_PIP_REWIND_10 = "com.fevro.browser.pip.REWIND_10"

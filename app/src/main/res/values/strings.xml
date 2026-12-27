@@ -47,4 +47,14 @@
     <string name="feedback_submit_cta">Send Feedback</string>
     <string name="feedback_sending">Sending\u2026</string>
     <string name="feedback_recent_title">Your recent feedback</string>
+    <string name="widget_search_label">Fevro Search</string>
+    <string name="widget_search_desc">Quick search, voice search, QR scan, and private tab from your home screen</string>
+    <string name="widget_quick_actions_label">Fevro Quick Actions</string>
+    <string name="widget_quick_actions_desc">Search bar with shortcuts for New Tab, Private Tab, QR Scan, and Bookmarks</string>
+    <string name="widget_search_hint">Search with Fevro</string>
+    <string name="widget_action_new_tab">New Tab</string>
+    <string name="widget_action_private">Private</string>
+    <string name="widget_action_qr">QR Scan</string>
+    <string name="widget_action_voice">Voice</string>
+    <string name="widget_action_bookmarks">Bookmarks</string>
 </resources>

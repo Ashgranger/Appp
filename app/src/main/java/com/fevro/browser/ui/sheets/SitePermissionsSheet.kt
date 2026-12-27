@@ -23,8 +23,11 @@ import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Cookie
 import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.DesktopWindows
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FormatSize
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Lock
@@ -40,6 +43,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -85,9 +89,14 @@ fun SitePermissionsSheet(
     onDismiss: () -> Unit,
     onUpdatePermission: ((SitePermissionEntity) -> SitePermissionEntity, Boolean) -> Unit,
     onToggleShield: () -> Unit,
+    onLoadCookies: () -> List<com.fevro.browser.viewmodel.SiteCookieEntry> = { emptyList() },
+    onDeleteCookie: (String) -> Unit = {},
+    onClearSiteCookies: () -> Unit = {},
     onClearSiteData: () -> Unit,
     onResetPermissions: () -> Unit
 ) {
+    var cookiesExpanded by remember(tab.url) { mutableStateOf(false) }
+    var siteCookies by remember(tab.url) { mutableStateOf(onLoadCookies()) }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -433,6 +442,127 @@ fun SitePermissionsSheet(
                             onUpdatePermission({ it.copy(location = policy.name) }, false)
                         }
                     )
+                }
+            }
+
+            // Per-Site Cookie Viewer & Manager
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Cookie,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(19.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Cookies for this site",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                            )
+                            Text(
+                                text = when (siteCookies.size) {
+                                    0 -> "No cookies stored"
+                                    1 -> "1 cookie stored"
+                                    else -> "${siteCookies.size} cookies stored"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (siteCookies.isNotEmpty()) {
+                            IconButton(
+                                onClick = {
+                                    siteCookies = onLoadCookies()
+                                    cookiesExpanded = !cookiesExpanded
+                                },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("site_cookies_expand_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (cookiesExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                                    contentDescription = if (cookiesExpanded) "Hide cookies" else "View cookies"
+                                )
+                            }
+                        }
+                    }
+
+                    if (cookiesExpanded && siteCookies.isNotEmpty()) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                        siteCookies.forEachIndexed { idx, cookie ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = cookie.name,
+                                        style = MonoCodeStyle.copy(fontWeight = FontWeight.SemiBold),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    val preview = if (cookie.value.length > 40) {
+                                        cookie.value.take(40) + "…"
+                                    } else {
+                                        cookie.value.ifBlank { "(empty)" }
+                                    }
+                                    Text(
+                                        text = preview,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        onDeleteCookie(cookie.name)
+                                        siteCookies = onLoadCookies()
+                                    },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("site_cookie_delete_$idx")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Delete,
+                                        contentDescription = "Delete cookie ${cookie.name}",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                            if (idx < siteCookies.lastIndex) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                            }
+                        }
+                        TextButton(
+                            onClick = {
+                                onClearSiteCookies()
+                                siteCookies = onLoadCookies()
+                                cookiesExpanded = false
+                            },
+                            modifier = Modifier
+                                .align(Alignment.End)
+                                .testTag("site_cookies_clear_all_button")
+                        ) {
+                            Text("Clear Site Cookies", color = MaterialTheme.colorScheme.error)
+                        }
+                    }
                 }
             }
 

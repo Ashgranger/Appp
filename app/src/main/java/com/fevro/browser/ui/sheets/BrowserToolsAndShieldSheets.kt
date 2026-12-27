@@ -39,6 +39,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AddToHomeScreen
 import androidx.compose.material.icons.filled.Article
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Bolt
@@ -73,6 +74,7 @@ import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PermMedia
 import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Public
@@ -186,6 +188,7 @@ fun BrowserToolsSheet(
     onShare: () -> Unit,
     onCopyUrl: () -> Unit,
     onPrintPage: () -> Unit,
+    onAddToHomeScreen: () -> Unit = {},
     onViewSource: () -> Unit,
     onOpenLibrary: (LibraryTab) -> Unit,
     onOpenDownloads: () -> Unit = {},
@@ -518,33 +521,41 @@ fun BrowserToolsSheet(
                 }
             }
 
-            // 4. Grouped LIBRARY Section
+            // 4. Compact Library Quick Row (reduces vertical scrolling across the More menu)
             MenuSectionLabel(strings.sectionLibrary)
-            Column(modifier = Modifier.fillMaxWidth()) {
-                SheetMenuRow(Icons.Filled.Bookmark, strings.bookmarks, onClick = { onOpenLibrary(LibraryTab.BOOKMARKS) })
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
-                SheetMenuRow(Icons.Filled.History, strings.history, onClick = { onOpenLibrary(LibraryTab.HISTORY) })
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
-                SheetMenuRow(
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                LibraryQuickTile(
+                    icon = Icons.Filled.Bookmark,
+                    label = strings.bookmarks,
+                    modifier = Modifier.weight(1f).testTag("menu_bookmarks"),
+                    onClick = { onOpenLibrary(LibraryTab.BOOKMARKS) }
+                )
+                LibraryQuickTile(
+                    icon = Icons.Filled.History,
+                    label = strings.history,
+                    modifier = Modifier.weight(1f).testTag("menu_history"),
+                    onClick = { onOpenLibrary(LibraryTab.HISTORY) }
+                )
+                LibraryQuickTile(
                     icon = Icons.Filled.Download,
                     label = strings.downloads,
-                    subtitle = if (activeDownloadCount > 0) "$activeDownloadCount active" else null,
                     badgeCount = activeDownloadCount,
-                    tag = "menu_downloads",
+                    modifier = Modifier.weight(1f).testTag("menu_downloads"),
                     onClick = onOpenDownloads
                 )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
-                SheetMenuRow(
+                LibraryQuickTile(
                     icon = Icons.Filled.MenuBook,
                     label = strings.readingList,
-                    tag = "menu_reading_list",
+                    modifier = Modifier.weight(1f).testTag("menu_reading_list"),
                     onClick = onOpenReadingList
                 )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
-                SheetMenuRow(
+                LibraryQuickTile(
                     icon = Icons.Filled.Key,
-                    label = strings.passwordVault,
-                    tag = "menu_password_vault",
+                    label = "Passwords",
+                    modifier = Modifier.weight(1f).testTag("menu_password_vault"),
                     onClick = onOpenPasswords
                 )
             }
@@ -661,8 +672,8 @@ fun BrowserToolsSheet(
                 )
                 val advancedCountLabel = when {
                     tab.isStartPage -> "6 tools"
-                    tab.isIncognito -> "19 tools"
-                    else -> "20 tools"
+                    tab.isIncognito -> "20 tools"
+                    else -> "21 tools"
                 }
                 Row(
                     modifier = Modifier
@@ -880,10 +891,25 @@ fun BrowserToolsSheet(
                                 )
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
                                 SheetMenuRow(
+                                    icon = Icons.Filled.PictureAsPdf,
+                                    label = "Save as PDF",
+                                    subtitle = "Select Save as PDF in printer menu",
+                                    tag = "menu_save_as_pdf",
+                                    onClick = onPrintPage
+                                )
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                                SheetMenuRow(
                                     icon = Icons.Filled.Print,
                                     label = strings.printOrPdf,
                                     tag = "menu_print_page",
                                     onClick = onPrintPage
+                                )
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                                SheetMenuRow(
+                                    icon = Icons.Filled.AddToHomeScreen,
+                                    label = "Add to Home Screen",
+                                    tag = "menu_add_to_home_screen",
+                                    onClick = { onDismiss(); onAddToHomeScreen() }
                                 )
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
                                 SheetMenuRow(
@@ -2283,6 +2309,58 @@ private fun ToolTile(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+        }
+    }
+}
+
+@Composable
+private fun LibraryQuickTile(
+    icon: ImageVector,
+    label: String,
+    badgeCount: Int = 0,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.36f),
+        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f)),
+        modifier = modifier.height(62.dp)
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Column(
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Box(contentAlignment = Alignment.TopEnd) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = label,
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(19.dp)
+                    )
+                    if (badgeCount > 0) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .background(MaterialTheme.colorScheme.primary, CircleShape)
+                        )
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 10.sp
+                    ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }

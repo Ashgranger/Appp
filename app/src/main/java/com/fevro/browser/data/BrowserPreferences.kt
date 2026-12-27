@@ -298,7 +298,7 @@ data class BrowserPreferencesState(
     val privacyLevel: PrivacyLevel = PrivacyLevel.STANDARD,
     val safeBrowsingWarningsEnabled: Boolean = true,
     val httpsOnlyMode: Boolean = true,
-    val blockThirdPartyCookies: Boolean = true,
+    val blockThirdPartyCookies: Boolean = false,
     val sendDoNotTrack: Boolean = true,
     val sendGlobalPrivacyControl: Boolean = true,
     val clearHistoryOnExit: Boolean = false,
@@ -320,7 +320,7 @@ data class BrowserPreferencesState(
     val domStorageEnabled: Boolean = true,
     val allowGeolocationGlobally: Boolean = true,
     val requireUserGestureForMedia: Boolean = false,
-    val mixedContentPolicy: MixedContentPolicy = MixedContentPolicy.NEVER_ALLOW,
+    val mixedContentPolicy: MixedContentPolicy = MixedContentPolicy.COMPATIBILITY,
     val openLinksInExternalApps: Boolean = false,
     val supportPinchZoom: Boolean = true,
     val forceEnableZoom: Boolean = false,
@@ -332,8 +332,8 @@ data class BrowserPreferencesState(
     val startupBehavior: StartupBehavior = StartupBehavior.CONTINUE_LAST,
     val openLinksInBackground: Boolean = false,
     val confirmCloseAllTabs: Boolean = true,
-    val enableWebRtcProtection: Boolean = true,
-    val enableAntiFingerprinting: Boolean = true,
+    val enableWebRtcProtection: Boolean = false,
+    val enableAntiFingerprinting: Boolean = false,
     val saveFormAutofill: Boolean = true,
     val hardwareAcceleration: Boolean = true,
     val analyticsEnabled: Boolean = true,
@@ -479,6 +479,7 @@ class BrowserPreferencesStore(private val context: Context) {
         val MEMORY_SAVER_ENABLED = booleanPreferencesKey("memory_saver_enabled")
         val TAB_SLEEP_TIMEOUT = stringPreferencesKey("tab_sleep_timeout")
         val TOTAL_BLOCKED = longPreferencesKey("total_blocked")
+        val STD_DEFAULTS_MIGRATED_V1 = booleanPreferencesKey("std_defaults_migrated_v1")
     }
 
     private fun readState(p: Preferences): BrowserPreferencesState = BrowserPreferencesState(
@@ -552,7 +553,7 @@ class BrowserPreferencesStore(private val context: Context) {
         privacyLevel = p[Keys.PRIVACY_LEVEL]?.let { runCatching { PrivacyLevel.valueOf(it) }.getOrNull() } ?: PrivacyLevel.STANDARD,
         safeBrowsingWarningsEnabled = p[Keys.SAFE_BROWSING_WARNINGS] ?: true,
         httpsOnlyMode = p[Keys.HTTPS_ONLY] ?: true,
-        blockThirdPartyCookies = p[Keys.BLOCK_3P_COOKIES] ?: true,
+        blockThirdPartyCookies = p[Keys.BLOCK_3P_COOKIES] ?: false,
         sendDoNotTrack = p[Keys.SEND_DNT] ?: true,
         sendGlobalPrivacyControl = p[Keys.SEND_GPC] ?: true,
         clearHistoryOnExit = p[Keys.CLEAR_HISTORY_EXIT] ?: false,
@@ -574,7 +575,7 @@ class BrowserPreferencesStore(private val context: Context) {
         domStorageEnabled = p[Keys.DOM_STORAGE_ENABLED] ?: true,
         allowGeolocationGlobally = p[Keys.ALLOW_GEOLOCATION_GLOBALLY] ?: true,
         requireUserGestureForMedia = p[Keys.REQUIRE_USER_GESTURE_MEDIA] ?: false,
-        mixedContentPolicy = p[Keys.MIXED_CONTENT_POLICY]?.let { runCatching { MixedContentPolicy.valueOf(it) }.getOrNull() } ?: MixedContentPolicy.NEVER_ALLOW,
+        mixedContentPolicy = p[Keys.MIXED_CONTENT_POLICY]?.let { runCatching { MixedContentPolicy.valueOf(it) }.getOrNull() } ?: MixedContentPolicy.COMPATIBILITY,
         openLinksInExternalApps = p[Keys.OPEN_LINKS_EXTERNAL_APPS] ?: false,
         supportPinchZoom = p[Keys.SUPPORT_PINCH_ZOOM] ?: true,
         forceEnableZoom = p[Keys.FORCE_ENABLE_ZOOM] ?: false,
@@ -584,8 +585,8 @@ class BrowserPreferencesStore(private val context: Context) {
         startupBehavior = p[Keys.STARTUP_BEHAVIOR]?.let { runCatching { StartupBehavior.valueOf(it) }.getOrNull() } ?: StartupBehavior.CONTINUE_LAST,
         openLinksInBackground = p[Keys.OPEN_LINKS_BACKGROUND] ?: false,
         confirmCloseAllTabs = p[Keys.CONFIRM_CLOSE_ALL_TABS] ?: true,
-        enableWebRtcProtection = p[Keys.WEBRTC_PROTECTION] ?: true,
-        enableAntiFingerprinting = p[Keys.ANTI_FINGERPRINTING] ?: true,
+        enableWebRtcProtection = p[Keys.WEBRTC_PROTECTION] ?: false,
+        enableAntiFingerprinting = p[Keys.ANTI_FINGERPRINTING] ?: false,
         saveFormAutofill = p[Keys.SAVE_FORM_AUTOFILL] ?: true,
         hardwareAcceleration = p[Keys.HARDWARE_ACCEL] ?: true,
         analyticsEnabled = p[Keys.ANALYTICS_ENABLED] ?: true,
@@ -750,6 +751,56 @@ class BrowserPreferencesStore(private val context: Context) {
         context.browserDataStore.edit { p ->
             val current = p[Keys.TOTAL_BLOCKED] ?: 0L
             p[Keys.TOTAL_BLOCKED] = current + delta
+        }
+    }
+
+    /**
+     * One-time migration for existing installs that persisted the older, overly strict Standard
+     * defaults (blocking 3rd-party cookies, NEVER_ALLOW mixed content, WebRTC & anti-fingerprinting).
+     * Never modifies STRICT/PARANOID profiles or any later user edits because it is guarded by
+     * [Keys.STD_DEFAULTS_MIGRATED_V1].
+     */
+    suspend fun migrateLegacyStandardDefaultsIfNeeded() {
+        context.browserDataStore.edit { p ->
+            if (p[Keys.STD_DEFAULTS_MIGRATED_V1] == true) return@edit
+            val privacyLevel = p[Keys.PRIVACY_LEVEL]
+                ?.let { runCatching { PrivacyLevel.valueOf(it) }.getOrNull() }
+                ?: PrivacyLevel.STANDARD
+            val shouldMigrate = shouldMigrateLegacyStandardDefaults(
+                alreadyMigrated = false,
+                privacyLevel = privacyLevel,
+                blockThirdPartyCookies = p[Keys.BLOCK_3P_COOKIES] ?: false,
+                mixedContentPolicy = p[Keys.MIXED_CONTENT_POLICY]
+                    ?.let { runCatching { MixedContentPolicy.valueOf(it) }.getOrNull() }
+                    ?: MixedContentPolicy.COMPATIBILITY,
+                enableWebRtcProtection = p[Keys.WEBRTC_PROTECTION] ?: false,
+                enableAntiFingerprinting = p[Keys.ANTI_FINGERPRINTING] ?: false
+            )
+            if (shouldMigrate) {
+                p[Keys.BLOCK_3P_COOKIES] = false
+                p[Keys.MIXED_CONTENT_POLICY] = MixedContentPolicy.COMPATIBILITY.name
+                p[Keys.WEBRTC_PROTECTION] = false
+                p[Keys.ANTI_FINGERPRINTING] = false
+            }
+            p[Keys.STD_DEFAULTS_MIGRATED_V1] = true
+        }
+    }
+
+    companion object {
+        fun shouldMigrateLegacyStandardDefaults(
+            alreadyMigrated: Boolean,
+            privacyLevel: PrivacyLevel,
+            blockThirdPartyCookies: Boolean,
+            mixedContentPolicy: MixedContentPolicy,
+            enableWebRtcProtection: Boolean,
+            enableAntiFingerprinting: Boolean
+        ): Boolean {
+            if (alreadyMigrated) return false
+            if (privacyLevel != PrivacyLevel.STANDARD) return false
+            return blockThirdPartyCookies &&
+                mixedContentPolicy == MixedContentPolicy.NEVER_ALLOW &&
+                enableWebRtcProtection &&
+                enableAntiFingerprinting
         }
     }
 }

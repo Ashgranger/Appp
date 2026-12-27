@@ -14,7 +14,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.security.GeneralSecurityException
 import java.security.KeyStore
+import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.Arrays
 import java.util.Locale
 import java.util.UUID
 import javax.crypto.AEADBadTagException
@@ -135,9 +137,15 @@ class EncryptedPasswordStore private constructor(
         if (prefs == null) return emptyList()
         val exactHost = normalizeExactHost(hostOrUrl)
         if (exactHost.isBlank()) return emptyList()
+        val isExplicitHttp = hostOrUrl.trim().startsWith("http://", ignoreCase = true)
+        if (isExplicitHttp) return emptyList()
         return _credentialsFlow.value.filter { cred ->
-            val credHost = normalizeExactHost(cred.originUrl.ifBlank { cred.host })
-            credHost.equals(exactHost, ignoreCase = true)
+            val savedOrigin = cred.originUrl.ifBlank { cred.host }
+            if (hostOrUrl.contains("://")) {
+                isEquivalentOriginForAutofill(savedOrigin, hostOrUrl)
+            } else {
+                isEquivalentHostPair(normalizeExactHost(savedOrigin), exactHost)
+            }
         }
     }
 
@@ -150,11 +158,12 @@ class EncryptedPasswordStore private constructor(
     fun hasExactCredential(hostOrUrl: String, username: String, password: String): Boolean {
         if (prefs == null) return false
         val exactHost = normalizeExactHost(hostOrUrl)
+        val candidateBytes = password.toByteArray(Charsets.UTF_8)
         return _credentialsFlow.value.any { cred ->
             val credHost = normalizeExactHost(cred.originUrl.ifBlank { cred.host })
             credHost.equals(exactHost, ignoreCase = true) &&
                 cred.username.equals(username.trim(), ignoreCase = true) &&
-                cred.password == password
+                MessageDigest.isEqual(cred.password.toByteArray(Charsets.UTF_8), candidateBytes)
         }
     }
 
@@ -177,11 +186,14 @@ class EncryptedPasswordStore private constructor(
         existingId: String? = null
     ): SavedCredential? {
         val activePrefs = prefs ?: return null
-        val exactHost = normalizeExactHost(originUrl).ifBlank {
+        if (password.isEmpty() || password.length > MAX_PASSWORD_LENGTH) return null
+        val trimmedOrigin = originUrl.trim()
+        if (trimmedOrigin.isNotEmpty() && !isSafeOriginUrl(trimmedOrigin)) return null
+        val exactHost = normalizeExactHost(trimmedOrigin).ifBlank {
             normalizeExactHost(hostOrUrl)
         }
         if (exactHost.isBlank()) return null
-        val cleanUser = username.trim()
+        val cleanUser = username.trim().take(MAX_USERNAME_LENGTH)
         val now = System.currentTimeMillis()
         val current = _credentialsFlow.value.toMutableList()
 
@@ -191,7 +203,7 @@ class EncryptedPasswordStore private constructor(
                 (credHost.equals(exactHost, ignoreCase = true) && cred.username.equals(cleanUser, ignoreCase = true))
         }
 
-        val resolvedOriginUrl = originUrl.trim().ifBlank { "https://$exactHost" }
+        val resolvedOriginUrl = trimmedOrigin.ifBlank { "https://$exactHost" }
         val saved = if (matchIdx >= 0) {
             val prev = current[matchIdx]
             prev.copy(
@@ -265,16 +277,19 @@ class EncryptedPasswordStore private constructor(
             val list = ArrayList<SavedCredential>(arr.length())
             for (i in 0 until arr.length()) {
                 val obj = arr.getJSONObject(i)
-                val origin = obj.optString("originUrl")
+                val origin = obj.optString("originUrl").trim()
+                if (origin.isNotEmpty() && !isSafeOriginUrl(origin)) continue
                 val storedHost = obj.optString("host")
                 val exactHost = normalizeExactHost(origin).ifBlank { normalizeExactHost(storedHost) }
+                val storedPassword = obj.optString("password")
+                if (exactHost.isBlank() || storedPassword.isEmpty() || storedPassword.length > MAX_PASSWORD_LENGTH) continue
                 list.add(
                     SavedCredential(
                         id = obj.optString("id").ifBlank { UUID.randomUUID().toString() },
-                        host = exactHost.ifBlank { storedHost },
-                        originUrl = origin.ifBlank { if (exactHost.isNotBlank()) "https://$exactHost" else "" },
-                        username = obj.optString("username"),
-                        password = obj.optString("password"),
+                        host = exactHost,
+                        originUrl = origin.ifBlank { "https://$exactHost" },
+                        username = obj.optString("username").take(MAX_USERNAME_LENGTH),
+                        password = storedPassword,
                         createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
                         updatedAt = obj.optLong("updatedAt", System.currentTimeMillis())
                     )
@@ -300,8 +315,7 @@ class EncryptedPasswordStore private constructor(
             )
         }
         return runCatching {
-            activePrefs.edit().putString(KEY_CREDENTIALS_JSON, arr.toString()).apply()
-            true
+            activePrefs.edit().putString(KEY_CREDENTIALS_JSON, arr.toString()).commit()
         }.getOrDefault(false)
     }
 
@@ -316,8 +330,7 @@ class EncryptedPasswordStore private constructor(
 
     private fun persistNeverSaveHosts(activePrefs: SharedPreferences, hosts: Set<String>): Boolean {
         return runCatching {
-            activePrefs.edit().putStringSet(KEY_NEVER_SAVE_HOSTS, hosts).apply()
-            true
+            activePrefs.edit().putStringSet(KEY_NEVER_SAVE_HOSTS, hosts).commit()
         }.getOrDefault(false)
     }
 
@@ -327,6 +340,94 @@ class EncryptedPasswordStore private constructor(
         private const val VAULT_PREFS_NAME = "swiftweb_encrypted_passwords"
         private const val KEY_CREDENTIALS_JSON = "credentials_json_v1"
         private const val KEY_NEVER_SAVE_HOSTS = "never_save_hosts_v1"
+        const val MAX_PASSWORD_LENGTH = 1024
+        const val MAX_USERNAME_LENGTH = 320
+
+        /**
+         * Accepts only http/https origins with a non-blank host so dangerous schemes
+         * (javascript:, file:, data:, content:, about:) can never be stored in the vault.
+         */
+        fun isSafeOriginUrl(url: String): Boolean {
+            val trimmed = url.trim()
+            if (trimmed.isEmpty()) return false
+            val parsed = runCatching { Uri.parse(trimmed) }.getOrNull() ?: return false
+            val scheme = parsed.scheme?.lowercase(Locale.ROOT) ?: return false
+            if (scheme != "http" && scheme != "https") return false
+            val host = parsed.host?.trim().orEmpty()
+            return host.isNotBlank()
+        }
+
+        /**
+         * Simple local password strength score (0 = very weak, 4 = strong).
+         */
+        fun passwordStrengthScore(password: String): Int {
+            if (password.length < 6) return 0
+            var score = 0
+            if (password.length >= 8) score++
+            if (password.length >= 12) score++
+            val classes = listOf(
+                password.any { it.isLowerCase() },
+                password.any { it.isUpperCase() },
+                password.any { it.isDigit() },
+                password.any { !it.isLetterOrDigit() }
+            ).count { it }
+            if (classes >= 3) score++
+            if (classes == 4 && password.length >= 14) score++
+            return score.coerceIn(0, 4)
+        }
+
+        fun isWeakPassword(password: String): Boolean = passwordStrengthScore(password) <= 1
+
+        /**
+         * Strips at most one leading `www.` label so `example.com` and `www.example.com`
+         * can be treated as equivalent while never collapsing arbitrary subdomains.
+         */
+        fun stripSingleLeadingWww(host: String): String {
+            val normalized = host.lowercase(Locale.ROOT).trim().trimEnd('.')
+            return if (normalized.startsWith("www.") && normalized.count { it == '.' } >= 2) {
+                normalized.removePrefix("www.")
+            } else {
+                normalized
+            }
+        }
+
+        fun isEquivalentHostPair(hostA: String, hostB: String): Boolean {
+            val a = normalizeExactHost(hostA)
+            val b = normalizeExactHost(hostB)
+            if (a.isBlank() || b.isBlank()) return false
+            if (a.equals(b, ignoreCase = true)) return true
+            return stripSingleLeadingWww(a).equals(stripSingleLeadingWww(b), ignoreCase = true)
+        }
+
+        /**
+         * Strict autofill origin matcher:
+         * - Active URL must be HTTPS with a non-blank host.
+         * - If saved origin specifies a scheme, it must also be HTTPS (blocks HTTP downgrade).
+         * - Non-default ports must match exactly (if explicitly provided).
+         * - Hosts must match exactly OR differ only by a single leading `www.`.
+         */
+        fun isEquivalentOriginForAutofill(savedUrlOrHost: String, activeUrl: String): Boolean {
+            val activeTrimmed = activeUrl.trim()
+            val savedTrimmed = savedUrlOrHost.trim()
+            if (activeTrimmed.isEmpty() || savedTrimmed.isEmpty()) return false
+            val activeUri = runCatching { Uri.parse(activeTrimmed) }.getOrNull() ?: return false
+            if (!"https".equals(activeUri.scheme, ignoreCase = true)) return false
+            val activeHost = activeUri.host?.lowercase(Locale.ROOT)?.trim()?.trimEnd('.').orEmpty()
+            if (activeHost.isBlank()) return false
+            val activePort = activeUri.port.let { if (it == 443) -1 else it }
+
+            val hasSavedScheme = savedTrimmed.contains("://")
+            val savedUri = runCatching {
+                Uri.parse(if (hasSavedScheme) savedTrimmed else "https://$savedTrimmed")
+            }.getOrNull() ?: return false
+            if (hasSavedScheme && !"https".equals(savedUri.scheme, ignoreCase = true)) return false
+            val savedHost = savedUri.host?.lowercase(Locale.ROOT)?.trim()?.trimEnd('.').orEmpty()
+            if (savedHost.isBlank()) return false
+            val savedPort = savedUri.port.let { if (it == 443) -1 else it }
+            if (activePort != savedPort) return false
+
+            return isEquivalentHostPair(savedHost, activeHost)
+        }
 
         /**
          * Extracts the exact lowercase hostname (preserving `www.` and subdomains) so
@@ -423,7 +524,9 @@ class EncryptedPasswordStore private constructor(
                 chars[i] = chars[j]
                 chars[j] = tmp
             }
-            return String(chars)
+            val result = String(chars)
+            Arrays.fill(chars, '\u0000')
+            return result
         }
     }
 }

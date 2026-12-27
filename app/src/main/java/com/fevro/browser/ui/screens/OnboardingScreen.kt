@@ -34,13 +34,14 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Swipe
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material3.Button
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -74,6 +75,7 @@ fun OnboardingScreen(
     onRequestSetDefaultBrowser: () -> Unit,
     onSelectSearchEngine: (String) -> Unit,
     onSelectOmniboxPosition: (OmniboxPosition) -> Unit,
+    onSkip: (() -> Unit)? = null,
     onFinish: () -> Unit
 ) {
     var currentStep by remember { mutableIntStateOf(0) }
@@ -125,7 +127,7 @@ fun OnboardingScreen(
                     }
 
                     TextButton(
-                        onClick = onFinish,
+                        onClick = { (onSkip ?: onFinish)() },
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
                             .testTag("onboarding_skip_button")
@@ -161,10 +163,7 @@ fun OnboardingScreen(
                         label = "onboarding_step_transition"
                     ) { step ->
                         when (step) {
-                            0 -> DefaultBrowserOnboardingStep(
-                                isDefaultBrowser = isDefaultBrowser,
-                                onRequestSetDefaultBrowser = onRequestSetDefaultBrowser
-                            )
+                            0 -> WelcomeOnboardingStep()
                             1 -> SearchEngineOnboardingStep(
                                 searchEngines = searchEngines,
                                 selectedEngineId = selectedEngineId,
@@ -238,10 +237,7 @@ fun OnboardingScreen(
 }
 
 @Composable
-private fun DefaultBrowserOnboardingStep(
-    isDefaultBrowser: Boolean,
-    onRequestSetDefaultBrowser: () -> Unit
-) {
+private fun WelcomeOnboardingStep() {
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -274,60 +270,80 @@ private fun DefaultBrowserOnboardingStep(
                 textAlign = TextAlign.Center
             )
             Text(
-                text = "A clean, fast browser with built-in ad & tracker blocking. Set Fevro as your default browser so every link opens cleanly.",
+                text = "Browse fast and distraction-free with built-in tracker blocking, private tabs, and an encrypted on-device password manager.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
             )
         }
 
-        if (isDefaultBrowser) {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = ShieldEmerald.copy(alpha = 0.14f),
-                border = BorderStroke(1.dp, ShieldEmerald.copy(alpha = 0.45f)),
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            WelcomeHighlightRow(
+                icon = Icons.Rounded.Speed,
+                title = "Light & fast",
+                subtitle = "Built-in ad and tracker blocking keeps pages snappy."
+            )
+            WelcomeHighlightRow(
+                icon = Icons.Rounded.Lock,
+                title = "Private on your device",
+                subtitle = "Passwords are encrypted locally with your device lock."
+            )
+            WelcomeHighlightRow(
+                icon = Icons.Rounded.QrCodeScanner,
+                title = "Ready when you are",
+                subtitle = "Quick QR scanner, voice search, and home screen widgets."
+            )
+        }
+    }
+}
+
+@Composable
+private fun WelcomeHighlightRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("onboarding_default_active_badge")
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.CheckCircle,
-                        contentDescription = null,
-                        tint = ShieldEmerald,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = "Fevro is set as your default browser",
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                        color = ShieldEmerald
-                    )
-                }
-            }
-        } else {
-            FilledTonalButton(
-                onClick = onRequestSetDefaultBrowser,
-                shape = RoundedCornerShape(16.dp),
-                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .minimumInteractiveComponentSize()
-                    .testTag("onboarding_set_default_button")
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.8f))
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Public,
+                    imageVector = icon,
                     contentDescription = null,
-                    modifier = Modifier.size(18.dp)
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp)
                 )
-                Spacer(Modifier.width(8.dp))
+            }
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Set as Default Browser",
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }

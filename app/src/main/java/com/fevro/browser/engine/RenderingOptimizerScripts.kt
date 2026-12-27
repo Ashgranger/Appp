@@ -781,35 +781,83 @@ object RenderingOptimizerScripts {
             if (window !== window.top || window.location.protocol !== 'https:' || !window.FevroNativeChannel) return;
             var channelNonce = $safeNonce;
 
+            function querySelectorAllDeep(selector, root, maxDepth) {
+              var results = [];
+              var visited = [];
+              function walk(node, depth) {
+                if (!node || depth > maxDepth || visited.indexOf(node) !== -1) return;
+                visited.push(node);
+                if (node.querySelectorAll) {
+                  try {
+                    var found = node.querySelectorAll(selector);
+                    for (var i = 0; i < found.length; i++) results.push(found[i]);
+                    var all = node.querySelectorAll('*');
+                    for (var j = 0; j < all.length; j++) {
+                      if (all[j].shadowRoot) walk(all[j].shadowRoot, depth + 1);
+                    }
+                  } catch (e) {}
+                }
+              }
+              walk(root || document, 0);
+              return results;
+            }
+
             function isVisible(el) {
               if (!el) return false;
               var style = window.getComputedStyle(el);
               if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
               var rect = el.getBoundingClientRect();
-              return rect.width > 0 && rect.height > 0;
+              return rect.width >= 20 && rect.height >= 12;
+            }
+
+            function getFieldHint(inp) {
+              return (
+                (inp.name || '') + ' ' +
+                (inp.id || '') + ' ' +
+                (inp.autocomplete || '') + ' ' +
+                (inp.placeholder || '') + ' ' +
+                (inp.getAttribute && inp.getAttribute('aria-label') || '')
+              ).toLowerCase();
+            }
+
+            function isIgnoredInput(inp) {
+              if (!inp || inp.disabled || inp.readOnly) return true;
+              var ac = (inp.autocomplete || '').toLowerCase();
+              if (ac.indexOf('one-time-code') !== -1 || ac.indexOf('cc-') !== -1) return true;
+              var hint = getFieldHint(inp);
+              if (/(^|[\s_-])(search|otp|totp|2fa|mfa|captcha|pin|cvv|cvc|card|honeypot|bot)([\s_-]|$)/.test(hint)) return true;
+              if (inp.getAttribute && inp.getAttribute('aria-hidden') === 'true') return true;
+              if (inp.tabIndex === -1 && hint.indexOf('email') === -1 && hint.indexOf('user') === -1) return true;
+              return !isVisible(inp);
+            }
+
+            function isLikelyUsernameInput(inp) {
+              var t = (inp.type || 'text').toLowerCase();
+              if (t !== 'email' && t !== 'text' && t !== 'tel') return false;
+              if (isIgnoredInput(inp)) return false;
+              var ac = (inp.autocomplete || '').toLowerCase();
+              if (ac === 'username' || ac === 'email' || ac.indexOf('username') !== -1 || ac.indexOf('email') !== -1) return true;
+              if (t === 'email') return true;
+              var hint = getFieldHint(inp);
+              return /(user|email|e-mail|login|account|phone|mobile|identifier|handle)/.test(hint);
             }
 
             function findUsernameField(pwdInput) {
-              var scope = pwdInput.form || pwdInput.closest('form') || document;
-              var candidates = Array.from(scope.querySelectorAll('input')).filter(function(inp) {
+              var scope = (pwdInput && (pwdInput.form || (pwdInput.closest && pwdInput.closest('form')))) || document;
+              var candidates = querySelectorAllDeep('input', scope, 4).filter(function(inp) {
                 var t = (inp.type || 'text').toLowerCase();
                 if (t !== 'email' && t !== 'text' && t !== 'tel') return false;
-                if (inp.disabled || inp.readOnly || !isVisible(inp)) return false;
-                var hint = ((inp.name || '') + ' ' + (inp.id || '') + ' ' + (inp.autocomplete || '') + ' ' + (inp.placeholder || '')).toLowerCase();
-                if (hint.indexOf('search') !== -1 || hint.indexOf('otp') !== -1 || hint.indexOf('captcha') !== -1) return false;
-                return true;
+                return !isIgnoredInput(inp);
               });
               if (candidates.length === 0) return null;
-              var preferred = candidates.find(function(inp) {
-                var t = (inp.type || '').toLowerCase();
-                var hint = ((inp.name || '') + ' ' + (inp.id || '') + ' ' + (inp.autocomplete || '') + ' ' + (inp.placeholder || '')).toLowerCase();
-                return t === 'email' || hint.indexOf('user') !== -1 || hint.indexOf('email') !== -1 || hint.indexOf('login') !== -1 || hint.indexOf('account') !== -1 || hint.indexOf('phone') !== -1;
-              });
+              var preferred = candidates.find(isLikelyUsernameInput);
               if (preferred) return preferred;
-              var allInputs = Array.from(scope.querySelectorAll('input'));
-              var pwdIdx = allInputs.indexOf(pwdInput);
-              for (var i = pwdIdx - 1; i >= 0; i--) {
-                if (candidates.indexOf(allInputs[i]) !== -1) return allInputs[i];
+              if (pwdInput) {
+                var allInputs = querySelectorAllDeep('input', scope, 4);
+                var pwdIdx = allInputs.indexOf(pwdInput);
+                for (var i = pwdIdx - 1; i >= 0; i--) {
+                  if (candidates.indexOf(allInputs[i]) !== -1) return allInputs[i];
+                }
               }
               return candidates[0];
             }
@@ -857,11 +905,17 @@ object RenderingOptimizerScripts {
 
             function scanAndNotify() {
               if (document.hidden || window.__swiftPwdDetectedUrl === window.location.href) return;
-              if (!document.querySelector('input[type="password"]')) return;
-              var pwds = Array.from(document.querySelectorAll('input[type="password"]')).filter(function(el) {
-                return !el.disabled && isVisible(el);
+              var pwds = querySelectorAllDeep('input[type="password"]', document, 4).filter(function(el) {
+                var ac = (el.autocomplete || '').toLowerCase();
+                if (ac.indexOf('one-time-code') !== -1 || ac.indexOf('cc-') !== -1) return false;
+                return !el.disabled && !el.readOnly && isVisible(el);
               });
-              if (pwds.length > 0) {
+              var hasUsernameStep = false;
+              if (pwds.length === 0) {
+                var stepOneCandidates = querySelectorAllDeep('input[autocomplete="username"], input[autocomplete="email"], input[type="email"]', document, 4);
+                hasUsernameStep = stepOneCandidates.some(isLikelyUsernameInput);
+              }
+              if (pwds.length > 0 || hasUsernameStep) {
                 window.__swiftPwdDetectedUrl = window.location.href;
                 try {
                   window.FevroNativeChannel.postMessage(JSON.stringify({
@@ -880,17 +934,19 @@ object RenderingOptimizerScripts {
                 try {
                   var form = ev.target;
                   if (!form || !form.querySelector) return;
-                  var pwd = form.querySelector('input[type="password"]');
+                  var pwd = querySelectorAllDeep('input[type="password"]', form, 3)[0];
                   if (pwd && pwd.value) reportCredentials(pwd);
                 } catch (e) {}
               }, true);
 
               document.addEventListener('click', function(ev) {
                 try {
-                  var target = ev.target && ev.target.closest ? ev.target.closest('button, input[type="submit"], [role="button"]') : null;
+                  var path = ev.composedPath ? ev.composedPath() : [];
+                  var rawTarget = path.length > 0 ? path[0] : ev.target;
+                  var target = rawTarget && rawTarget.closest ? rawTarget.closest('button, input[type="submit"], [role="button"]') : null;
                   if (!target || !isLikelySubmitControl(target)) return;
-                  var form = target.form || target.closest('form') || document;
-                  var pwd = form.querySelector('input[type="password"]');
+                  var form = target.form || (target.closest && target.closest('form')) || document;
+                  var pwd = querySelectorAllDeep('input[type="password"]', form, 3)[0];
                   if (pwd && pwd.value && pwd.value.length >= 2) {
                     setTimeout(function() { reportCredentials(pwd); }, 60);
                   }
@@ -899,8 +955,10 @@ object RenderingOptimizerScripts {
 
               document.addEventListener('keydown', function(ev) {
                 try {
-                  if (ev.key === 'Enter' && ev.target && ev.target.type === 'password' && ev.target.value) {
-                    reportCredentials(ev.target);
+                  var path = ev.composedPath ? ev.composedPath() : [];
+                  var activeTarget = path.length > 0 ? path[0] : ev.target;
+                  if (ev.key === 'Enter' && activeTarget && activeTarget.type === 'password' && activeTarget.value) {
+                    reportCredentials(activeTarget);
                   }
                 } catch (e) {}
               }, true);
@@ -921,7 +979,7 @@ object RenderingOptimizerScripts {
                   setTimeout(function() {
                     scanScheduled = false;
                     scanAndNotify();
-                  }, 700);
+                  }, 550);
                 });
                 obs.observe(document.documentElement, { childList: true, subtree: true });
               }
@@ -936,8 +994,10 @@ object RenderingOptimizerScripts {
 
     /**
      * Safely auto-fills the active page's visible username/email and password fields using the
-     * native HTMLInputElement value setter + input/change events so SPA frameworks (React/Vue/Angular)
-     * immediately pick up the credentials. Strictly refuses non-HTTPS pages, subframes, and hidden inputs.
+     * native HTMLInputElement value setter, React _valueTracker reset, and InputEvent/input/change/blur
+     * events so SPA frameworks (React/Vue/Angular/Lit) immediately pick up the credentials.
+     * Supports open Shadow DOM and username-first login steps. Strictly refuses non-HTTPS pages,
+     * subframes, hidden/honeypot fields, and OTP/credit-card inputs.
      */
     private fun quoteJsString(value: String): String {
         val sb = StringBuilder(value.length + 2)
@@ -985,17 +1045,53 @@ object RenderingOptimizerScripts {
                 var userVal = $safeUser;
                 var passVal = $safePass;
 
+                function querySelectorAllDeep(selector, root, maxDepth) {
+                  var results = [];
+                  var visited = [];
+                  function walk(node, depth) {
+                    if (!node || depth > maxDepth || visited.indexOf(node) !== -1) return;
+                    visited.push(node);
+                    if (node.querySelectorAll) {
+                      try {
+                        var found = node.querySelectorAll(selector);
+                        for (var i = 0; i < found.length; i++) results.push(found[i]);
+                        var all = node.querySelectorAll('*');
+                        for (var j = 0; j < all.length; j++) {
+                          if (all[j].shadowRoot) walk(all[j].shadowRoot, depth + 1);
+                        }
+                      } catch (e) {}
+                    }
+                  }
+                  walk(root || document, 0);
+                  return results;
+                }
+
                 function setNativeValue(el, val) {
                   if (!el) return;
+                  var lastValue = el.value;
                   var proto = window.HTMLInputElement && window.HTMLInputElement.prototype;
                   var desc = proto ? Object.getOwnPropertyDescriptor(proto, 'value') : null;
+                  try { el.focus({ preventScroll: true }); } catch (e) {}
                   if (desc && desc.set) {
                     desc.set.call(el, val);
                   } else {
                     el.value = val;
                   }
-                  el.dispatchEvent(new Event('input', { bubbles: true }));
-                  el.dispatchEvent(new Event('change', { bubbles: true }));
+                  var tracker = el._valueTracker;
+                  if (tracker && typeof tracker.setValue === 'function') {
+                    tracker.setValue(lastValue);
+                  }
+                  try {
+                    if (typeof InputEvent === 'function') {
+                      el.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, inputType: 'insertReplacementText', data: val }));
+                    } else {
+                      el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+                    }
+                  } catch (e) {
+                    el.dispatchEvent(new Event('input', { bubbles: true }));
+                  }
+                  el.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+                  el.dispatchEvent(new Event('blur', { bubbles: true, composed: true }));
                 }
 
                 function isVisible(el) {
@@ -1003,36 +1099,60 @@ object RenderingOptimizerScripts {
                   var st = window.getComputedStyle(el);
                   if (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0') return false;
                   var r = el.getBoundingClientRect();
-                  return r.width > 0 && r.height > 0;
+                  return r.width >= 20 && r.height >= 12;
                 }
 
-                var pwds = Array.from(document.querySelectorAll('input[type="password"]')).filter(function(el) {
-                  return !el.disabled && !el.readOnly && isVisible(el);
-                });
-                var pwdInput = pwds[0] || null;
-                var scope = (pwdInput && (pwdInput.form || pwdInput.closest('form'))) || document;
+                function getFieldHint(inp) {
+                  return (
+                    (inp.name || '') + ' ' +
+                    (inp.id || '') + ' ' +
+                    (inp.autocomplete || '') + ' ' +
+                    (inp.placeholder || '') + ' ' +
+                    (inp.getAttribute && inp.getAttribute('aria-label') || '')
+                  ).toLowerCase();
+                }
 
-                var userCandidates = Array.from(scope.querySelectorAll('input')).filter(function(inp) {
+                function isIgnoredInput(inp) {
+                  if (!inp || inp.disabled || inp.readOnly) return true;
+                  var ac = (inp.autocomplete || '').toLowerCase();
+                  if (ac.indexOf('one-time-code') !== -1 || ac.indexOf('cc-') !== -1) return true;
+                  var hint = getFieldHint(inp);
+                  if (/(^|[\s_-])(search|otp|totp|2fa|mfa|captcha|pin|cvv|cvc|card|honeypot|bot)([\s_-]|$)/.test(hint)) return true;
+                  if (inp.getAttribute && inp.getAttribute('aria-hidden') === 'true') return true;
+                  return !isVisible(inp);
+                }
+
+                var pwds = querySelectorAllDeep('input[type="password"]', document, 4).filter(function(el) {
+                  return !isIgnoredInput(el);
+                });
+                var currentPwd = pwds.find(function(el) {
+                  var ac = (el.autocomplete || '').toLowerCase();
+                  return ac === 'current-password' || ac.indexOf('current-password') !== -1;
+                }) || pwds[0] || null;
+                var scope = (currentPwd && (currentPwd.form || (currentPwd.closest && currentPwd.closest('form')))) || document;
+
+                var userCandidates = querySelectorAllDeep('input', scope, 4).filter(function(inp) {
                   var t = (inp.type || 'text').toLowerCase();
                   if (t !== 'email' && t !== 'text' && t !== 'tel') return false;
-                  if (inp.disabled || inp.readOnly || !isVisible(inp)) return false;
-                  var hint = ((inp.name || '') + ' ' + (inp.id || '') + ' ' + (inp.autocomplete || '') + ' ' + (inp.placeholder || '')).toLowerCase();
-                  return hint.indexOf('search') === -1 && hint.indexOf('captcha') === -1;
+                  return !isIgnoredInput(inp);
                 });
 
                 var userInput = userCandidates.find(function(inp) {
+                  var ac = (inp.autocomplete || '').toLowerCase();
+                  return ac === 'username' || ac === 'email' || ac.indexOf('username') !== -1 || ac.indexOf('email') !== -1;
+                }) || userCandidates.find(function(inp) {
                   var t = (inp.type || '').toLowerCase();
-                  var hint = ((inp.name || '') + ' ' + (inp.id || '') + ' ' + (inp.autocomplete || '') + ' ' + (inp.placeholder || '')).toLowerCase();
-                  return t === 'email' || hint.indexOf('user') !== -1 || hint.indexOf('email') !== -1 || hint.indexOf('login') !== -1 || hint.indexOf('account') !== -1;
-                }) || userCandidates[0];
+                  var hint = getFieldHint(inp);
+                  return t === 'email' || /(user|email|e-mail|login|account|phone|mobile|identifier)/.test(hint);
+                }) || (currentPwd ? userCandidates[0] : null);
 
                 var filled = false;
                 if (userInput && userVal) {
                   setNativeValue(userInput, userVal);
                   filled = true;
                 }
-                if (pwdInput && passVal) {
-                  setNativeValue(pwdInput, passVal);
+                if (currentPwd && passVal) {
+                  setNativeValue(currentPwd, passVal);
                   filled = true;
                 }
                 return filled;

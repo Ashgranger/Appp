@@ -109,7 +109,7 @@ class NetworkConnectivityMonitor(context: Context) {
                 caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ||
                 caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
 
-            val online = hasInternet && hasTransport && isValidated
+            val online = hasInternet && hasTransport
 
             val label = when {
                 !online -> "Offline"

@@ -731,11 +731,12 @@ private fun CrashReportItemCard(
 @Composable
 fun CrashRecoveryDialog(
     report: CrashReport,
-    onSendReport: (userNote: String) -> Unit,
+    onSendReport: (userNote: String, enableAutoSend: Boolean) -> Unit,
     onViewDetails: () -> Unit,
     onDismiss: () -> Unit
 ) {
     var userNote by remember(report.id) { mutableStateOf("") }
+    var rememberAutoSend by remember(report.id) { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = onDismiss,
         icon = {
@@ -794,6 +795,25 @@ fun CrashRecoveryDialog(
                         .fillMaxWidth()
                         .testTag("crash_recovery_note_input")
                 )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { rememberAutoSend = !rememberAutoSend }
+                        .testTag("crash_recovery_auto_send_row")
+                ) {
+                    androidx.compose.material3.Checkbox(
+                        checked = rememberAutoSend,
+                        onCheckedChange = { rememberAutoSend = it },
+                        modifier = Modifier.testTag("crash_recovery_auto_send_checkbox")
+                    )
+                    Text(
+                        text = "Always send future sanitized crash reports automatically",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 TextButton(
                     onClick = onViewDetails,
                     contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
@@ -805,7 +825,7 @@ fun CrashRecoveryDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onSendReport(userNote.trim()) },
+                onClick = { onSendReport(userNote.trim(), rememberAutoSend) },
                 modifier = Modifier.testTag("crash_recovery_send_button")
             ) {
                 Text("Send Report")

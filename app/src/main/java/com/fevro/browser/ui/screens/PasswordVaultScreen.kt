@@ -13,6 +13,7 @@ import android.os.CancellationSignal
 import android.os.Handler
 import android.os.Looper
 import android.os.PersistableBundle
+import android.os.SystemClock
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -77,6 +78,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -107,16 +109,36 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.fevro.browser.autofill.AutofillPolicyStore
 import com.fevro.browser.data.EncryptedPasswordStore
 import com.fevro.browser.data.SavedCredential
 import com.fevro.browser.ui.theme.MonoCodeStyle
 import com.fevro.browser.ui.theme.ShieldEmerald
 import com.fevro.browser.util.ImportExportHelper
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.roundToInt
+
+/**
+ * Controls the Password Vault auto-lock grace window so users switching apps briefly
+ * (for example, to copy a 2FA code) are not forced to re-authenticate immediately.
+ */
+object VaultLockPolicy {
+    const val GRACE_WINDOW_MS = 30_000L
+
+    fun shouldRelockOnResume(
+        backgroundedElapsedMs: Long?,
+        nowElapsedMs: Long,
+        graceWindowMs: Long = GRACE_WINDOW_MS
+    ): Boolean {
+        if (backgroundedElapsedMs == null) return false
+        val elapsed = nowElapsedMs - backgroundedElapsedMs
+        return elapsed < 0L || elapsed >= graceWindowMs
+    }
+}
 
 @Composable
 fun PasswordVaultScreen(
@@ -145,7 +167,11 @@ fun PasswordVaultScreen(
         runCatching { keyguardManager?.isDeviceSecure == true }.getOrDefault(false)
     }
     var isUserAuthenticated by remember(deviceLockConfigured) { mutableStateOf(!deviceLockConfigured) }
+    var lastBackgroundedElapsedMs by remember { mutableStateOf<Long?>(null) }
     var authFailureMessage by remember { mutableStateOf<String?>(null) }
+    var pendingCsvExportAfterAuth by remember { mutableStateOf(false) }
+    var activeAuthCancellation by remember { mutableStateOf<CancellationSignal?>(null) }
+    var onExportReauthSuccess by remember { mutableStateOf<(() -> Unit)?>(null) }
 
     val legacyConfirmLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -153,22 +179,43 @@ fun PasswordVaultScreen(
         if (result.resultCode == Activity.RESULT_OK) {
             isUserAuthenticated = true
             authFailureMessage = null
+            if (pendingCsvExportAfterAuth) {
+                pendingCsvExportAfterAuth = false
+                onExportReauthSuccess?.invoke()
+                onExportReauthSuccess = null
+            }
         } else {
+            pendingCsvExportAfterAuth = false
+            onExportReauthSuccess = null
             authFailureMessage = "Authentication required to access saved passwords."
         }
     }
 
-    fun triggerVaultAuthPrompt() {
+    fun cancelActiveAuthPrompt() {
+        runCatching { activeAuthCancellation?.cancel() }
+        activeAuthCancellation = null
+    }
+
+    fun triggerVaultAuthPrompt(forCsvExport: Boolean = false, onExportAuthorized: (() -> Unit)? = null) {
         if (!deviceLockConfigured) {
             isUserAuthenticated = true
+            if (forCsvExport) {
+                onExportAuthorized?.invoke()
+            }
             return
         }
+        cancelActiveAuthPrompt()
+        pendingCsvExportAfterAuth = forCsvExport
+        onExportReauthSuccess = onExportAuthorized
         authFailureMessage = null
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             runCatching {
                 val builder = BiometricPrompt.Builder(context)
-                    .setTitle("Unlock Password Manager")
-                    .setSubtitle("Verify your identity to view or copy saved passwords")
+                    .setTitle(if (forCsvExport) "Confirm Export" else "Unlock Password Manager")
+                    .setSubtitle(
+                        if (forCsvExport) "Verify your identity before exporting passwords"
+                        else "Verify your identity to view or copy saved passwords"
+                    )
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     builder.setAllowedAuthenticators(
                         BiometricManager.Authenticators.BIOMETRIC_STRONG or
@@ -178,43 +225,61 @@ fun PasswordVaultScreen(
                     @Suppress("DEPRECATION")
                     builder.setDeviceCredentialAllowed(true)
                 }
+                val cancellation = CancellationSignal()
+                activeAuthCancellation = cancellation
                 val prompt = builder.build()
                 prompt.authenticate(
-                    CancellationSignal(),
+                    cancellation,
                     ContextCompat.getMainExecutor(context),
                     object : BiometricPrompt.AuthenticationCallback() {
                         override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult?) {
+                            if (activeAuthCancellation === cancellation) activeAuthCancellation = null
                             isUserAuthenticated = true
                             authFailureMessage = null
+                            if (pendingCsvExportAfterAuth) {
+                                pendingCsvExportAfterAuth = false
+                                onExportReauthSuccess?.invoke()
+                                onExportReauthSuccess = null
+                            }
                         }
 
                         override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
+                            if (activeAuthCancellation === cancellation) activeAuthCancellation = null
+                            pendingCsvExportAfterAuth = false
+                            onExportReauthSuccess = null
                             authFailureMessage = errString?.toString()?.takeIf { it.isNotBlank() }
                                 ?: "Authentication cancelled."
                         }
                     }
                 )
             }.onFailure {
+                activeAuthCancellation = null
                 @Suppress("DEPRECATION")
                 val confirmIntent = keyguardManager?.createConfirmDeviceCredentialIntent(
-                    "Unlock Password Manager",
-                    "Verify your identity to access saved passwords"
+                    if (forCsvExport) "Confirm Export" else "Unlock Password Manager",
+                    if (forCsvExport) "Verify your identity before exporting passwords"
+                    else "Verify your identity to access saved passwords"
                 )
                 if (confirmIntent != null) {
                     legacyConfirmLauncher.launch(confirmIntent)
                 } else {
+                    pendingCsvExportAfterAuth = false
+                    onExportReauthSuccess = null
                     authFailureMessage = "Unable to launch device authentication."
                 }
             }
         } else {
             @Suppress("DEPRECATION")
             val confirmIntent = keyguardManager?.createConfirmDeviceCredentialIntent(
-                "Unlock Password Manager",
-                "Verify your identity to access saved passwords"
+                if (forCsvExport) "Confirm Export" else "Unlock Password Manager",
+                if (forCsvExport) "Verify your identity before exporting passwords"
+                else "Verify your identity to access saved passwords"
             )
             if (confirmIntent != null) {
                 legacyConfirmLauncher.launch(confirmIntent)
             } else {
+                pendingCsvExportAfterAuth = false
+                onExportReauthSuccess = null
                 authFailureMessage = "Unable to launch device authentication."
             }
         }
@@ -223,13 +288,39 @@ fun PasswordVaultScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, deviceLockConfigured) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP && deviceLockConfigured) {
-                isUserAuthenticated = false
-                authFailureMessage = null
+            when (event) {
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                    if (deviceLockConfigured) {
+                        cancelActiveAuthPrompt()
+                        pendingCsvExportAfterAuth = false
+                        onExportReauthSuccess = null
+                        if (isUserAuthenticated && lastBackgroundedElapsedMs == null) {
+                            lastBackgroundedElapsedMs = SystemClock.elapsedRealtime()
+                        }
+                    }
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    if (deviceLockConfigured && isUserAuthenticated && lastBackgroundedElapsedMs != null) {
+                        val shouldRelock = VaultLockPolicy.shouldRelockOnResume(
+                            backgroundedElapsedMs = lastBackgroundedElapsedMs,
+                            nowElapsedMs = SystemClock.elapsedRealtime()
+                        )
+                        lastBackgroundedElapsedMs = null
+                        if (shouldRelock) {
+                            isUserAuthenticated = false
+                            authFailureMessage = null
+                            triggerVaultAuthPrompt()
+                        }
+                    }
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        onDispose {
+            cancelActiveAuthPrompt()
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
     }
 
     LaunchedEffect(deviceLockConfigured) {
@@ -493,13 +584,21 @@ fun PasswordVaultScreen(
                             onDismissRequest = { showExportConfirm = false },
                             title = { Text("Export passwords?") },
                             text = {
-                                Text("The exported CSV file contains readable passwords. Keep it safe and delete it after importing.")
+                                Text(
+                                    if (deviceLockConfigured) {
+                                        "The exported CSV file contains readable passwords. You'll be asked to confirm your identity first. Keep the file safe and delete it after importing."
+                                    } else {
+                                        "The exported CSV file contains readable passwords. Keep it safe and delete it after importing."
+                                    }
+                                )
                             },
                             confirmButton = {
                                 Button(
                                     onClick = {
                                         showExportConfirm = false
-                                        exportCsvLauncher.launch("fevro-passwords.csv")
+                                        triggerVaultAuthPrompt(forCsvExport = true) {
+                                            exportCsvLauncher.launch("fevro-passwords.csv")
+                                        }
                                     },
                                     modifier = Modifier.testTag("password_vault_export_confirm")
                                 ) {
@@ -512,6 +611,132 @@ fun PasswordVaultScreen(
                                 }
                             }
                         )
+                    }
+
+                    // Android System-Wide Autofill Provider Card (API 26+)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !isVaultLocked) {
+                        val autofillManager = remember(context) {
+                            context.getSystemService(android.view.autofill.AutofillManager::class.java)
+                        }
+                        var isSystemAutofillEnabled by remember {
+                            mutableStateOf(runCatching { autofillManager?.hasEnabledAutofillServices() == true }.getOrDefault(false))
+                        }
+                        DisposableEffect(lifecycleOwner, autofillManager) {
+                            val obs = LifecycleEventObserver { _, event ->
+                                if (event == Lifecycle.Event.ON_RESUME) {
+                                    isSystemAutofillEnabled = runCatching {
+                                        autofillManager?.hasEnabledAutofillServices() == true
+                                    }.getOrDefault(false)
+                                }
+                            }
+                            lifecycleOwner.lifecycle.addObserver(obs)
+                            onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+                        }
+                        var requireAutofillAuth by remember {
+                            mutableStateOf(AutofillPolicyStore.isRequireAuthEnabled(context))
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
+                            border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp)
+                                .padding(bottom = 10.dp)
+                                .testTag("password_vault_system_autofill_card")
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Key,
+                                        contentDescription = null,
+                                        tint = if (isSystemAutofillEnabled) ShieldEmerald else MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = if (isSystemAutofillEnabled) "System Autofill Active" else "Use Fevro in Other Apps",
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = if (isSystemAutofillEnabled) "Fills saved HTTPS logins across Android" else "Enable Fevro as your Android autofill service",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    TextButton(
+                                        onClick = {
+                                            runCatching {
+                                                val intent = android.content.Intent(
+                                                    android.provider.Settings.ACTION_REQUEST_SET_AUTOFILL_SERVICE
+                                                ).apply {
+                                                    data = android.net.Uri.parse("package:${context.packageName}")
+                                                }
+                                                context.startActivity(intent)
+                                            }.onFailure {
+                                                onCopiedMessage("Open Android Settings → Autofill service to enable Fevro")
+                                            }
+                                        },
+                                        modifier = Modifier.testTag("password_vault_enable_system_autofill_button")
+                                    ) {
+                                        Text(if (isSystemAutofillEnabled) "Manage" else "Enable")
+                                    }
+                                }
+                                if (isSystemAutofillEnabled && deviceLockConfigured) {
+                                    HorizontalDivider(
+                                        thickness = 0.5.dp,
+                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                                        modifier = Modifier.padding(horizontal = 12.dp)
+                                    )
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                val next = !requireAutofillAuth
+                                                requireAutofillAuth = next
+                                                AutofillPolicyStore.setRequireAuthEnabled(context, next)
+                                            }
+                                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Fingerprint,
+                                            contentDescription = null,
+                                            tint = if (requireAutofillAuth) ShieldEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Require device lock for autofill",
+                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium)
+                                            )
+                                            Text(
+                                                text = "Ask for fingerprint or PIN before filling logins in other apps",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Switch(
+                                            checked = requireAutofillAuth,
+                                            onCheckedChange = { checked ->
+                                                requireAutofillAuth = checked
+                                                AutofillPolicyStore.setRequireAuthEnabled(context, checked)
+                                            },
+                                            modifier = Modifier.testTag("password_vault_autofill_require_auth_switch")
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     // Show search only when there are enough entries to search or a query is active
@@ -636,6 +861,37 @@ fun PasswordVaultScreen(
                 }
             }
 
+            if (!deviceLockConfigured && !isVaultLocked) {
+                item(key = "vault_device_lock_warning") {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+                        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("password_vault_no_device_lock_warning")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Lock,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Tip: Set a screen lock (PIN, pattern, or biometrics) in Android Settings to require verification before opening saved passwords.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                        }
+                    }
+                }
+            }
+
             if (filtered.isEmpty()) {
                 item(key = "vault_empty_state") {
                     Column(
@@ -689,16 +945,21 @@ fun PasswordVaultScreen(
                     }
                 }
             } else {
+                val passwordCounts = credentials.groupingBy { it.password }.eachCount()
                 items(filtered, key = { it.id }) { cred ->
+                    val isWeak = EncryptedPasswordStore.isWeakPassword(cred.password)
+                    val isReused = (passwordCounts[cred.password] ?: 0) > 1
                     CredentialCard(
                         credential = cred,
+                        isWeak = isWeak,
+                        isReused = isReused,
                         onCopyUsername = {
                             clipboard.setText(AnnotatedString(cred.username))
                             onCopiedMessage("Copied username")
                         },
                         onCopyPassword = {
                             copySensitivePasswordToClipboard(context, cred.password)
-                            onCopiedMessage("Copied password (clears in 45s)")
+                            onCopiedMessage("Copied password (clears in 30s)")
                         },
                         onEdit = { editingCredential = cred },
                         onDelete = { onDeleteCredential(cred.id) },
@@ -843,6 +1104,8 @@ fun PasswordVaultScreen(
 @Composable
 private fun CredentialCard(
     credential: SavedCredential,
+    isWeak: Boolean = false,
+    isReused: Boolean = false,
     onCopyUsername: () -> Unit,
     onCopyPassword: () -> Unit,
     onEdit: () -> Unit,
@@ -852,6 +1115,14 @@ private fun CredentialCard(
     var expanded by remember(credential.id) { mutableStateOf(false) }
     var passwordVisible by remember(credential.id) { mutableStateOf(false) }
     var showRowMenu by remember(credential.id) { mutableStateOf(false) }
+
+    // Automatically re-mask revealed passwords after 15 seconds to reduce shoulder-surfing risk.
+    LaunchedEffect(passwordVisible) {
+        if (passwordVisible) {
+            delay(15_000L)
+            passwordVisible = false
+        }
+    }
 
     val palette = listOf(
         Color(0xFF2563EB),
@@ -896,12 +1167,39 @@ private fun CredentialCard(
                     )
                 }
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = credential.host,
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = credential.host,
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (isWeak || isReused) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = if (isWeak) {
+                                    MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.75f)
+                                } else {
+                                    MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.75f)
+                                }
+                            ) {
+                                Text(
+                                    text = if (isWeak) "Weak" else "Reused",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (isWeak) {
+                                        MaterialTheme.colorScheme.onErrorContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onTertiaryContainer
+                                    },
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                )
+                            }
+                        }
+                    }
                     if (credential.username.isNotBlank()) {
                         Text(
                             text = credential.username,
@@ -1227,5 +1525,5 @@ private fun copySensitivePasswordToClipboard(context: Context, password: String)
         }
     }
     pendingClipboardClearRunnable = clearTask
-    sensitiveClipboardHandler.postDelayed(clearTask, 45_000L)
+    sensitiveClipboardHandler.postDelayed(clearTask, 30_000L)
 }

@@ -138,6 +138,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val autoRefreshJobsByTab = mutableMapOf<String, Job>()
     private val pendingNetworkLogsByTab = mutableMapOf<String, MutableList<com.fevro.browser.engine.DevNetworkEntry>>()
     private var networkLogFlushJob: Job? = null
+    private val lastAnalyticsUrlByTab = HashMap<String, String>()
     private val exitCleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     init {
@@ -154,6 +155,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 activeRuleCount = shieldEngine.activeRuleCount(),
                 consumedClipboardUrls = persistedConsumed
             )
+        }
+
+        com.fevro.browser.data.CrashReportManager.onCrashRecorded = { kind, didCrash ->
+            analyticsTracker.recordCrashEvent(kind.name.lowercase(java.util.Locale.ROOT), didCrash)
         }
 
         BrowserMediaHub.setCommandHandler { source, tabId, command ->
@@ -196,6 +201,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             runCatching {
                 repository.ensureSeeded()
+                repository.preferencesStore.migrateLegacyStandardDefaultsIfNeeded()
                 val prefs = repository.preferencesFlow.first()
                 val canAutoUpdateFilters = (!requiresPrivacyConsentPopup() || prefs.hasAcceptedPrivacyPolicy) &&
                     !com.fevro.browser.data.RegionDetector.isChinaMainland &&
@@ -216,6 +222,22 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
         observeLocalStores()
         observeNetworkConnectivity()
+        viewModelScope.launch {
+            analyticsTracker.metricsFlow.collect { metrics ->
+                _uiState.update { state ->
+                    if (state.totalSessions == metrics.totalSessions &&
+                        state.totalPagesVisited == metrics.totalPagesVisited
+                    ) {
+                        state
+                    } else {
+                        state.copy(
+                            totalSessions = metrics.totalSessions,
+                            totalPagesVisited = metrics.totalPagesVisited
+                        )
+                    }
+                }
+            }
+        }
         viewModelScope.launch(Dispatchers.IO) {
             val rules = userScriptStore.loadRules()
             val archives = webArchiveStore.loadArchives()
@@ -781,6 +803,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 }
                 val isChinaRegion = com.fevro.browser.data.RegionDetector.isChinaMainland
                 analyticsTracker.setAnalyticsCollectionEnabled(consented && !isChinaRegion)
+                com.fevro.browser.autofill.AutofillPolicyStore.sync(
+                    getApplication(),
+                    passwordManagerEnabled = prefs.passwordManagerEnabled,
+                    autoPromptSavePasswords = prefs.autoPromptSavePasswords
+                )
                 CrashReportManager.setEnabled(prefs.crashReportingEnabled)
                 if (prefs.crashReportingEnabled &&
                     prefs.autoSendCrashReports &&
@@ -1151,6 +1178,78 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         updatePreferences { it.copy(defaultBrowserPromptDismissed = true) }
     }
 
+    fun autoDismissDefaultBrowserBannerForSession() {
+        _uiState.update { it.copy(defaultBrowserBannerAutoDismissed = true) }
+    }
+
+    fun pinActiveSiteToHomeScreen(context: Context) {
+        val tab = _uiState.value.activeTab ?: return
+        if (tab.isStartPage || tab.url.isBlank()) {
+            showMessage("Open a website first to add it to your Home Screen")
+            return
+        }
+        val result = com.fevro.browser.engine.HomeScreenShortcutHelper.pinWebsiteToHomeScreen(
+            context = context,
+            rawUrl = tab.url,
+            rawTitle = tab.title
+        )
+        when (result) {
+            com.fevro.browser.engine.HomeScreenShortcutHelper.PinResult.REQUESTED -> {
+                analyticsTracker.recordFeatureUsed("pin_to_home_screen", isIncognito = tab.isIncognito)
+                showMessage("Shortcut sent to Home Screen")
+            }
+            com.fevro.browser.engine.HomeScreenShortcutHelper.PinResult.UNSUPPORTED -> {
+                showMessage("Your launcher does not support pinned shortcuts")
+            }
+            com.fevro.browser.engine.HomeScreenShortcutHelper.PinResult.INVALID_URL -> {
+                showMessage("Only web pages can be added to the Home Screen")
+            }
+        }
+    }
+
+    fun getCookiesForActiveSite(): List<SiteCookieEntry> {
+        val tab = _uiState.value.activeTab ?: return emptyList()
+        if (tab.isStartPage || tab.url.isBlank()) return emptyList()
+        return sessionManager.getCookiesForSite(tab.url)
+    }
+
+    fun deleteCookieForActiveSite(cookieName: String) {
+        val tab = _uiState.value.activeTab ?: return
+        if (tab.isStartPage || tab.url.isBlank()) return
+        sessionManager.deleteCookieForSite(tab.url, cookieName)
+        showMessage("Deleted cookie \"$cookieName\"")
+    }
+
+    fun clearCookiesForActiveSite() {
+        val tab = _uiState.value.activeTab ?: return
+        if (tab.isStartPage || tab.url.isBlank()) return
+        sessionManager.clearCookiesForSite(tab.url)
+        showMessage("Cleared cookies for ${tab.displayHost}")
+    }
+
+    fun openPdfInViewer(uriString: String, title: String) {
+        if (uriString.isBlank()) return
+        analyticsTracker.recordFeatureUsed("in_app_pdf_viewer", isIncognito = _uiState.value.activeTab?.isIncognito == true)
+        _uiState.update {
+            it.copy(
+                activePdfViewer = PdfViewerPayload(
+                    uriString = uriString,
+                    title = title.ifBlank { "PDF Document" }
+                ),
+                activeOverlay = ActiveOverlay.PDF_VIEWER
+            )
+        }
+    }
+
+    fun closePdfViewer() {
+        _uiState.update {
+            it.copy(
+                activePdfViewer = null,
+                activeOverlay = if (it.activeOverlay == ActiveOverlay.PDF_VIEWER) ActiveOverlay.NONE else it.activeOverlay
+            )
+        }
+    }
+
     fun recordScreenView(screenName: String) {
         val isIncognito = _uiState.value.activeTab?.isIncognito == true
         CrashReportManager.setLastScreenContext(if (isIncognito) "incognito" else screenName)
@@ -1277,6 +1376,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                             isOfflineError = false,
                             isSecurityBlocked = false,
                             securityBlockTitle = "",
+                            canFallbackToHttp = false,
                             isSafeBrowsingWarning = false,
                             safeBrowsingThreatBadge = "",
                             safeBrowsingUrl = "",
@@ -1321,6 +1421,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                             isOfflineError = false,
                             isSecurityBlocked = false,
                             securityBlockTitle = "",
+                            canFallbackToHttp = false,
                             isSafeBrowsingWarning = false,
                             safeBrowsingThreatBadge = "",
                             safeBrowsingUrl = "",
@@ -1519,6 +1620,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 isOfflineError = false,
                 isSecurityBlocked = false,
                 securityBlockTitle = "",
+                canFallbackToHttp = false,
                 isLoading = true,
                 progress = 12,
                 blockedCount = 0,
@@ -2815,6 +2917,32 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             }
             MainActivity.ACTION_SHORTCUT_READING_LIST -> {
                 openReadingList()
+            }
+        }
+    }
+
+    fun handleWidgetAction(action: String) {
+        analyticsTracker.recordFeatureUsed("home_widget", isIncognito = false)
+        when (action) {
+            MainActivity.ACTION_WIDGET_SEARCH -> {
+                val active = _uiState.value.activeTab
+                if (active == null || active.isIncognito) {
+                    createNewTab(url = "", isIncognito = false, switchToTab = true)
+                }
+                openOmnibox()
+            }
+            MainActivity.ACTION_WIDGET_VOICE_SEARCH -> {
+                val active = _uiState.value.activeTab
+                if (active == null || active.isIncognito) {
+                    createNewTab(url = "", isIncognito = false, switchToTab = true)
+                }
+                _uiState.update { it.copy(pendingVoiceSearchNonce = System.nanoTime()) }
+            }
+            MainActivity.ACTION_WIDGET_QR_SCANNER -> {
+                _uiState.update { it.copy(activeOverlay = ActiveOverlay.QR_SCANNER, activeSheet = ActiveBottomSheet.NONE) }
+            }
+            MainActivity.ACTION_WIDGET_BOOKMARKS -> {
+                openLibrary(LibraryTab.BOOKMARKS)
             }
         }
     }
@@ -4538,6 +4666,15 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun openDownloadedFile(activityContext: Context, item: com.fevro.browser.data.DownloadEntity) {
+        val isPdf = item.fileName.endsWith(".pdf", ignoreCase = true) ||
+            item.mimeType.equals("application/pdf", ignoreCase = true)
+        if (isPdf) {
+            val uri = downloadEngine.resolveShareableUri(activityContext, item.localPath)
+            if (uri != null) {
+                openPdfInViewer(uri.toString(), item.fileName)
+                return
+            }
+        }
         val opened = downloadEngine.openDownloadedFile(activityContext, item)
         if (!opened) {
             showMessage("File not found on device or no viewer available")
@@ -4997,15 +5134,50 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun resolveCrashRecoveryPrompt(sendReport: Boolean, userNote: String = "", openDetails: Boolean = false) {
+    fun resolveCrashRecoveryPrompt(
+        sendReport: Boolean,
+        userNote: String = "",
+        openDetails: Boolean = false,
+        enableAutoSend: Boolean = false
+    ) {
         val pending = _uiState.value.pendingCrashRecoveryReport ?: return
         CrashReportManager.acknowledgeReport(pending.id)
+        if (sendReport && enableAutoSend) {
+            updatePreferences { it.copy(autoSendCrashReports = true) }
+        }
         if (sendReport) {
             sendCrashReport(pending.id, userNote)
         }
         if (openDetails) {
             openCrashReports()
         }
+    }
+
+    fun openActiveTabOverHttpFallback() {
+        val tab = _uiState.value.activeTab ?: return
+        if (tab.isStartPage) return
+        val httpUrl = sessionManager.loadUrlOverHttpFallback(
+            tabId = tab.id,
+            url = tab.url,
+            isIncognito = tab.isIncognito,
+            isDesktopMode = tab.isDesktopMode,
+            textZoomPercent = tab.textZoomPercent
+        ) ?: return
+        updateTab(tab.id) {
+            it.copy(
+                url = httpUrl,
+                hasError = false,
+                errorDescription = "",
+                errorCode = 0,
+                isOfflineError = false,
+                isSecurityBlocked = false,
+                securityBlockTitle = "",
+                canFallbackToHttp = false,
+                isLoading = true,
+                progress = 12
+            )
+        }
+        showMessage("Opened over HTTP (Not secure) for this session")
     }
 
     fun createDiagnosticReport(note: String = "") {
@@ -5039,14 +5211,19 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun savePendingCredential(username: String, password: String) {
-        val pending = _uiState.value.pendingCredentialPrompt ?: return
-        val cleanPass = password.trim()
-        if (cleanPass.isEmpty()) return
+        val state = _uiState.value
+        val pending = state.pendingCredentialPrompt ?: return
+        if (state.activeTab?.isIncognito == true || !state.preferences.passwordManagerEnabled) {
+            dismissSavePasswordPrompt()
+            return
+        }
+        // Preserve leading/trailing whitespace — passwords may intentionally include spaces.
+        if (password.isEmpty() || password.length > EncryptedPasswordStore.MAX_PASSWORD_LENGTH) return
         val saved = passwordStore.upsertCredential(
             hostOrUrl = pending.host,
             originUrl = pending.originUrl,
             username = username.trim(),
-            password = cleanPass
+            password = password
         )
         if (saved == null) {
             showMessage(_uiState.value.passwordVaultError ?: "Password Manager is unavailable")
@@ -5089,18 +5266,18 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun autofillActiveTab(credential: SavedCredential) {
-        val tab = _uiState.value.activeTab ?: return
+        val state = _uiState.value
+        if (!state.preferences.passwordManagerEnabled) {
+            showMessage("Password Manager is turned off in settings")
+            return
+        }
+        val tab = state.activeTab ?: return
         if (tab.isStartPage || tab.isIncognito || !tab.url.startsWith("https://", true)) {
             showMessage("Auto-fill is only allowed on secure HTTPS pages")
             return
         }
-        val activeOrigin = WebViewSessionManager.canonicalHttpsOrigin(runCatching { Uri.parse(tab.url) }.getOrNull())
-        val savedOrigin = WebViewSessionManager.canonicalHttpsOrigin(runCatching { Uri.parse(credential.originUrl) }.getOrNull())
-        val activeHost = EncryptedPasswordStore.normalizeExactHost(tab.url)
-        val savedHost = EncryptedPasswordStore.normalizeExactHost(credential.host)
-        val originMatches = (savedOrigin != null && activeOrigin == savedOrigin) ||
-            (savedOrigin == null && activeHost.isNotBlank() && activeHost.equals(savedHost, ignoreCase = true))
-        if (!originMatches || !activeHost.equals(savedHost, ignoreCase = true)) {
+        val savedOriginOrHost = credential.originUrl.ifBlank { credential.host }
+        if (!EncryptedPasswordStore.isEquivalentOriginForAutofill(savedOriginOrHost, tab.url)) {
             showMessage("Saved login does not match the current site origin")
             return
         }
@@ -5131,11 +5308,20 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun saveManualCredential(hostOrUrl: String, username: String, password: String, existingId: String? = null) {
-        val normHost = EncryptedPasswordStore.normalizeExactHost(hostOrUrl).ifBlank { hostOrUrl.trim().lowercase() }
-        if (normHost.isBlank() || password.isBlank()) return
+        val rawInput = hostOrUrl.trim()
+        val normHost = EncryptedPasswordStore.normalizeExactHost(rawInput)
+        val resolvedOrigin = if (rawInput.contains("://")) rawInput else "https://$normHost"
+        if (normHost.isBlank() || !EncryptedPasswordStore.isSafeOriginUrl(resolvedOrigin)) {
+            showMessage("Enter a valid website address (http or https)")
+            return
+        }
+        if (password.isEmpty() || password.length > EncryptedPasswordStore.MAX_PASSWORD_LENGTH) {
+            showMessage("Password must be between 1 and ${EncryptedPasswordStore.MAX_PASSWORD_LENGTH} characters")
+            return
+        }
         val saved = passwordStore.upsertCredential(
             hostOrUrl = normHost,
-            originUrl = if (hostOrUrl.startsWith("http", true)) hostOrUrl else "https://$normHost",
+            originUrl = resolvedOrigin,
             username = username.trim(),
             password = password,
             existingId = existingId
@@ -5292,6 +5478,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun completeOnboarding() {
+        analyticsTracker.recordOnboardingEvent("completed")
+        updatePreferences { it.copy(hasCompletedOnboarding = true) }
+        sessionManager.prewarm()
+    }
+
+    fun skipOnboarding() {
+        analyticsTracker.recordOnboardingEvent("skipped")
         updatePreferences { it.copy(hasCompletedOnboarding = true) }
         sessionManager.prewarm()
     }
@@ -5503,15 +5696,22 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             )
         }
         if (tab != null && !tab.isIncognito && url.startsWith("http")) {
-            analyticsTracker.recordPageVisit(isIncognito = false)
+            val normalizedVisitUrl = url.substringBefore('#')
+            val previousUrl = lastAnalyticsUrlByTab[tabId]
+            if (previousUrl != normalizedVisitUrl) {
+                lastAnalyticsUrlByTab[tabId] = normalizedVisitUrl
+                analyticsTracker.recordPageVisit(isIncognito = false)
+            }
             viewModelScope.launch { repository.recordHistory(title, url) }
         }
         if (_uiState.value.activeTabId == tabId) {
             _uiState.update { state ->
-                val host = SwiftShieldEngine.normalizeHost(url)
-                val keepMatches = if (url.startsWith("https://", ignoreCase = true) && host.isNotBlank()) {
+                val keepMatches = if (url.startsWith("https://", ignoreCase = true)) {
                     state.autofillMatchesForActiveTab.filter { cred ->
-                        EncryptedPasswordStore.normalizeExactHost(cred.host).equals(host, ignoreCase = true)
+                        EncryptedPasswordStore.isEquivalentOriginForAutofill(
+                            cred.originUrl.ifBlank { cred.host },
+                            url
+                        )
                     }
                 } else {
                     emptyList()
@@ -5854,7 +6054,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 errorCode = errorCode,
                 isOfflineError = offlineError,
                 isSecurityBlocked = false,
-                securityBlockTitle = ""
+                securityBlockTitle = "",
+                canFallbackToHttp = !offlineError && sessionManager.wasTabHttpsUpgraded(tabId, it.url)
             )
         }
     }
@@ -6055,8 +6256,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             return
         }
         val matches = passwordStore.findForHost(pageUrl).filter { cred ->
-            val savedOrigin = WebViewSessionManager.canonicalHttpsOrigin(runCatching { Uri.parse(cred.originUrl) }.getOrNull())
-            savedOrigin == null || savedOrigin == reportedOrigin
+            EncryptedPasswordStore.isEquivalentOriginForAutofill(
+                cred.originUrl.ifBlank { cred.host },
+                pageUrl
+            )
         }
         if (matches.isNotEmpty()) {
             _uiState.update {
@@ -6118,6 +6321,53 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     override fun onWebDialogRequested(dialog: PendingWebDialog) {
         _uiState.update { it.copy(pendingWebDialog = dialog) }
+    }
+
+    override fun onExternalAppPromptRequested(prompt: PendingExternalAppPrompt) {
+        analyticsTracker.recordExternalLinkEvent("prompted", prompt.scheme)
+        _uiState.update { it.copy(pendingExternalAppPrompt = prompt) }
+    }
+
+    override fun onExternalAppUnavailable(tabId: String, scheme: String) {
+        analyticsTracker.recordExternalLinkEvent("unavailable", scheme)
+        val label = com.fevro.browser.engine.BrowserEngineGuards.describeExternalScheme(scheme)
+        showMessage("No app installed to open $label links")
+    }
+
+    fun confirmOpenExternalApp(alwaysAllow: Boolean) {
+        val prompt = _uiState.value.pendingExternalAppPrompt ?: return
+        _uiState.update { it.copy(pendingExternalAppPrompt = null) }
+        if (alwaysAllow) {
+            updatePreferences { it.copy(openLinksInExternalApps = true) }
+        }
+        val launched = sessionManager.openExternalAppUrl(
+            tabId = prompt.tabId,
+            rawUrl = prompt.rawUrl,
+            scheme = prompt.scheme,
+            fallbackUrl = prompt.fallbackUrl
+        )
+        analyticsTracker.recordExternalLinkEvent(
+            outcome = if (launched) "opened" else "failed",
+            scheme = prompt.scheme
+        )
+    }
+
+    fun openExternalFallbackInternally() {
+        val prompt = _uiState.value.pendingExternalAppPrompt ?: return
+        _uiState.update { it.copy(pendingExternalAppPrompt = null) }
+        val fallback = prompt.fallbackUrl
+        if (!fallback.isNullOrBlank()) {
+            sessionManager.loadExternalFallbackUrl(prompt.tabId, fallback)
+            analyticsTracker.recordExternalLinkEvent("fallback_internal", prompt.scheme)
+        } else {
+            analyticsTracker.recordExternalLinkEvent("cancelled", prompt.scheme)
+        }
+    }
+
+    fun dismissExternalAppPrompt() {
+        val prompt = _uiState.value.pendingExternalAppPrompt ?: return
+        _uiState.update { it.copy(pendingExternalAppPrompt = null) }
+        analyticsTracker.recordExternalLinkEvent("cancelled", prompt.scheme)
     }
 
     fun resolveJsAlert(dialogId: String) {

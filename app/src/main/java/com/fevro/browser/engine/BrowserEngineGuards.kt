@@ -39,6 +39,10 @@ object BrowserEngineGuards {
         "geo",
         "market",
         "intent",
+        // Messaging & payment deep links (always user-gesture gated & confirmed by default)
+        "upi",
+        "whatsapp",
+        "tg",
         // Web3 wallet & DEX deep links (strictly user-gesture gated in shouldOverrideUrlLoading)
         "wc",
         "metamask",
@@ -321,6 +325,34 @@ object BrowserEngineGuards {
         return s in ALLOWED_EXTERNAL_SCHEMES
     }
 
+    fun describeExternalScheme(scheme: String?): String {
+        return when (scheme?.lowercase(Locale.US)?.trim().orEmpty()) {
+            "tel" -> "Phone"
+            "mailto" -> "Email"
+            "sms", "smsto" -> "Messages"
+            "geo" -> "Maps"
+            "market" -> "App Store"
+            "upi" -> "Payment app"
+            "whatsapp" -> "WhatsApp"
+            "tg" -> "Telegram"
+            "intent" -> "Another app"
+            "vscode", "vscode-insiders" -> "VS Code"
+            "wc", "metamask", "phantom", "cbwallet", "trust", "rainbow",
+            "rabby", "okx", "solflare", "backpack", "zerion", "uniswap", "bitkeep" -> "Wallet app"
+            else -> "Another app"
+        }
+    }
+
+    fun sanitizeExternalFallbackUrl(rawUrl: String?): String? {
+        val trimmed = rawUrl?.trim().orEmpty()
+        if (trimmed.isEmpty()) return null
+        val parsed = runCatching { URI(trimmed) }.getOrNull() ?: return null
+        val scheme = parsed.scheme?.lowercase(Locale.US).orEmpty()
+        if (scheme != "http" && scheme != "https") return null
+        if (parsed.host.isNullOrBlank()) return null
+        return trimmed
+    }
+
     /**
      * Checks whether a resolved [InetAddress] points to loopback, link-local, RFC-1918 private,
      * CGNAT (100.64.0.0/10), 0.0.0.0/8, IPv6 ULA (fc00::/7), fe80::/10, multicast, or
@@ -468,6 +500,20 @@ object BrowserEngineGuards {
         val host = uri.host ?: return trimmed
         if (isPrivateOrLoopbackHost(host)) return trimmed
         return "https://" + trimmed.substring("http://".length)
+    }
+
+    /**
+     * Returns the plaintext `http://` counterpart for an `https://` URL when the user explicitly
+     * opts to bypass HTTPS-First for a single host in the current session. Returns null for
+     * non-HTTPS or malformed URLs.
+     */
+    fun buildHttpFallbackUrl(rawUrl: String): String? {
+        val trimmed = rawUrl.trim()
+        if (!trimmed.startsWith("https://", ignoreCase = true)) return null
+        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return null
+        val host = uri.host?.takeIf { it.isNotBlank() } ?: return null
+        if (host.contains('@')) return null
+        return "http://" + trimmed.substring("https://".length)
     }
 
     /**

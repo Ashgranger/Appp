@@ -1094,7 +1094,7 @@ class SwiftDownloadEngine(
         _liveSpeedById.update { it - id }
     }
 
-    private fun resolveShareableUri(activityContext: Context, localPath: String): Uri? {
+    internal fun resolveShareableUri(activityContext: Context, localPath: String): Uri? {
         if (localPath.isBlank()) return null
         if (isContentUri(localPath)) return Uri.parse(localPath)
         val file = File(localPath)
