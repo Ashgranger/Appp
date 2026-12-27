@@ -35,7 +35,6 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Speed
@@ -270,7 +269,7 @@ private fun WelcomeOnboardingStep() {
                 textAlign = TextAlign.Center
             )
             Text(
-                text = "Browse fast and distraction-free with built-in tracker blocking, private tabs, and an encrypted on-device password manager.",
+                text = "Meet your fast, lightweight, and privacy-first browser. Fevro keeps pages clean, blocks intrusive trackers automatically, and protects your logins right on your phone.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
@@ -292,9 +291,9 @@ private fun WelcomeOnboardingStep() {
                 subtitle = "Passwords are encrypted locally with your device lock."
             )
             WelcomeHighlightRow(
-                icon = Icons.Rounded.QrCodeScanner,
-                title = "Ready when you are",
-                subtitle = "Quick QR scanner, voice search, and home screen widgets."
+                icon = Icons.Rounded.TouchApp,
+                title = "Made for everyday browsing",
+                subtitle = "Simple one-handed navigation, voice search, and home screen widgets."
             )
         }
     }

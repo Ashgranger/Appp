@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Feedback
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
@@ -164,6 +165,7 @@ fun SettingsAndFiltersScreen(
     onOpenPrivacyPolicy: () -> Unit = {},
     onClearCacheOnly: () -> Unit,
     onClearAllBrowsingData: () -> Unit,
+    onBurnSession: () -> Unit = {},
     onResetAllSitePermissions: () -> Unit,
     onResetAllSettings: () -> Unit,
     onExportSettingsBackup: () -> String = { "" },
@@ -226,6 +228,7 @@ fun SettingsAndFiltersScreen(
     var showAddBlockRuleDialog by remember { mutableStateOf(false) }
     var showAddWhitelistDialog by remember { mutableStateOf(false) }
     var showClearAllDataConfirm by remember { mutableStateOf(false) }
+    var showBurnSessionConfirm by remember { mutableStateOf(false) }
     var showResetSitePermsConfirm by remember { mutableStateOf(false) }
     var showResetAllSettingsConfirm by remember { mutableStateOf(false) }
     var isSearchActive by remember { mutableStateOf(false) }
@@ -1942,6 +1945,19 @@ fun SettingsAndFiltersScreen(
                                 Text("Clear All History, Cache & Cookies", color = MaterialTheme.colorScheme.error)
                             }
                         }
+                        item {
+                            OutlinedButton(
+                                onClick = { showBurnSessionConfirm = true },
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("settings_burn_all_data")
+                            ) {
+                                Icon(Icons.Filled.LocalFireDepartment, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                                Spacer(Modifier.width(8.dp))
+                                Text(strings.burnAllTabsAndData, color = MaterialTheme.colorScheme.error)
+                            }
+                        }
                     }
 
                     SettingsSection.DOWNLOADS -> {
@@ -2205,6 +2221,35 @@ fun SettingsAndFiltersScreen(
                 ) { Text("Clear Now") }
             },
             dismissButton = { TextButton(onClick = { showClearAllDataConfirm = false }) { Text("Cancel") } }
+        )
+    }
+
+    if (showBurnSessionConfirm) {
+        AlertDialog(
+            onDismissRequest = { showBurnSessionConfirm = false },
+            icon = {
+                Icon(
+                    imageVector = Icons.Filled.LocalFireDepartment,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(32.dp)
+                )
+            },
+            title = { Text(strings.burnDialogTitle) },
+            text = { Text(strings.burnDialogMessage) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showBurnSessionConfirm = false
+                        onBurnSession()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.testTag("settings_burn_confirm_button")
+                ) { Text(strings.burnNow) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBurnSessionConfirm = false }) { Text(strings.cancel) }
+            }
         )
     }
 

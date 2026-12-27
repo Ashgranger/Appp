@@ -180,6 +180,52 @@ class AppAnalyticsTracker(
             putString("engine", cleanEngine)
         }
         logFirebaseEvent(EVENT_BROWSER_SEARCH, params)
+        if (!prefs.getBoolean(KEY_FIRST_SEARCH_COMPLETED, false)) {
+            prefs.edit().putBoolean(KEY_FIRST_SEARCH_COMPLETED, true).apply()
+            logFirebaseEvent(EVENT_FIRST_SEARCH_COMPLETED, params)
+        }
+    }
+
+    /**
+     * Records a privacy-safe categorized site load error (never logs URLs, hosts, or page text)
+     * so we can spot real compatibility issues driving uninstalls.
+     */
+    @Synchronized
+    fun recordSiteLoadError(
+        errorCode: Int,
+        description: String,
+        isOffline: Boolean,
+        canHttpFallback: Boolean,
+        isIncognito: Boolean
+    ) {
+        if (isIncognito) return
+        val category = categorizeLoadError(errorCode = errorCode, description = description, isOffline = isOffline)
+        val params = Bundle().apply {
+            putString("category", category)
+            putString("http_fallback", if (canHttpFallback) "yes" else "no")
+        }
+        logFirebaseEvent(EVENT_SITE_LOAD_ERROR, params)
+    }
+
+    /**
+     * Records anonymous context when users wipe browsing data or burn tabs so we can distinguish
+     * routine cleanup from clearing data right after a broken page.
+     */
+    @Synchronized
+    fun recordClearDataContext(
+        source: String,
+        hadRecentError: Boolean,
+        sessionPages: Int,
+        isIncognito: Boolean = false
+    ) {
+        if (isIncognito) return
+        val cleanSource = sanitizeOptionToken(source, maxLength = 32).ifEmpty { "settings_clear" }
+        val params = Bundle().apply {
+            putString("source", cleanSource)
+            putString("after_error", if (hadRecentError) "yes" else "no")
+            putString("session_pages", bucketCount(sessionPages))
+        }
+        logFirebaseEvent(EVENT_CLEAR_DATA_CONTEXT, params)
     }
 
     @Synchronized
@@ -530,6 +576,7 @@ class AppAnalyticsTracker(
         private const val KEY_APK_DOWNLOADS_STARTED = "apk_downloads_started"
         private const val KEY_PASSWORDS_SAVED = "passwords_saved"
         private const val KEY_AUTOFILL_USES = "autofill_uses"
+        private const val KEY_FIRST_SEARCH_COMPLETED = "first_search_completed"
         private const val KEY_OPTION_COUNTS_JSON = "option_counts_json"
         private const val MAX_TRACKED_OPTION_KEYS = 200
 
@@ -539,6 +586,9 @@ class AppAnalyticsTracker(
         private const val EVENT_DAILY_ACTIVE = "browser_daily_active"
         private const val EVENT_PAGE_VISIT = "page_visit"
         private const val EVENT_BROWSER_SEARCH = "browser_search"
+        private const val EVENT_FIRST_SEARCH_COMPLETED = "first_search_completed"
+        private const val EVENT_SITE_LOAD_ERROR = "site_load_error"
+        private const val EVENT_CLEAR_DATA_CONTEXT = "clear_data_context"
         private const val EVENT_TAB_OPENED = "tab_opened"
         private const val EVENT_TAB_SWITCHED = "tab_switched"
         private const val EVENT_FEATURE_USED = "feature_used"
@@ -550,5 +600,29 @@ class AppAnalyticsTracker(
         private const val EVENT_APP_CRASH = "app_crash_captured"
         private const val EVENT_EXTERNAL_LINK = "external_link_action"
         private const val EVENT_ONBOARDING = "onboarding_funnel"
+
+        /**
+         * Maps raw Android WebView error codes and descriptions into a small privacy-safe bucket.
+         */
+        fun categorizeLoadError(errorCode: Int, description: String, isOffline: Boolean): String {
+            if (isOffline) return "offline"
+            val lower = description.lowercase(Locale.US)
+            return when {
+                lower.contains("ssl") || lower.contains("cert") || errorCode == -11 -> "ssl"
+                lower.contains("name_not_resolved") || lower.contains("host") || errorCode == -2 -> "dns"
+                lower.contains("timed_out") || lower.contains("timeout") || errorCode == -8 -> "timeout"
+                lower.contains("connection_refused") || lower.contains("connect") || errorCode == -6 -> "connection"
+                lower.contains("redirect") || errorCode == -9 -> "redirects"
+                lower.contains("unsupported_scheme") || errorCode == -10 -> "scheme"
+                else -> "other"
+            }
+        }
+
+        fun bucketCount(count: Int): String = when {
+            count <= 0 -> "0"
+            count <= 3 -> "1_3"
+            count <= 10 -> "4_10"
+            else -> "11_plus"
+        }
     }
 }

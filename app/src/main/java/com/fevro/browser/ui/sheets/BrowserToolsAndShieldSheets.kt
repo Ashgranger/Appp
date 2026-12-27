@@ -230,7 +230,6 @@ fun BrowserToolsSheet(
     onMoveActiveTabToWorkspace: (String) -> Unit = {},
     onAdvancedToolsExpanded: () -> Unit = {}
 ) {
-    var showBurnConfirm by remember { mutableStateOf(false) }
     var showCategoryPicker by remember { mutableStateOf(false) }
     var showWorkspacePicker by remember { mutableStateOf(false) }
     var showAutoRefreshPicker by remember { mutableStateOf(false) }
@@ -945,27 +944,6 @@ fun BrowserToolsSheet(
                     onClick = onOpenFeedback,
                     tag = "menu_feedback"
                 )
-                if (!tab.isStartPage) {
-                    Spacer(Modifier.height(10.dp))
-                    // Burn All Tabs & Browsing Data Button (hidden on Start Page)
-                    OutlinedButton(
-                        onClick = { showBurnConfirm = true },
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("menu_burn_data_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.LocalFireDepartment,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(strings.burnAllTabsAndData, color = MaterialTheme.colorScheme.error)
-                    }
-                }
             }
         }
     }
@@ -1035,35 +1013,6 @@ fun BrowserToolsSheet(
             },
             confirmButton = {
                 TextButton(onClick = { showAutoRefreshPicker = false }) { Text("Close") }
-            }
-        )
-    }
-
-    if (showBurnConfirm) {
-        AlertDialog(
-            onDismissRequest = { showBurnConfirm = false },
-            icon = {
-                Icon(
-                    imageVector = Icons.Filled.LocalFireDepartment,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.size(32.dp)
-                )
-            },
-            title = { Text(strings.burnDialogTitle) },
-            text = { Text(strings.burnDialogMessage) },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showBurnConfirm = false
-                        onDismiss()
-                        onBurnSession()
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                ) { Text(strings.burnNow) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showBurnConfirm = false }) { Text(strings.cancel) }
             }
         )
     }

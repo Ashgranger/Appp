@@ -1,12 +1,16 @@
 package com.fevro.browser
 
 import android.app.Application
+import android.content.ComponentCallbacks2
 import android.util.Log
+import coil.Coil
 import coil.ImageLoader
 import coil.ImageLoaderFactory
+import coil.memory.MemoryCache
 import com.fevro.browser.data.CrashReportManager
 import com.fevro.browser.data.RegionDetector
 import com.fevro.browser.engine.GpuEnvironment
+import com.fevro.browser.engine.LowRamPolicy
 import com.fevro.browser.engine.SecureDnsResolver
 import com.fevro.browser.ui.components.PrivacyConsentStore
 import com.google.firebase.FirebaseApp
@@ -35,6 +39,7 @@ class FevroApplication : Application(), ImageLoaderFactory {
     }
 
     override fun newImageLoader(): ImageLoader {
+        val isLowRam = LowRamPolicy.isLowRam(this)
         val hardenedClient = OkHttpClient.Builder()
             .dns(SecureDnsResolver.PublicOnlyDns)
             .cookieJar(CookieJar.NO_COOKIES)
@@ -44,7 +49,26 @@ class FevroApplication : Application(), ImageLoaderFactory {
             .build()
         return ImageLoader.Builder(this)
             .okHttpClient(hardenedClient)
-            .allowHardware(!GpuEnvironment.isEmulatedGpu)
+            .memoryCache {
+                MemoryCache.Builder(this)
+                    .maxSizePercent(LowRamPolicy.coilMemoryPercent(this))
+                    .build()
+            }
+            .allowRgb565(isLowRam)
+            .allowHardware(!GpuEnvironment.isEmulatedGpu && !isLowRam)
             .build()
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW || level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+            runCatching { Coil.imageLoader(this).memoryCache?.clear() }
+        }
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        runCatching { Coil.imageLoader(this).memoryCache?.clear() }
     }
 }

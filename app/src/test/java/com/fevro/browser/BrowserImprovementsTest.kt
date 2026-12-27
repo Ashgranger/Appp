@@ -311,4 +311,39 @@ class BrowserImprovementsTest {
             )
         )
     }
+
+    @Test
+    fun lowRamPolicyScalesBudgetsForBudgetMidAndHighRamDevices() {
+        val twoGb = 2_000_000_000L
+        val fourGb = 4_294_967_296L
+        val eightGb = 8_589_934_592L
+        assertTrue(com.fevro.browser.engine.LowRamPolicy.isLowRamTier(isLowRamDevice = false, totalMemBytes = twoGb))
+        assertTrue(com.fevro.browser.engine.LowRamPolicy.isLowRamTier(isLowRamDevice = true, totalMemBytes = eightGb))
+        assertFalse(com.fevro.browser.engine.LowRamPolicy.isLowRamTier(isLowRamDevice = false, totalMemBytes = eightGb))
+        assertEquals(2, com.fevro.browser.engine.LowRamPolicy.maxResidentWebViews(false, twoGb))
+        assertEquals(4, com.fevro.browser.engine.LowRamPolicy.maxResidentWebViews(false, fourGb))
+        assertEquals(6, com.fevro.browser.engine.LowRamPolicy.maxResidentWebViews(false, eightGb))
+        assertEquals(6 * 1024, com.fevro.browser.engine.LowRamPolicy.pdfCacheKb(true, twoGb))
+        assertEquals(16 * 1024, com.fevro.browser.engine.LowRamPolicy.pdfCacheKb(false, eightGb))
+        assertEquals(
+            1,
+            com.fevro.browser.engine.LowRamPolicy.maxResidentOnTrim(
+                android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL,
+                baseMax = 6
+            )
+        )
+    }
+
+    @Test
+    fun analyticsErrorCategorizerAndBucketCountArePrivacySafe() {
+        assertEquals("offline", com.fevro.browser.data.AppAnalyticsTracker.categorizeLoadError(-2, "net::ERR_NAME_NOT_RESOLVED", true))
+        assertEquals("ssl", com.fevro.browser.data.AppAnalyticsTracker.categorizeLoadError(-11, "SSL handshake failed", false))
+        assertEquals("dns", com.fevro.browser.data.AppAnalyticsTracker.categorizeLoadError(-2, "net::ERR_NAME_NOT_RESOLVED", false))
+        assertEquals("timeout", com.fevro.browser.data.AppAnalyticsTracker.categorizeLoadError(-8, "Connection timed out", false))
+        assertEquals("other", com.fevro.browser.data.AppAnalyticsTracker.categorizeLoadError(0, "unknown", false))
+        assertEquals("0", com.fevro.browser.data.AppAnalyticsTracker.bucketCount(0))
+        assertEquals("1_3", com.fevro.browser.data.AppAnalyticsTracker.bucketCount(3))
+        assertEquals("4_10", com.fevro.browser.data.AppAnalyticsTracker.bucketCount(7))
+        assertEquals("11_plus", com.fevro.browser.data.AppAnalyticsTracker.bucketCount(25))
+    }
 }

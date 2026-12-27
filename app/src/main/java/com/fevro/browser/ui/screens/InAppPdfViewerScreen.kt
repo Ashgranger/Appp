@@ -101,8 +101,10 @@ fun InAppPdfViewerScreen(
     var isLoading by remember(uriString) { mutableStateOf(true) }
     val renderMutex = remember(uriString) { Mutex() }
 
-    val pageCache = remember(uriString) {
-        object : LruCache<Int, Bitmap>(16 * 1024) {
+    val isLowRamDevice = remember(context) { com.fevro.browser.engine.LowRamPolicy.isLowRam(context) }
+    val pageCache = remember(uriString, isLowRamDevice) {
+        val cacheKb = com.fevro.browser.engine.LowRamPolicy.pdfCacheKb(context)
+        object : LruCache<Int, Bitmap>(cacheKb) {
             override fun sizeOf(key: Int, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
         }
     }
@@ -363,7 +365,8 @@ fun InAppPdfViewerScreen(
                                     pageIndex = index,
                                     renderer = activeRenderer,
                                     renderMutex = renderMutex,
-                                    cache = pageCache
+                                    cache = pageCache,
+                                    maxRenderWidth = if (isLowRamDevice) 960 else 1280
                                 )
                             }
                         }
@@ -395,12 +398,13 @@ private fun PdfPageCard(
     pageIndex: Int,
     renderer: PdfRenderer,
     renderMutex: Mutex,
-    cache: LruCache<Int, Bitmap>
+    cache: LruCache<Int, Bitmap>,
+    maxRenderWidth: Int
 ) {
     var bitmap by remember(renderer, pageIndex) { mutableStateOf(cache.get(pageIndex)) }
     var aspectRatio by remember(renderer, pageIndex) { mutableFloatStateOf(0.77f) }
 
-    LaunchedEffect(renderer, pageIndex) {
+    LaunchedEffect(renderer, pageIndex, maxRenderWidth) {
         if (bitmap != null && !bitmap!!.isRecycled) return@LaunchedEffect
         val rendered = withContext(Dispatchers.IO) {
             renderMutex.withLock {
@@ -409,9 +413,8 @@ private fun PdfPageCard(
                 }
                 runCatching {
                     renderer.openPage(pageIndex).use { page ->
-                        val maxWidth = 1280
-                        val scale = (maxWidth.toFloat() / page.width.coerceAtLeast(1)).coerceIn(1f, 2.5f)
-                        val targetW = (page.width * scale).toInt().coerceIn(320, 1600)
+                        val scale = (maxRenderWidth.toFloat() / page.width.coerceAtLeast(1)).coerceIn(1f, 2.5f)
+                        val targetW = (page.width * scale).toInt().coerceIn(320, maxRenderWidth.coerceAtLeast(960))
                         val targetH = (page.height * scale).toInt().coerceIn(320, 2400)
                         val out = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
                         out.eraseColor(android.graphics.Color.WHITE)

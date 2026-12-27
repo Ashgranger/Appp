@@ -3,6 +3,7 @@ package com.fevro.browser.viewmodel
 import android.app.Application
 import android.content.Context
 import android.net.Uri
+import android.os.SystemClock
 import android.view.View
 import android.webkit.WebChromeClient
 import android.webkit.WebView
@@ -4318,9 +4319,24 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         showMessage("Search engine: ${nextEngine.name}")
     }
 
-    /** DuckDuckGo-inspired one-tap Privacy Burn: closes all tabs and wipes history, cache, and cookies */
-    fun burnSessionData() {
+    @Volatile
+    private var lastPageErrorElapsedMs: Long = 0L
+
+    private fun hadRecentSiteError(): Boolean {
+        val prev = lastPageErrorElapsedMs
+        if (prev == 0L) return false
+        return (SystemClock.elapsedRealtime() - prev) in 0L..120_000L
+    }
+
+    /** DuckDuckGo-inspired Privacy Burn: closes all tabs and wipes history, cache, and cookies */
+    fun burnSessionData(source: String = "burn") {
         val state = _uiState.value
+        analyticsTracker.recordClearDataContext(
+            source = source,
+            hadRecentError = hadRecentSiteError(),
+            sessionPages = state.history.size.coerceAtLeast(state.tabs.count { !it.isStartPage }),
+            isIncognito = state.activeTab?.isIncognito == true
+        )
         closedTabUndoBuffer.clear()
         state.tabs.forEach { sessionManager.destroyTab(it.id) }
         BrowserMediaHub.stopMedia(getApplication())
@@ -4523,7 +4539,20 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         return false
     }
 
-    fun clearBrowsingData(clearHistory: Boolean, clearCache: Boolean, clearCookies: Boolean, sinceMillis: Long = 0L) {
+    fun clearBrowsingData(
+        clearHistory: Boolean,
+        clearCache: Boolean,
+        clearCookies: Boolean,
+        sinceMillis: Long = 0L,
+        source: String = "settings_clear"
+    ) {
+        val state = _uiState.value
+        analyticsTracker.recordClearDataContext(
+            source = source,
+            hadRecentError = hadRecentSiteError(),
+            sessionPages = state.history.size.coerceAtLeast(state.tabs.count { !it.isStartPage }),
+            isIncognito = state.activeTab?.isIncognito == true
+        )
         viewModelScope.launch {
             if (clearHistory) {
                 if (sinceMillis > 0L) {
@@ -6045,6 +6074,16 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 networkTransportLabel = connectivity.transportLabel
             )
         }
+        val currentUrl = _uiState.value.tabs.firstOrNull { it.id == tabId }?.url.orEmpty()
+        val canHttpFallback = !offlineError && sessionManager.wasTabHttpsUpgraded(tabId, currentUrl)
+        lastPageErrorElapsedMs = SystemClock.elapsedRealtime()
+        analyticsTracker.recordSiteLoadError(
+            errorCode = errorCode,
+            description = description,
+            isOffline = offlineError,
+            canHttpFallback = canHttpFallback,
+            isIncognito = isTabIncognito(tabId)
+        )
         updateTab(tabId) {
             it.copy(
                 isLoading = false,
@@ -6061,6 +6100,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     override fun onSslCertificateError(tabId: String, url: String, reason: String) {
+        lastPageErrorElapsedMs = SystemClock.elapsedRealtime()
+        analyticsTracker.recordSiteLoadError(
+            errorCode = -11,
+            description = "ssl $reason",
+            isOffline = false,
+            canHttpFallback = false,
+            isIncognito = isTabIncognito(tabId)
+        )
         updateTab(tabId) {
             it.copy(
                 url = url.ifBlank { it.url },

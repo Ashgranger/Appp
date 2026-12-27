@@ -833,13 +833,14 @@ class WebViewSessionManager(
         // Skip eager offscreen WebView pre-warming on virtualized/emulated GPUs where
         // initializing Chromium before a tab actually navigates probes missing DRM render nodes
         // ("Failed to open rendernode: No such file or directory") and wastes GPU memory.
-        if (isEmulatedGpu || prewarmedWebView != null || prewarmScheduled || pool.size >= 6) return
+        val maxResident = LowRamPolicy.maxResidentWebViews(context)
+        if (isEmulatedGpu || LowRamPolicy.isLowRam(context) || prewarmedWebView != null || prewarmScheduled || pool.size >= maxResident) return
         prewarmScheduled = true
         runCatching {
             Looper.getMainLooper().queue.addIdleHandler {
                 prewarmScheduled = false
                 purgeStaleIncognitoProfileIfNeeded()
-                if (prewarmedWebView == null && pool.size < 6) {
+                if (prewarmedWebView == null && pool.size < maxResident) {
                     runCatching { prewarmedWebView = createRawWebView() }
                 }
                 false
@@ -871,7 +872,8 @@ class WebViewSessionManager(
             return existing
         }
 
-        evictOverflowBackgroundWebViews(protectedTabId = tabId, maxResident = MAX_RESIDENT_WEBVIEWS - 1)
+        val adaptiveMaxResident = LowRamPolicy.maxResidentWebViews(context)
+        evictOverflowBackgroundWebViews(protectedTabId = tabId, maxResident = (adaptiveMaxResident - 1).coerceAtLeast(1))
         ensureServiceWorkerConfigured()
 
         if (isIncognito) {
@@ -944,21 +946,21 @@ class WebViewSessionManager(
      * Responds to Android system memory pressure so foreground heavy web apps
      * (Polymarket, Perp DEXs, GitHub Codespaces) retain enough renderer RAM instead of OOMing.
      */
+    @Suppress("DEPRECATION")
     fun trimInactiveWebViews(level: Int) {
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE ||
+            level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
+        ) {
             prewarmedWebView?.let { standby ->
                 runCatching { standby.destroy() }
                 prewarmedWebView = null
             }
         }
-        val targetMaxResident = when {
-            level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE -> 1
-            level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE -> 2
-            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL -> 2
-            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> 3
-            else -> return
+        val baseMax = LowRamPolicy.maxResidentWebViews(context)
+        val targetMaxResident = LowRamPolicy.maxResidentOnTrim(level, baseMax)
+        if (targetMaxResident < pool.size) {
+            evictOverflowBackgroundWebViews(protectedTabId = activeTabIdRef, maxResident = targetMaxResident)
         }
-        evictOverflowBackgroundWebViews(protectedTabId = activeTabIdRef, maxResident = targetMaxResident)
     }
 
     fun getWebView(tabId: String): WebView? = pool[tabId]
