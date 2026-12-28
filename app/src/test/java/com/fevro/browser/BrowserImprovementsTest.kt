@@ -156,6 +156,11 @@ class BrowserImprovementsTest {
 
     @Test
     fun defaultBrowserPromptRequiresDeepUsageAndRespectsAutoDismiss() {
+        val dayMs = com.fevro.browser.viewmodel.DefaultBrowserPromptPolicy.DAY_MS
+        val firstSeen = 1_000_000L
+        val afterTwoDays = firstSeen + (2L * dayMs)
+
+        // Deep usage required even after 2 days
         assertFalse(
             com.fevro.browser.viewmodel.DefaultBrowserPromptPolicy.shouldShow(
                 isDefaultBrowser = false,
@@ -164,7 +169,9 @@ class BrowserImprovementsTest {
                 hasCompletedOnboarding = true,
                 isIncognito = false,
                 totalSessions = 5,
-                totalPagesVisited = 10
+                totalPagesVisited = 10,
+                firstSeenAtMs = firstSeen,
+                nowMs = afterTwoDays
             )
         )
         assertFalse(
@@ -175,9 +182,26 @@ class BrowserImprovementsTest {
                 hasCompletedOnboarding = true,
                 isIncognito = false,
                 totalSessions = 2,
-                totalPagesVisited = 30
+                totalPagesVisited = 30,
+                firstSeenAtMs = firstSeen,
+                nowMs = afterTwoDays
             )
         )
+        // Before 2 days: hidden
+        assertFalse(
+            com.fevro.browser.viewmodel.DefaultBrowserPromptPolicy.shouldShow(
+                isDefaultBrowser = false,
+                promptDismissed = false,
+                autoDismissedThisSession = false,
+                hasCompletedOnboarding = true,
+                isIncognito = false,
+                totalSessions = 5,
+                totalPagesVisited = 20,
+                firstSeenAtMs = firstSeen,
+                nowMs = afterTwoDays - 1L
+            )
+        )
+        // At 2 days: eligible once
         assertTrue(
             com.fevro.browser.viewmodel.DefaultBrowserPromptPolicy.shouldShow(
                 isDefaultBrowser = false,
@@ -186,9 +210,29 @@ class BrowserImprovementsTest {
                 hasCompletedOnboarding = true,
                 isIncognito = false,
                 totalSessions = 5,
-                totalPagesVisited = 20
+                totalPagesVisited = 20,
+                firstSeenAtMs = firstSeen,
+                nowMs = afterTwoDays
             )
         )
+        // While active in the same session, stays visible even after recording lastShownAtMs
+        assertTrue(
+            com.fevro.browser.viewmodel.DefaultBrowserPromptPolicy.shouldShow(
+                isDefaultBrowser = false,
+                promptDismissed = false,
+                autoDismissedThisSession = false,
+                activeThisSession = true,
+                hasCompletedOnboarding = true,
+                isIncognito = false,
+                totalSessions = 5,
+                totalPagesVisited = 20,
+                firstSeenAtMs = firstSeen,
+                lastShownAtMs = afterTwoDays,
+                shownCount = 1,
+                nowMs = afterTwoDays
+            )
+        )
+        // Auto-dismissed this session: hidden
         assertFalse(
             com.fevro.browser.viewmodel.DefaultBrowserPromptPolicy.shouldShow(
                 isDefaultBrowser = false,
@@ -197,7 +241,95 @@ class BrowserImprovementsTest {
                 hasCompletedOnboarding = true,
                 isIncognito = false,
                 totalSessions = 10,
-                totalPagesVisited = 50
+                totalPagesVisited = 50,
+                firstSeenAtMs = firstSeen,
+                nowMs = afterTwoDays
+            )
+        )
+        // After 1st show: hidden for 3 full days
+        assertFalse(
+            com.fevro.browser.viewmodel.DefaultBrowserPromptPolicy.shouldShow(
+                isDefaultBrowser = false,
+                promptDismissed = false,
+                hasCompletedOnboarding = true,
+                isIncognito = false,
+                totalSessions = 10,
+                totalPagesVisited = 50,
+                firstSeenAtMs = firstSeen,
+                lastShownAtMs = afterTwoDays,
+                shownCount = 1,
+                nowMs = afterTwoDays + (3L * dayMs) - 1L
+            )
+        )
+        val secondShowAt = afterTwoDays + (3L * dayMs)
+        assertTrue(
+            com.fevro.browser.viewmodel.DefaultBrowserPromptPolicy.shouldShow(
+                isDefaultBrowser = false,
+                promptDismissed = false,
+                hasCompletedOnboarding = true,
+                isIncognito = false,
+                totalSessions = 10,
+                totalPagesVisited = 50,
+                firstSeenAtMs = firstSeen,
+                lastShownAtMs = afterTwoDays,
+                shownCount = 1,
+                nowMs = secondShowAt
+            )
+        )
+        // After 2nd show: hidden for 5 full days
+        assertFalse(
+            com.fevro.browser.viewmodel.DefaultBrowserPromptPolicy.shouldShow(
+                isDefaultBrowser = false,
+                promptDismissed = false,
+                hasCompletedOnboarding = true,
+                isIncognito = false,
+                totalSessions = 10,
+                totalPagesVisited = 50,
+                firstSeenAtMs = firstSeen,
+                lastShownAtMs = secondShowAt,
+                shownCount = 2,
+                nowMs = secondShowAt + (5L * dayMs) - 1L
+            )
+        )
+        assertTrue(
+            com.fevro.browser.viewmodel.DefaultBrowserPromptPolicy.shouldShow(
+                isDefaultBrowser = false,
+                promptDismissed = false,
+                hasCompletedOnboarding = true,
+                isIncognito = false,
+                totalSessions = 10,
+                totalPagesVisited = 50,
+                firstSeenAtMs = firstSeen,
+                lastShownAtMs = secondShowAt,
+                shownCount = 2,
+                nowMs = secondShowAt + (5L * dayMs)
+            )
+        )
+        // Clock rollback or missing firstSeen fails closed
+        assertFalse(
+            com.fevro.browser.viewmodel.DefaultBrowserPromptPolicy.shouldShow(
+                isDefaultBrowser = false,
+                promptDismissed = false,
+                hasCompletedOnboarding = true,
+                isIncognito = false,
+                totalSessions = 10,
+                totalPagesVisited = 50,
+                firstSeenAtMs = 0L,
+                nowMs = afterTwoDays
+            )
+        )
+        assertFalse(
+            com.fevro.browser.viewmodel.DefaultBrowserPromptPolicy.shouldShow(
+                isDefaultBrowser = false,
+                promptDismissed = false,
+                hasCompletedOnboarding = true,
+                isIncognito = false,
+                totalSessions = 10,
+                totalPagesVisited = 50,
+                firstSeenAtMs = firstSeen,
+                lastShownAtMs = secondShowAt,
+                shownCount = 2,
+                nowMs = secondShowAt - 10_000L
             )
         )
     }

@@ -144,6 +144,7 @@ fun StartPageView(
     onRequestSetDefaultBrowser: () -> Unit,
     onDismissDefaultBrowserPrompt: () -> Unit,
     onAutoDismissDefaultBrowserPrompt: () -> Unit = {},
+    onDefaultBrowserPromptShown: () -> Unit = {},
     consumedClipboardUrls: Set<String> = emptySet(),
     onConsumeClipboardUrl: (String) -> Unit = {},
     onOpenCustomization: () -> Unit,
@@ -249,6 +250,7 @@ fun StartPageView(
                 onRequestSetDefaultBrowser = onRequestSetDefaultBrowser,
                 onDismissDefaultBrowserPrompt = onDismissDefaultBrowserPrompt,
                 onAutoDismissDefaultBrowserPrompt = onAutoDismissDefaultBrowserPrompt,
+                onDefaultBrowserPromptShown = onDefaultBrowserPromptShown,
                 onSwitchMode = onSwitchMode,
                 onOpenSettings = onOpenSettings,
                 onOpenOmnibox = onOpenOmnibox,
@@ -425,7 +427,8 @@ fun StartPageView(
                     DelayedDefaultBrowserBanner(
                         onSetDefault = onRequestSetDefaultBrowser,
                         onDismiss = onDismissDefaultBrowserPrompt,
-                        onAutoDismiss = onAutoDismissDefaultBrowserPrompt
+                        onAutoDismiss = onAutoDismissDefaultBrowserPrompt,
+                        onShown = onDefaultBrowserPromptShown
                     )
                 }
             }
@@ -1289,9 +1292,11 @@ private fun AddSpeedDialDialog(
 internal fun DelayedDefaultBrowserBanner(
     onSetDefault: () -> Unit,
     onDismiss: () -> Unit,
-    onAutoDismiss: () -> Unit = onDismiss
+    onAutoDismiss: () -> Unit = onDismiss,
+    onShown: () -> Unit = {}
 ) {
     LaunchedEffect(Unit) {
+        onShown()
         kotlinx.coroutines.delay(com.fevro.browser.viewmodel.DefaultBrowserPromptPolicy.AUTO_DISMISS_MS)
         onAutoDismiss()
     }

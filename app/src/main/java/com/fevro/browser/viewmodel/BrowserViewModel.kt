@@ -838,6 +838,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     )
                 }
                 if (!wasPreferencesLoaded) {
+                    if (prefs.defaultBrowserPromptFirstSeenAtMs <= 0L) {
+                        val nowMs = System.currentTimeMillis()
+                        updatePreferences { current ->
+                            if (current.defaultBrowserPromptFirstSeenAtMs > 0L) current
+                            else current.copy(defaultBrowserPromptFirstSeenAtMs = nowMs)
+                        }
+                    }
                     if (consented && !isChinaRegion) {
                         runCatching { analyticsTracker.recordForegroundResume() }
                         if (com.fevro.browser.data.RegionDetector.isAutoDetectionEnabled) {
@@ -1159,28 +1166,83 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun refreshDefaultBrowserStatus() {
         val isDefault = DefaultBrowserHelper.isDefaultBrowser(getApplication())
+        val nowMs = System.currentTimeMillis()
         _uiState.update { state ->
-            if (state.isDefaultBrowser == isDefault) state else state.copy(isDefaultBrowser = isDefault)
+            state.copy(
+                isDefaultBrowser = isDefault,
+                defaultBrowserPromptCheckTimeMs = nowMs
+            )
         }
     }
 
     fun onDefaultBrowserRequestResult() {
         val wasDefault = _uiState.value.isDefaultBrowser
         val isNowDefault = DefaultBrowserHelper.isDefaultBrowser(getApplication())
-        _uiState.update { it.copy(isDefaultBrowser = isNowDefault) }
+        _uiState.update {
+            it.copy(
+                isDefaultBrowser = isNowDefault,
+                defaultBrowserBannerActiveThisSession = if (isNowDefault) false else it.defaultBrowserBannerActiveThisSession
+            )
+        }
         if (isNowDefault && !wasDefault) {
             analyticsTracker.recordFeatureUsed("default_browser_set", isIncognito = _uiState.value.activeTab?.isIncognito == true)
             showMessage("Fevro is now your default browser")
         }
     }
 
+    fun recordDefaultBrowserBannerShown() {
+        val state = _uiState.value
+        if (state.defaultBrowserBannerActiveThisSession || state.defaultBrowserBannerAutoDismissed) {
+            return
+        }
+        val nowMs = System.currentTimeMillis()
+        val eligible = DefaultBrowserPromptPolicy.shouldShow(
+            isDefaultBrowser = state.isDefaultBrowser,
+            promptDismissed = state.preferences.defaultBrowserPromptDismissed,
+            autoDismissedThisSession = state.defaultBrowserBannerAutoDismissed,
+            activeThisSession = false,
+            hasCompletedOnboarding = state.preferences.hasCompletedOnboarding,
+            isIncognito = state.activeTab?.isIncognito == true,
+            totalSessions = state.totalSessions,
+            totalPagesVisited = state.totalPagesVisited,
+            firstSeenAtMs = state.preferences.defaultBrowserPromptFirstSeenAtMs,
+            lastShownAtMs = state.preferences.defaultBrowserPromptLastShownAtMs,
+            shownCount = state.preferences.defaultBrowserPromptShownCount,
+            nowMs = nowMs
+        )
+        if (!eligible) return
+        _uiState.update {
+            it.copy(
+                defaultBrowserBannerActiveThisSession = true,
+                defaultBrowserPromptCheckTimeMs = nowMs
+            )
+        }
+        updatePreferences { current ->
+            current.copy(
+                defaultBrowserPromptLastShownAtMs = nowMs,
+                defaultBrowserPromptShownCount = current.defaultBrowserPromptShownCount + 1
+            )
+        }
+    }
+
     fun dismissDefaultBrowserPrompt() {
         analyticsTracker.recordFeatureUsed("default_browser_dismissed", isIncognito = _uiState.value.activeTab?.isIncognito == true)
+        _uiState.update {
+            it.copy(
+                defaultBrowserBannerAutoDismissed = true,
+                defaultBrowserBannerActiveThisSession = false
+            )
+        }
         updatePreferences { it.copy(defaultBrowserPromptDismissed = true) }
     }
 
     fun autoDismissDefaultBrowserBannerForSession() {
-        _uiState.update { it.copy(defaultBrowserBannerAutoDismissed = true) }
+        _uiState.update {
+            it.copy(
+                defaultBrowserBannerAutoDismissed = true,
+                defaultBrowserBannerActiveThisSession = false
+            )
+        }
     }
 
     fun pinActiveSiteToHomeScreen(context: Context) {

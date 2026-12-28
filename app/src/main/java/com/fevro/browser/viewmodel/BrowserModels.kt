@@ -36,15 +36,24 @@ object DefaultBrowserPromptPolicy {
     const val MIN_SESSIONS_BEFORE_PROMPT = 5
     const val MIN_PAGES_BEFORE_PROMPT = 20
     const val AUTO_DISMISS_MS = 6_000L
+    const val DAY_MS = 24L * 60L * 60L * 1000L
+    const val INITIAL_DELAY_MS = 2L * DAY_MS
+    const val COOLDOWN_AFTER_FIRST_SHOW_MS = 3L * DAY_MS
+    const val COOLDOWN_AFTER_SUBSEQUENT_SHOW_MS = 5L * DAY_MS
 
     fun shouldShow(
         isDefaultBrowser: Boolean,
         promptDismissed: Boolean,
         autoDismissedThisSession: Boolean = false,
+        activeThisSession: Boolean = false,
         hasCompletedOnboarding: Boolean,
         isIncognito: Boolean,
         totalSessions: Int,
-        totalPagesVisited: Int
+        totalPagesVisited: Int,
+        firstSeenAtMs: Long,
+        lastShownAtMs: Long = 0L,
+        shownCount: Int = 0,
+        nowMs: Long
     ): Boolean {
         if (isDefaultBrowser ||
             promptDismissed ||
@@ -54,8 +63,29 @@ object DefaultBrowserPromptPolicy {
         ) {
             return false
         }
-        return totalSessions >= MIN_SESSIONS_BEFORE_PROMPT &&
-            totalPagesVisited >= MIN_PAGES_BEFORE_PROMPT
+        if (totalSessions < MIN_SESSIONS_BEFORE_PROMPT ||
+            totalPagesVisited < MIN_PAGES_BEFORE_PROMPT
+        ) {
+            return false
+        }
+        if (activeThisSession) {
+            return true
+        }
+        if (firstSeenAtMs <= 0L || nowMs < firstSeenAtMs) {
+            return false
+        }
+        if (shownCount <= 0) {
+            return nowMs - firstSeenAtMs >= INITIAL_DELAY_MS
+        }
+        if (lastShownAtMs <= 0L || nowMs < lastShownAtMs) {
+            return false
+        }
+        val requiredCooldownMs = if (shownCount == 1) {
+            COOLDOWN_AFTER_FIRST_SHOW_MS
+        } else {
+            COOLDOWN_AFTER_SUBSEQUENT_SHOW_MS
+        }
+        return nowMs - lastShownAtMs >= requiredCooldownMs
     }
 }
 
@@ -546,6 +576,8 @@ data class BrowserUiState(
     // System Default Browser status & delayed prompt eligibility
     val isDefaultBrowser: Boolean = false,
     val defaultBrowserBannerAutoDismissed: Boolean = false,
+    val defaultBrowserBannerActiveThisSession: Boolean = false,
+    val defaultBrowserPromptCheckTimeMs: Long = System.currentTimeMillis(),
     val totalSessions: Int = 0,
     val totalPagesVisited: Int = 0,
     val pendingExternalAppPrompt: PendingExternalAppPrompt? = null,
@@ -566,10 +598,15 @@ data class BrowserUiState(
             isDefaultBrowser = isDefaultBrowser,
             promptDismissed = preferences.defaultBrowserPromptDismissed,
             autoDismissedThisSession = defaultBrowserBannerAutoDismissed,
+            activeThisSession = defaultBrowserBannerActiveThisSession,
             hasCompletedOnboarding = preferences.hasCompletedOnboarding,
             isIncognito = activeTab?.isIncognito == true,
             totalSessions = totalSessions,
-            totalPagesVisited = totalPagesVisited
+            totalPagesVisited = totalPagesVisited,
+            firstSeenAtMs = preferences.defaultBrowserPromptFirstSeenAtMs,
+            lastShownAtMs = preferences.defaultBrowserPromptLastShownAtMs,
+            shownCount = preferences.defaultBrowserPromptShownCount,
+            nowMs = defaultBrowserPromptCheckTimeMs
         )
 
     val unreadReadingListCount: Int

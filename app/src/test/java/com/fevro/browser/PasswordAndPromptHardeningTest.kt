@@ -32,6 +32,9 @@ class PasswordAndPromptHardeningTest {
 
     @Test
     fun defaultBrowserPrompt_hiddenAtStartAndShownLater() {
+        val firstSeen = 1_000_000L
+        val afterTwoDays = firstSeen + DefaultBrowserPromptPolicy.INITIAL_DELAY_MS
+
         assertFalse(
             DefaultBrowserPromptPolicy.shouldShow(
                 isDefaultBrowser = false,
@@ -39,7 +42,9 @@ class PasswordAndPromptHardeningTest {
                 hasCompletedOnboarding = false,
                 isIncognito = false,
                 totalSessions = 10,
-                totalPagesVisited = 20
+                totalPagesVisited = 20,
+                firstSeenAtMs = firstSeen,
+                nowMs = afterTwoDays
             )
         )
         assertFalse(
@@ -49,7 +54,9 @@ class PasswordAndPromptHardeningTest {
                 hasCompletedOnboarding = true,
                 isIncognito = false,
                 totalSessions = 1,
-                totalPagesVisited = 2
+                totalPagesVisited = 2,
+                firstSeenAtMs = firstSeen,
+                nowMs = afterTwoDays
             )
         )
         assertFalse(
@@ -59,7 +66,9 @@ class PasswordAndPromptHardeningTest {
                 hasCompletedOnboarding = true,
                 isIncognito = false,
                 totalSessions = 3,
-                totalPagesVisited = 0
+                totalPagesVisited = 0,
+                firstSeenAtMs = firstSeen,
+                nowMs = afterTwoDays
             )
         )
         assertFalse(
@@ -69,7 +78,21 @@ class PasswordAndPromptHardeningTest {
                 hasCompletedOnboarding = true,
                 isIncognito = false,
                 totalSessions = 1,
-                totalPagesVisited = 5
+                totalPagesVisited = 5,
+                firstSeenAtMs = firstSeen,
+                nowMs = afterTwoDays
+            )
+        )
+        assertFalse(
+            DefaultBrowserPromptPolicy.shouldShow(
+                isDefaultBrowser = false,
+                promptDismissed = false,
+                hasCompletedOnboarding = true,
+                isIncognito = false,
+                totalSessions = 5,
+                totalPagesVisited = 20,
+                firstSeenAtMs = firstSeen,
+                nowMs = firstSeen + DefaultBrowserPromptPolicy.DAY_MS
             )
         )
         assertTrue(
@@ -79,7 +102,9 @@ class PasswordAndPromptHardeningTest {
                 hasCompletedOnboarding = true,
                 isIncognito = false,
                 totalSessions = 5,
-                totalPagesVisited = 20
+                totalPagesVisited = 20,
+                firstSeenAtMs = firstSeen,
+                nowMs = afterTwoDays
             )
         )
         assertFalse(
@@ -89,7 +114,9 @@ class PasswordAndPromptHardeningTest {
                 hasCompletedOnboarding = true,
                 isIncognito = true,
                 totalSessions = 5,
-                totalPagesVisited = 10
+                totalPagesVisited = 20,
+                firstSeenAtMs = firstSeen,
+                nowMs = afterTwoDays
             )
         )
         assertFalse(
@@ -99,7 +126,9 @@ class PasswordAndPromptHardeningTest {
                 hasCompletedOnboarding = true,
                 isIncognito = false,
                 totalSessions = 5,
-                totalPagesVisited = 10
+                totalPagesVisited = 20,
+                firstSeenAtMs = firstSeen,
+                nowMs = afterTwoDays
             )
         )
         assertFalse(
@@ -109,7 +138,9 @@ class PasswordAndPromptHardeningTest {
                 hasCompletedOnboarding = true,
                 isIncognito = false,
                 totalSessions = 5,
-                totalPagesVisited = 10
+                totalPagesVisited = 20,
+                firstSeenAtMs = firstSeen,
+                nowMs = afterTwoDays
             )
         )
     }

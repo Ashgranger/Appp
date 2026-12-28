@@ -244,6 +244,9 @@ data class BrowserPreferencesState(
     val newsMutedSources: Set<String> = emptySet(),
     val newsMutedKeywords: Set<String> = emptySet(),
     val defaultBrowserPromptDismissed: Boolean = false,
+    val defaultBrowserPromptFirstSeenAtMs: Long = 0L,
+    val defaultBrowserPromptLastShownAtMs: Long = 0L,
+    val defaultBrowserPromptShownCount: Int = 0,
     val dismissedMostVisitedHosts: Set<String> = emptySet(),
     val startPageStyle: StartPageStyle = StartPageStyle.MODERN,
     val speedDialColumns: Int = 4,
@@ -376,6 +379,9 @@ class BrowserPreferencesStore(private val context: Context) {
         val NEWS_MUTED_SOURCES = stringSetPreferencesKey("news_muted_sources")
         val NEWS_MUTED_KEYWORDS = stringSetPreferencesKey("news_muted_keywords")
         val DEFAULT_BROWSER_PROMPT_DISMISSED = booleanPreferencesKey("default_browser_prompt_dismissed")
+        val DEFAULT_BROWSER_PROMPT_FIRST_SEEN_AT_MS = longPreferencesKey("default_browser_prompt_first_seen_at_ms")
+        val DEFAULT_BROWSER_PROMPT_LAST_SHOWN_AT_MS = longPreferencesKey("default_browser_prompt_last_shown_at_ms")
+        val DEFAULT_BROWSER_PROMPT_SHOWN_COUNT = intPreferencesKey("default_browser_prompt_shown_count")
         val DISMISSED_MOST_VISITED_HOSTS = stringSetPreferencesKey("dismissed_most_visited_hosts")
         val SPEED_DIAL_COLUMNS = intPreferencesKey("speed_dial_columns")
         val SHORTCUT_TILE_SHAPE = stringPreferencesKey("shortcut_tile_shape")
@@ -504,6 +510,9 @@ class BrowserPreferencesStore(private val context: Context) {
         newsMutedSources = p[Keys.NEWS_MUTED_SOURCES] ?: emptySet(),
         newsMutedKeywords = p[Keys.NEWS_MUTED_KEYWORDS] ?: emptySet(),
         defaultBrowserPromptDismissed = p[Keys.DEFAULT_BROWSER_PROMPT_DISMISSED] ?: false,
+        defaultBrowserPromptFirstSeenAtMs = (p[Keys.DEFAULT_BROWSER_PROMPT_FIRST_SEEN_AT_MS] ?: 0L).coerceAtLeast(0L),
+        defaultBrowserPromptLastShownAtMs = (p[Keys.DEFAULT_BROWSER_PROMPT_LAST_SHOWN_AT_MS] ?: 0L).coerceAtLeast(0L),
+        defaultBrowserPromptShownCount = (p[Keys.DEFAULT_BROWSER_PROMPT_SHOWN_COUNT] ?: 0).coerceAtLeast(0),
         dismissedMostVisitedHosts = p[Keys.DISMISSED_MOST_VISITED_HOSTS] ?: emptySet(),
         speedDialColumns = (p[Keys.SPEED_DIAL_COLUMNS] ?: 4).coerceIn(3, 5),
         shortcutTileShape = p[Keys.SHORTCUT_TILE_SHAPE]?.let { runCatching { ShortcutTileShape.valueOf(it) }.getOrNull() } ?: ShortcutTileShape.ROUNDED,
@@ -637,6 +646,9 @@ class BrowserPreferencesStore(private val context: Context) {
             p[Keys.NEWS_MUTED_SOURCES] = updated.newsMutedSources
             p[Keys.NEWS_MUTED_KEYWORDS] = updated.newsMutedKeywords
             p[Keys.DEFAULT_BROWSER_PROMPT_DISMISSED] = updated.defaultBrowserPromptDismissed
+            p[Keys.DEFAULT_BROWSER_PROMPT_FIRST_SEEN_AT_MS] = updated.defaultBrowserPromptFirstSeenAtMs.coerceAtLeast(0L)
+            p[Keys.DEFAULT_BROWSER_PROMPT_LAST_SHOWN_AT_MS] = updated.defaultBrowserPromptLastShownAtMs.coerceAtLeast(0L)
+            p[Keys.DEFAULT_BROWSER_PROMPT_SHOWN_COUNT] = updated.defaultBrowserPromptShownCount.coerceAtLeast(0)
             p[Keys.DISMISSED_MOST_VISITED_HOSTS] = updated.dismissedMostVisitedHosts
             p[Keys.SPEED_DIAL_COLUMNS] = updated.speedDialColumns.coerceIn(3, 5)
             p[Keys.SHORTCUT_TILE_SHAPE] = updated.shortcutTileShape.name

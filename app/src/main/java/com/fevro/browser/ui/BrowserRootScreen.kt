@@ -941,6 +941,7 @@ fun BrowserRootScreen(
                                 onRequestSetDefaultBrowser = { requestSetDefaultBrowser() },
                                 onDismissDefaultBrowserPrompt = { viewModel.dismissDefaultBrowserPrompt() },
                                 onAutoDismissDefaultBrowserPrompt = { viewModel.autoDismissDefaultBrowserBannerForSession() },
+                                onDefaultBrowserPromptShown = { viewModel.recordDefaultBrowserBannerShown() },
                                 consumedClipboardUrls = state.consumedClipboardUrls,
                                 onConsumeClipboardUrl = { viewModel.markClipboardUrlConsumed(it) },
                                 onOpenCustomization = { viewModel.openCustomization(CustomizationSection.START_PAGE) },

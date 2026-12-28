@@ -103,6 +103,7 @@ internal fun ModernStartPageContent(
     onRequestSetDefaultBrowser: () -> Unit = {},
     onDismissDefaultBrowserPrompt: () -> Unit = {},
     onAutoDismissDefaultBrowserPrompt: () -> Unit = {},
+    onDefaultBrowserPromptShown: () -> Unit = {},
     onSwitchMode: (Boolean) -> Unit,
     onOpenSettings: () -> Unit,
     onOpenOmnibox: () -> Unit,
@@ -295,7 +296,8 @@ internal fun ModernStartPageContent(
                 DelayedDefaultBrowserBanner(
                     onSetDefault = onRequestSetDefaultBrowser,
                     onDismiss = onDismissDefaultBrowserPrompt,
-                    onAutoDismiss = onAutoDismissDefaultBrowserPrompt
+                    onAutoDismiss = onAutoDismissDefaultBrowserPrompt,
+                    onShown = onDefaultBrowserPromptShown
                 )
             }
         }
