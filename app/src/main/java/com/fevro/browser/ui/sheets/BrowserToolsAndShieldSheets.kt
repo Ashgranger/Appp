@@ -551,17 +551,18 @@ fun BrowserToolsSheet(
                     modifier = Modifier.weight(1f).testTag("menu_reading_list"),
                     onClick = onOpenReadingList
                 )
-                LibraryQuickTile(
-                    icon = Icons.Filled.Key,
-                    label = "Passwords",
-                    modifier = Modifier.weight(1f).testTag("menu_password_vault"),
-                    onClick = onOpenPasswords
-                )
             }
 
             // 5. Grouped TOOLS Section
             MenuSectionLabel(strings.sectionTools)
             Column(modifier = Modifier.fillMaxWidth()) {
+                SheetMenuRow(
+                    icon = Icons.Filled.Key,
+                    label = "Password Manager",
+                    tag = "menu_password_vault",
+                    onClick = onOpenPasswords
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
                 SheetMenuRow(
                     icon = Icons.Filled.Bolt,
                     label = "Command Palette",

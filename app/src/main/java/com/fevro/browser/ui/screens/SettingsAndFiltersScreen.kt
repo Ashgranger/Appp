@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -32,6 +33,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
@@ -158,6 +160,7 @@ fun SettingsAndFiltersScreen(
     onOpenDownloads: () -> Unit,
     onOpenPasswordVault: () -> Unit = {},
     onOpenFeedback: () -> Unit,
+    onOpenAdBlocker: () -> Unit = {},
     onOpenUserScripts: () -> Unit = {},
     activeUserScriptsCount: Int = 0,
     onOpenCrashReports: () -> Unit = {},
@@ -277,6 +280,7 @@ fun SettingsAndFiltersScreen(
                 onRequestSetDefaultBrowser = onRequestSetDefaultBrowser,
                 onOpenAddSearchEngineDialog = { showAddEngineDialog = true },
                 onOpenFeedback = onOpenFeedback,
+                onOpenAdBlocker = onOpenAdBlocker,
                 onOpenUserScripts = onOpenUserScripts,
                 activeUserScriptsCount = activeUserScriptsCount,
                 onOpenCrashReports = onOpenCrashReports,
@@ -1124,7 +1128,51 @@ fun SettingsAndFiltersScreen(
                             }
                         }
 
-                        // Cross-link to Customization + Feedback
+                        // Cross-link to Ad Blocker Manager + Customization + Feedback
+                        item {
+                            Surface(
+                                onClick = onOpenAdBlocker,
+                                shape = RoundedCornerShape(16.dp),
+                                color = ShieldEmerald.copy(alpha = 0.08f),
+                                border = BorderStroke(1.dp, ShieldEmerald.copy(alpha = 0.35f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("settings_open_ad_blocker_card")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Shield,
+                                        contentDescription = null,
+                                        tint = ShieldEmerald
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Ad Blocker Manager",
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = if (preferences.shieldEnabledGlobally) {
+                                                "Active • ${diagnostics.activeFilterRules} rules • ${preferences.totalTrackersBlocked} blocked"
+                                            } else {
+                                                "Paused • Tap to manage filters & allowlist"
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
                         item {
                             Surface(
                                 onClick = onOpenCustomization,
@@ -1358,6 +1406,61 @@ fun SettingsAndFiltersScreen(
                     }
 
                     SettingsSection.SHIELD -> {
+                        // Dedicated Ad Blocker Manager entry
+                        item {
+                            Surface(
+                                onClick = onOpenAdBlocker,
+                                shape = RoundedCornerShape(18.dp),
+                                color = ShieldEmerald.copy(alpha = 0.10f),
+                                border = BorderStroke(1.dp, ShieldEmerald.copy(alpha = 0.40f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("settings_shield_open_ad_blocker")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(16.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .clip(CircleShape)
+                                            .background(ShieldEmerald.copy(alpha = 0.16f))
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Shield,
+                                            contentDescription = null,
+                                            tint = ShieldEmerald,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Ad Blocker Manager",
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = if (preferences.shieldEnabledGlobally) {
+                                                "${preferences.totalTrackersBlocked} blocked • ${diagnostics.activeFilterRules} rules"
+                                            } else {
+                                                "Protection paused • Manage rules & sites"
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                        contentDescription = null,
+                                        tint = ShieldEmerald
+                                    )
+                                }
+                            }
+                        }
+
                         // One-Tap Privacy Levels (Standard / Strict / Paranoid)
                         item { SettingsSectionTitle("One-Tap Privacy Level") }
                         item {

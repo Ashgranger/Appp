@@ -79,6 +79,7 @@ internal fun buildSearchableSettings(
     onRequestSetDefaultBrowser: () -> Unit,
     onOpenAddSearchEngineDialog: () -> Unit,
     onOpenFeedback: () -> Unit,
+    onOpenAdBlocker: () -> Unit = {},
     onOpenUserScripts: () -> Unit = {},
     activeUserScriptsCount: Int = 0,
     onOpenCrashReports: () -> Unit = {},
@@ -508,6 +509,14 @@ internal fun buildSearchableSettings(
             keywords = "popup popunder redirect hijack window adblock",
             checked = preferences.blockPopupsAndRedirects,
             onCheckedChange = { v -> onUpdatePreferences { it.copy(blockPopupsAndRedirects = v) } }
+        ),
+        SettingsSearchResult.Action(
+            id = "open_ad_blocker_manager",
+            title = "Ad Blocker Manager",
+            subtitle = if (preferences.shieldEnabledGlobally) "${diagnostics.activeFilterRules} rules active" else "Paused",
+            section = SettingsSection.SHIELD,
+            keywords = "ad blocker manager adblock shield filters allowlist rules trackers",
+            onClick = onOpenAdBlocker
         ),
         SettingsSearchResult.Toggle(
             id = "block_ads_category",

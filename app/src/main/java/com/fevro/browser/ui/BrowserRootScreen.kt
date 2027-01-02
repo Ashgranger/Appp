@@ -1758,6 +1758,7 @@ fun BrowserRootScreen(
                     onOpenDownloads = { viewModel.openDownloads() },
                     onOpenPasswordVault = { viewModel.openPasswordVault() },
                     onOpenFeedback = { viewModel.openFeedbackSheet() },
+                    onOpenAdBlocker = { viewModel.openAdBlocker() },
                     onOpenCrashReports = { viewModel.openCrashReports() },
                     onOpenUserScripts = { viewModel.openUserScripts() },
                     activeUserScriptsCount = state.userScriptRules.count { it.enabled },
