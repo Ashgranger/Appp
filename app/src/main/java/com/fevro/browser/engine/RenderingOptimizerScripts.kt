@@ -8,40 +8,30 @@ object RenderingOptimizerScripts {
 
     /**
      * Enforces a true desktop layout on responsive sites when Desktop Site is enabled:
-     * - Rewrites or inserts <meta name="viewport"> to a 1180px desktop viewport scaled cleanly
-     *   to fit the device width while allowing up to 5x pinch zoom.
-     * - Aligns navigator.platform, navigator.maxTouchPoints, and navigator.userAgentData.mobile
-     *   with a desktop browser so JS-based mobile detectors serve the full desktop experience.
+     * - Rewrites or inserts <meta name="viewport"> to a 1280px desktop viewport WITHOUT a forced
+     *   initial-scale (avoiding clipped/over-zoomed pages on WebViews where screen.width reports
+     *   physical pixels) while keeping pinch-zoom up to 5x enabled and preserving existing >=980px viewports.
+     * - Aligns navigator.platform, navigator.maxTouchPoints, navigator.userAgentData.mobile, and
+     *   window.matchMedia pointer/hover queries with the selected desktop profile.
      */
-    val DESKTOP_MODE_JS: String = """
+    fun buildDesktopModeScript(
+        navigatorPlatform: String = "Linux x86_64",
+        uaPlatform: String = "Linux",
+        includeViewportFix: Boolean = true,
+        architecture: String = "x86",
+        bitness: String = "64"
+    ): String {
+        val safeNavPlatform = navigatorPlatform.replace("'", "")
+        val safeUaPlatform = uaPlatform.replace("'", "")
+        val safeArch = architecture.replace("'", "")
+        val safeBitness = bitness.replace("'", "")
+        return """
         (function() {
           try {
-            var DESKTOP_WIDTH = 1180;
-            var screenW = (window.screen && window.screen.width) ? window.screen.width : 390;
-            var fitScale = Math.min(1, Math.max(0.25, Math.round((screenW / DESKTOP_WIDTH) * 1000) / 1000));
-            var contentVal = 'width=' + DESKTOP_WIDTH + ', initial-scale=' + fitScale + ', minimum-scale=0.25, maximum-scale=5.0, user-scalable=yes';
-            var head = document.head || document.documentElement;
-            if (head) {
-              var metas = document.querySelectorAll('meta[name="viewport"]');
-              if (metas.length > 0) {
-                for (var i = 0; i < metas.length; i++) {
-                  if (i === 0) {
-                    metas[i].setAttribute('content', contentVal);
-                  } else {
-                    metas[i].remove();
-                  }
-                }
-              } else {
-                var meta = document.createElement('meta');
-                meta.name = 'viewport';
-                meta.content = contentVal;
-                head.appendChild(meta);
-              }
-            }
             if (!window.__fevroDesktopShimApplied) {
               window.__fevroDesktopShimApplied = true;
               try {
-                Object.defineProperty(navigator, 'platform', { get: function() { return 'Linux x86_64'; }, configurable: true });
+                Object.defineProperty(navigator, 'platform', { get: function() { return '$safeNavPlatform'; }, configurable: true });
               } catch (e) {}
               try {
                 Object.defineProperty(navigator, 'maxTouchPoints', { get: function() { return 0; }, configurable: true });
@@ -52,28 +42,96 @@ object RenderingOptimizerScripts {
                   var desktopUad = {
                     brands: origUad.brands || [],
                     mobile: false,
-                    platform: 'Linux',
+                    platform: '$safeUaPlatform',
                     getHighEntropyValues: function(hints) {
                       if (typeof origUad.getHighEntropyValues === 'function') {
                         return origUad.getHighEntropyValues(hints).then(function(res) {
-                          return Object.assign({}, res, { mobile: false, platform: 'Linux', architecture: 'x86', bitness: '64', model: '' });
+                          return Object.assign({}, res, { mobile: false, platform: '$safeUaPlatform', architecture: '$safeArch', bitness: '$safeBitness', model: '' });
                         }).catch(function() {
-                          return { mobile: false, platform: 'Linux', architecture: 'x86', bitness: '64', model: '' };
+                          return { mobile: false, platform: '$safeUaPlatform', architecture: '$safeArch', bitness: '$safeBitness', model: '' };
                         });
                       }
-                      return Promise.resolve({ mobile: false, platform: 'Linux', architecture: 'x86', bitness: '64', model: '' });
+                      return Promise.resolve({ mobile: false, platform: '$safeUaPlatform', architecture: '$safeArch', bitness: '$safeBitness', model: '' });
                     },
                     toJSON: function() {
-                      return { brands: origUad.brands || [], mobile: false, platform: 'Linux' };
+                      return { brands: origUad.brands || [], mobile: false, platform: '$safeUaPlatform' };
                     }
                   };
                   Object.defineProperty(navigator, 'userAgentData', { get: function() { return desktopUad; }, configurable: true });
                 }
               } catch (e) {}
+              try {
+                if (typeof window.matchMedia === 'function') {
+                  var origMatchMedia = window.matchMedia.bind(window);
+                  var desktopForceTrue = /^\(\s*(any-)?(pointer\s*:\s*fine|hover\s*:\s*hover)\s*\)$/i;
+                  var desktopForceFalse = /^\(\s*(any-)?(pointer\s*:\s*coarse|pointer\s*:\s*none|hover\s*:\s*none)\s*\)$/i;
+                  window.matchMedia = function(query) {
+                    var mql = origMatchMedia(query);
+                    if (typeof query !== 'string') return mql;
+                    var q = query.trim();
+                    var overrideVal = desktopForceTrue.test(q) ? true : (desktopForceFalse.test(q) ? false : null);
+                    if (overrideVal === null) return mql;
+                    return {
+                      matches: overrideVal,
+                      media: mql.media,
+                      onchange: null,
+                      addListener: function() {},
+                      removeListener: function() {},
+                      addEventListener: function() {},
+                      removeEventListener: function() {},
+                      dispatchEvent: function() { return false; }
+                    };
+                  };
+                }
+              } catch (e) {}
+            }
+            if ($includeViewportFix) {
+              var applyDesktopViewport = function() {
+                try {
+                  var head = document.head || document.documentElement;
+                  if (!head) return;
+                  var DESKTOP_WIDTH = 1280;
+                  var contentVal = 'width=' + DESKTOP_WIDTH + ', minimum-scale=0.25, maximum-scale=5.0, user-scalable=yes';
+                  var metas = document.querySelectorAll('meta[name="viewport"]');
+                  if (metas.length > 0) {
+                    var existingContent = metas[0].getAttribute('content') || '';
+                    var widthMatch = existingContent.match(/(?:^|[,\s])width\s*=\s*(\d+)/i);
+                    var parsedWidth = widthMatch ? parseInt(widthMatch[1], 10) : 0;
+                    var isAlreadyDesktop = !isNaN(parsedWidth) && parsedWidth >= 980 && !/device-width/i.test(existingContent);
+                    if (isAlreadyDesktop) {
+                      if (/user-scalable\s*=\s*(no|0)/i.test(existingContent)) {
+                        metas[0].setAttribute('content', existingContent.replace(/user-scalable\s*=\s*(no|0)/gi, 'user-scalable=yes'));
+                      }
+                      return;
+                    }
+                    for (var i = 0; i < metas.length; i++) {
+                      if (i === 0) {
+                        metas[i].setAttribute('content', contentVal);
+                      } else {
+                        metas[i].remove();
+                      }
+                    }
+                  } else {
+                    var meta = document.createElement('meta');
+                    meta.name = 'viewport';
+                    meta.content = contentVal;
+                    head.appendChild(meta);
+                  }
+                } catch (e) {}
+              };
+              if (document.head) {
+                applyDesktopViewport();
+              } else if (!window.__fevroDesktopVpListenerAdded) {
+                window.__fevroDesktopVpListenerAdded = true;
+                document.addEventListener('DOMContentLoaded', applyDesktopViewport, { once: true });
+              }
             }
           } catch (e) {}
         })();
-    """.trimIndent()
+        """.trimIndent()
+    }
+
+    val DESKTOP_MODE_JS: String = buildDesktopModeScript()
 
     /**
      * Optimizes CSS painting and image decoding without causing synchronous layout thrashing:

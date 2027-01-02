@@ -103,6 +103,31 @@ data class NewsFetchBatchResult(
     val sourceArticleCounts: Map<String, Int> = emptyMap()
 )
 
+data class LocalNewsEdition(
+    val countryCode: String,
+    val languageCode: String,
+    val hl: String,
+    val gl: String,
+    val ceid: String
+) {
+    fun feedUrlFor(category: NewsCategory): String {
+        val topic = when (category) {
+            NewsCategory.TOP_STORIES -> null
+            NewsCategory.TECH -> "TECHNOLOGY"
+            NewsCategory.WORLD -> "WORLD"
+            NewsCategory.BUSINESS -> "BUSINESS"
+            NewsCategory.SCIENCE -> "SCIENCE"
+            NewsCategory.SPORTS -> "SPORTS"
+            NewsCategory.CUSTOM -> return ""
+        }
+        return if (topic == null) {
+            "https://news.google.com/rss?hl=$hl&gl=$gl&ceid=$ceid"
+        } else {
+            "https://news.google.com/rss/headlines/section/topic/$topic?hl=$hl&gl=$gl&ceid=$ceid"
+        }
+    }
+}
+
 /**
  * Fetches real, live news headlines via public zero-key RSS 2.0 & Atom 1.0 feeds
  * with SSRF-protected HTTPS networking, XXE-hardened XML parsing, per-source caching,
@@ -155,7 +180,8 @@ class NewsFeedService(
         mutedSources: Set<String> = emptySet(),
         mutedKeywords: Set<String> = emptySet(),
         forceRefresh: Boolean = false,
-        maxItems: Int = 24
+        maxItems: Int = 24,
+        localCountryHint: String? = null
     ): Result<NewsFetchBatchResult> = withContext(Dispatchers.IO) {
         val matchingSources = enabledSources.filter { it.isEnabled && it.categoryName == category.name }
         if (category == NewsCategory.CUSTOM && matchingSources.isEmpty()) {
@@ -164,6 +190,93 @@ class NewsFeedService(
 
         val now = System.currentTimeMillis()
         val countsBySourceId = ConcurrentHashMap<String, Int>()
+        val isChinaEdition = com.fevro.browser.data.RegionDetector.isChinaMainland
+        val useLocalIntlBlend = category != NewsCategory.CUSTOM &&
+            !isChinaEdition &&
+            (matchingSources.isEmpty() || matchingSources.any { it.isBuiltIn })
+
+        if (useLocalIntlBlend) {
+            val edition = resolveLocalEdition(countryHint = localCountryHint)
+            val localFeedUrl = edition.feedUrlFor(category)
+            val internationalFeedUrl = when (category) {
+                NewsCategory.TOP_STORIES -> NewsCategory.WORLD.primaryFeedUrl
+                else -> category.primaryFeedUrl
+            }
+            val internationalSourceName = when (category) {
+                NewsCategory.TOP_STORIES -> NewsCategory.WORLD.defaultSourceName
+                else -> category.defaultSourceName
+            }
+            val extraSources = matchingSources
+                .filter { source ->
+                    source.feedUrl != localFeedUrl && source.feedUrl != internationalFeedUrl
+                }
+                .take(4)
+
+            val (localItems, internationalItems, extraItems) = coroutineScope {
+                val localDeferred = async {
+                    if (localFeedUrl.isNotBlank()) {
+                        fetchCachedFromUrl(
+                            feedUrl = localFeedUrl,
+                            category = category,
+                            defaultSource = "Local News",
+                            maxItems = 18,
+                            forceRefresh = forceRefresh,
+                            now = now
+                        )
+                    } else emptyList()
+                }
+                val intlDeferred = async {
+                    if (internationalFeedUrl.isNotBlank()) {
+                        fetchCachedFromUrl(
+                            feedUrl = internationalFeedUrl,
+                            category = category,
+                            defaultSource = internationalSourceName,
+                            maxItems = 12,
+                            forceRefresh = forceRefresh,
+                            now = now
+                        )
+                    } else emptyList()
+                }
+                val extraDeferred = extraSources.map { source ->
+                    async {
+                        val items = fetchCachedFromUrl(
+                            feedUrl = source.feedUrl,
+                            category = category,
+                            defaultSource = source.name,
+                            maxItems = 8,
+                            forceRefresh = forceRefresh,
+                            now = now
+                        )
+                        countsBySourceId[source.id] = items.size
+                        items
+                    }
+                }
+                Triple(localDeferred.await(), intlDeferred.await(), extraDeferred.awaitAll().flatten())
+            }
+
+            // Record count back to matching built-in sources that share the same URL
+            matchingSources.forEach { src ->
+                when (src.feedUrl) {
+                    localFeedUrl -> countsBySourceId[src.id] = localItems.size
+                    internationalFeedUrl -> countsBySourceId[src.id] = internationalItems.size
+                }
+            }
+
+            val blendedRaw = blendLocalAndInternational(
+                localArticles = filterOnly(localItems, mutedSources, mutedKeywords),
+                internationalArticles = filterOnly(internationalItems + extraItems, mutedSources, mutedKeywords),
+                maxItems = maxItems
+            )
+            if (blendedRaw.isNotEmpty()) {
+                return@withContext Result.success(
+                    NewsFetchBatchResult(
+                        articles = blendedRaw,
+                        sourceArticleCounts = countsBySourceId.toMap()
+                    )
+                )
+            }
+        }
+
         val collected = mutableListOf<NewsArticle>()
 
         if (matchingSources.isNotEmpty()) {
@@ -408,6 +521,101 @@ class NewsFeedService(
                 .sortedByDescending { it.publishedAtMillis }
                 .take(maxItems)
                 .toList()
+        }
+
+        fun resolveLocalEdition(
+            countryHint: String? = null,
+            locale: Locale = Locale.getDefault()
+        ): LocalNewsEdition {
+            val cleanHint = countryHint?.trim()?.uppercase(Locale.US)?.takeIf {
+                it.length == 2 && it.all { ch -> ch in 'A'..'Z' } && it != "ZZ" && it != "CN"
+            }
+            val localeCountry = locale.country?.trim()?.uppercase(Locale.US)?.takeIf {
+                it.length == 2 && it.all { ch -> ch in 'A'..'Z' } && it != "ZZ" && it != "CN"
+            }
+            val gl = cleanHint ?: localeCountry ?: "US"
+            val rawLang = locale.language?.trim()?.lowercase(Locale.US)?.takeIf {
+                it.length == 2 && it.all { ch -> ch in 'a'..'z' }
+            } ?: "en"
+            val lang = if (rawLang == "zh") "en" else rawLang
+            val hl = "$lang-$gl"
+            val ceid = "$gl:$lang"
+            return LocalNewsEdition(
+                countryCode = gl,
+                languageCode = lang,
+                hl = hl,
+                gl = gl,
+                ceid = ceid
+            )
+        }
+
+        private fun filterOnly(
+            rawArticles: List<NewsArticle>,
+            mutedSources: Set<String>,
+            mutedKeywords: Set<String>
+        ): List<NewsArticle> {
+            val normalizedMutedSources = mutedSources.map { it.trim().lowercase() }.filter { it.isNotBlank() }.toSet()
+            val normalizedMutedKeywords = mutedKeywords.map { it.trim().lowercase() }.filter { it.isNotBlank() }
+            return rawArticles.filter { article ->
+                val srcLower = article.source.trim().lowercase()
+                val mutedBySource = normalizedMutedSources.any { muted ->
+                    srcLower == muted || srcLower.contains(muted)
+                }
+                if (mutedBySource) return@filter false
+                if (normalizedMutedKeywords.isNotEmpty()) {
+                    val haystack = "${article.title} ${article.summary}".lowercase()
+                    if (normalizedMutedKeywords.any { kw -> haystack.contains(kw) }) return@filter false
+                }
+                true
+            }.sortedByDescending { it.publishedAtMillis }
+        }
+
+        /**
+         * Interleaves roughly 2/3 local stories with 1/3 international stories, deduplicating by
+         * URL and normalized title. Promotes the first story with a thumbnail image to index 0
+         * (preferring local first) so the Magazine lead card always renders visually rich.
+         */
+        fun blendLocalAndInternational(
+            localArticles: List<NewsArticle>,
+            internationalArticles: List<NewsArticle>,
+            maxItems: Int = 24
+        ): List<NewsArticle> {
+            if (maxItems <= 0) return emptyList()
+            val seenUrls = HashSet<String>()
+            val seenTitles = HashSet<String>()
+            val dedupLocal = localArticles.filter {
+                val key = it.title.trim().lowercase()
+                seenUrls.add(it.url) && seenTitles.add(key)
+            }
+            val dedupIntl = internationalArticles.filter {
+                val key = it.title.trim().lowercase()
+                seenUrls.add(it.url) && seenTitles.add(key)
+            }
+
+            val merged = ArrayList<NewsArticle>(maxItems)
+            var li = 0
+            var ii = 0
+            while (merged.size < maxItems && (li < dedupLocal.size || ii < dedupIntl.size)) {
+                repeat(2) {
+                    if (merged.size < maxItems && li < dedupLocal.size) {
+                        merged.add(dedupLocal[li++])
+                    }
+                }
+                if (merged.size < maxItems && ii < dedupIntl.size) {
+                    merged.add(dedupIntl[ii++])
+                }
+            }
+
+            // Ensure Magazine hero lead story has a thumbnail when available (local preferred)
+            if (merged.isNotEmpty() && merged[0].imageUrl.isNullOrBlank()) {
+                val localWithImg = merged.indexOfFirst { !it.imageUrl.isNullOrBlank() && it in dedupLocal }
+                val promoteIdx = if (localWithImg >= 0) localWithImg else merged.indexOfFirst { !it.imageUrl.isNullOrBlank() }
+                if (promoteIdx > 0) {
+                    val hero = merged.removeAt(promoteIdx)
+                    merged.add(0, hero)
+                }
+            }
+            return merged
         }
 
         private fun readUtf8Bounded(body: ResponseBody?, maxBytes: Int): String {

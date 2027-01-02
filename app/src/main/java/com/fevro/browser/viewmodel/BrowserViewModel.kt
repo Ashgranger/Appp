@@ -1,5 +1,6 @@
 package com.fevro.browser.viewmodel
 
+import android.app.Activity
 import android.app.Application
 import android.content.Context
 import android.net.Uri
@@ -203,6 +204,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             runCatching {
                 repository.ensureSeeded()
                 repository.preferencesStore.migrateLegacyStandardDefaultsIfNeeded()
+                repository.preferencesStore.migrateNewsMagazineDefaultIfNeeded()
                 val prefs = repository.preferencesFlow.first()
                 val canAutoUpdateFilters = (!requiresPrivacyConsentPopup() || prefs.hasAcceptedPrivacyPolicy) &&
                     !com.fevro.browser.data.RegionDetector.isChinaMainland &&
@@ -562,12 +564,19 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             val sources = _uiState.value.newsFeedSources.ifEmpty {
                 repository.getNewsFeedSourcesOnce()
             }
+            val countryHint = runCatching {
+                val tm = getApplication<Application>()
+                    .getSystemService(Context.TELEPHONY_SERVICE) as? android.telephony.TelephonyManager
+                tm?.networkCountryIso?.takeIf { it.isNotBlank() }
+                    ?: tm?.simCountryIso?.takeIf { it.isNotBlank() }
+            }.getOrNull()
             val result = newsFeedService.fetchArticlesForSources(
                 category = category,
                 enabledSources = sources,
                 mutedSources = prefs.newsMutedSources,
                 mutedKeywords = prefs.newsMutedKeywords,
-                forceRefresh = forceRefresh
+                forceRefresh = forceRefresh,
+                localCountryHint = countryHint
             )
             result.fold(
                 onSuccess = { batch ->
@@ -775,7 +784,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             updatePreferences {
                 it.copy(
                     startPageShowNews = true,
-                    newsCardStyle = com.fevro.browser.data.NewsCardStyle.COMPACT,
+                    newsCardStyle = com.fevro.browser.data.NewsCardStyle.MAGAZINE,
                     newsShowThumbnails = true,
                     newsDisabledCategories = emptySet(),
                     newsMutedSources = emptySet(),
@@ -4362,9 +4371,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     /** Arc/Brave-inspired one-tap mode switch between Standard and Incognito right from Start Page */
     fun switchBrowsingMode(incognito: Boolean) {
         val state = _uiState.value
+        val currentIsStart = state.activeTab?.isStartPage == true
         val existing = state.tabs.lastOrNull { it.isIncognito == incognito }
         if (existing != null) {
-            selectTab(existing.id)
+            val hint = if (currentIsStart && existing.isStartPage) 0 else null
+            selectTab(existing.id, directionHint = hint)
         } else {
             createNewTab(isIncognito = incognito, switchToTab = true)
         }
@@ -5037,6 +5048,26 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun attachActivity(activity: Activity) {
+        sessionManager.attachActivity(activity)
+    }
+
+    fun detachActivity(activity: Activity) {
+        sessionManager.detachActivity(activity)
+    }
+
+    fun openAdBlocker() {
+        val isIncognito = _uiState.value.activeTab?.isIncognito == true
+        analyticsTracker.recordFeatureUsed("ad_blocker", isIncognito = isIncognito)
+        _uiState.update {
+            it.copy(
+                activeOverlay = ActiveOverlay.AD_BLOCKER,
+                activeSheet = ActiveBottomSheet.NONE,
+                isChromeVisible = true
+            )
+        }
+    }
+
     fun openSiteTrackerInspector() {
         val isIncognito = _uiState.value.activeTab?.isIncognito == true
         analyticsTracker.recordFeatureUsed("site_tracker_inspector", isIncognito = isIncognito)
@@ -5593,6 +5624,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun toggleBackgroundAudio() {
         val next = !_uiState.value.preferences.backgroundAudioEnabled
         updatePreferences { it.copy(backgroundAudioEnabled = next) }
+        sessionManager.syncBackgroundAudioEnabled(next)
         val media = BrowserMediaHub.currentState
         if (media.source == BrowserMediaSource.WEB_MEDIA && media.tabId.isNotBlank()) {
             if (!next) {

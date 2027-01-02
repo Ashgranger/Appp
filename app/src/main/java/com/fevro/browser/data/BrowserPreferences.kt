@@ -238,7 +238,7 @@ data class BrowserPreferencesState(
     val startPageShowShortcuts: Boolean = true,
     val startPageShowMostVisited: Boolean = true,
     val startPageShowNews: Boolean = !RegionDetector.isChinaMainland,
-    val newsCardStyle: NewsCardStyle = NewsCardStyle.COMPACT,
+    val newsCardStyle: NewsCardStyle = NewsCardStyle.MAGAZINE,
     val newsShowThumbnails: Boolean = true,
     val newsDisabledCategories: Set<String> = emptySet(),
     val newsMutedSources: Set<String> = emptySet(),
@@ -486,6 +486,7 @@ class BrowserPreferencesStore(private val context: Context) {
         val TAB_SLEEP_TIMEOUT = stringPreferencesKey("tab_sleep_timeout")
         val TOTAL_BLOCKED = longPreferencesKey("total_blocked")
         val STD_DEFAULTS_MIGRATED_V1 = booleanPreferencesKey("std_defaults_migrated_v1")
+        val NEWS_MAGAZINE_DEFAULT_MIGRATED_V1 = booleanPreferencesKey("news_magazine_default_migrated_v1")
     }
 
     private fun readState(p: Preferences): BrowserPreferencesState = BrowserPreferencesState(
@@ -504,7 +505,7 @@ class BrowserPreferencesStore(private val context: Context) {
         startPageShowShortcuts = p[Keys.START_SHOW_SHORTCUTS] ?: true,
         startPageShowMostVisited = p[Keys.START_SHOW_MOST_VISITED] ?: true,
         startPageShowNews = p[Keys.START_SHOW_NEWS] ?: !RegionDetector.isChinaMainland,
-        newsCardStyle = p[Keys.NEWS_CARD_STYLE]?.let { runCatching { NewsCardStyle.valueOf(it) }.getOrNull() } ?: NewsCardStyle.COMPACT,
+        newsCardStyle = p[Keys.NEWS_CARD_STYLE]?.let { runCatching { NewsCardStyle.valueOf(it) }.getOrNull() } ?: NewsCardStyle.MAGAZINE,
         newsShowThumbnails = p[Keys.NEWS_SHOW_THUMBNAILS] ?: true,
         newsDisabledCategories = p[Keys.NEWS_DISABLED_CATEGORIES] ?: emptySet(),
         newsMutedSources = p[Keys.NEWS_MUTED_SOURCES] ?: emptySet(),
@@ -795,6 +796,18 @@ class BrowserPreferencesStore(private val context: Context) {
                 p[Keys.ANTI_FINGERPRINTING] = false
             }
             p[Keys.STD_DEFAULTS_MIGRATED_V1] = true
+        }
+    }
+
+    /**
+     * One-time migration switching existing installs to the new default Magazine news layout
+     * without overriding any later manual Compact selection.
+     */
+    suspend fun migrateNewsMagazineDefaultIfNeeded() {
+        context.browserDataStore.edit { p ->
+            if (p[Keys.NEWS_MAGAZINE_DEFAULT_MIGRATED_V1] == true) return@edit
+            p[Keys.NEWS_CARD_STYLE] = NewsCardStyle.MAGAZINE.name
+            p[Keys.NEWS_MAGAZINE_DEFAULT_MIGRATED_V1] = true
         }
     }
 

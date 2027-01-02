@@ -6,6 +6,7 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
+import androidx.annotation.RequiresApi
 import android.os.Handler
 import android.os.Looper
 import android.speech.tts.TextToSpeech
@@ -45,7 +46,7 @@ class ReaderTtsController(private val context: Context) {
     private var pendingAutoPlay: Boolean = false
     private val audioManager: AudioManager? =
         context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-    private var audioFocusRequest: AudioFocusRequest? = null
+    private var audioFocusRequest: Any? = null
     private val audioFocusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
         when (focusChange) {
             AudioManager.AUDIOFOCUS_LOSS,
@@ -61,17 +62,9 @@ class ReaderTtsController(private val context: Context) {
     private fun requestAudioFocus(): Boolean {
         val am = audioManager ?: return true
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val req = audioFocusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
-                .setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                        .build()
-                )
-                .setOnAudioFocusChangeListener(audioFocusChangeListener)
-                .build()
-                .also { audioFocusRequest = it }
-            am.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+            val (granted, req) = Api26AudioFocus.request(am, audioFocusRequest, audioFocusChangeListener)
+            audioFocusRequest = req
+            granted
         } else {
             @Suppress("DEPRECATION")
             am.requestAudioFocus(
@@ -85,10 +78,35 @@ class ReaderTtsController(private val context: Context) {
     private fun abandonAudioFocus() {
         val am = audioManager ?: return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            audioFocusRequest?.let { am.abandonAudioFocusRequest(it) }
+            Api26AudioFocus.abandon(am, audioFocusRequest)
         } else {
             @Suppress("DEPRECATION")
             am.abandonAudioFocus(audioFocusChangeListener)
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.O)
+    private object Api26AudioFocus {
+        fun request(
+            am: AudioManager,
+            existing: Any?,
+            listener: AudioManager.OnAudioFocusChangeListener
+        ): Pair<Boolean, AudioFocusRequest> {
+            val req = (existing as? AudioFocusRequest) ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                .setOnAudioFocusChangeListener(listener)
+                .build()
+            return (am.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) to req
+        }
+
+        fun abandon(am: AudioManager, existing: Any?) {
+            val req = existing as? AudioFocusRequest ?: return
+            am.abandonAudioFocusRequest(req)
         }
     }
 

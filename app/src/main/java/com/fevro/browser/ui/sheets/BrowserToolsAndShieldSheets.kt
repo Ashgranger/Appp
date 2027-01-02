@@ -1287,7 +1287,8 @@ fun SwiftShieldPanelSheet(
     onStartElementZapper: () -> Unit = {},
     onReloadSite: () -> Unit = {},
     onClearSiteData: () -> Unit,
-    onOpenFilterSettings: () -> Unit
+    onOpenFilterSettings: () -> Unit,
+    onOpenAdBlocker: () -> Unit = onOpenFilterSettings
 ) {
     val privacyGrade = remember(
         tab.isStartPage,
@@ -2072,12 +2073,12 @@ fun SwiftShieldPanelSheet(
                     }
                 }
                 Button(
-                    onClick = { onDismiss(); onOpenFilterSettings() },
-                    modifier = Modifier.weight(1f).testTag("shield_manage_filters_button")
+                    onClick = { onDismiss(); onOpenAdBlocker() },
+                    modifier = Modifier.weight(1f).testTag("shield_manage_ad_blocker_button")
                 ) {
-                    Icon(Icons.Filled.Speed, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Filled.Shield, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Filter Lists")
+                    Text("Ad Blocker")
                 }
             }
         }

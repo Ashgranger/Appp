@@ -478,4 +478,52 @@ class BrowserImprovementsTest {
         assertEquals("4_10", com.fevro.browser.data.AppAnalyticsTracker.bucketCount(7))
         assertEquals("11_plus", com.fevro.browser.data.AppAnalyticsTracker.bucketCount(25))
     }
+
+    @Test
+    fun quickSwitchSearchEnginesAlwaysReturnsGoogleDuckDuckGoBing() {
+        val resolvedFromEmpty = com.fevro.browser.viewmodel.QuickSwitchSearchEngines.resolve(emptyList())
+        assertEquals(listOf("google", "duckduckgo", "bing"), resolvedFromEmpty.map { it.id })
+        assertEquals(listOf("Google", "DuckDuckGo", "Bing"), resolvedFromEmpty.map { it.name })
+
+        val customList = listOf(
+            com.fevro.browser.viewmodel.SearchEngine("bing", "Bing Custom", "https://www.bing.com/search?q={query}", false),
+            com.fevro.browser.viewmodel.SearchEngine("brave", "Brave", "https://search.brave.com/search?q={query}", false)
+        )
+        val resolvedFromPartial = com.fevro.browser.viewmodel.QuickSwitchSearchEngines.resolve(customList)
+        assertEquals(listOf("google", "duckduckgo", "bing"), resolvedFromPartial.map { it.id })
+        assertEquals("Bing Custom", resolvedFromPartial[2].name)
+    }
+
+    @Test
+    fun localNewsEditionAndBlendWorkCorrectly() {
+        val indiaEdition = com.fevro.browser.engine.NewsFeedService.resolveLocalEdition(
+            countryHint = "in",
+            locale = java.util.Locale("en", "IN")
+        )
+        assertEquals("IN", indiaEdition.countryCode)
+        assertEquals("https://news.google.com/rss?hl=en-IN&gl=IN&ceid=IN:en", indiaEdition.feedUrlFor(com.fevro.browser.engine.NewsCategory.TOP_STORIES))
+        assertEquals("https://news.google.com/rss/headlines/section/topic/BUSINESS?hl=en-IN&gl=IN&ceid=IN:en", indiaEdition.feedUrlFor(com.fevro.browser.engine.NewsCategory.BUSINESS))
+
+        val fallbackEdition = com.fevro.browser.engine.NewsFeedService.resolveLocalEdition(
+            countryHint = "",
+            locale = java.util.Locale("en", "")
+        )
+        assertEquals("US", fallbackEdition.countryCode)
+
+        val local = listOf(
+            com.fevro.browser.engine.NewsArticle("l1", "Local One", "", "https://local/1", "Local A", null, 300L, com.fevro.browser.engine.NewsCategory.TOP_STORIES),
+            com.fevro.browser.engine.NewsArticle("l2", "Local Two", "", "https://local/2", "Local B", "https://img/l2.jpg", 200L, com.fevro.browser.engine.NewsCategory.TOP_STORIES),
+            com.fevro.browser.engine.NewsArticle("l3", "Local Three", "", "https://local/3", "Local C", null, 100L, com.fevro.browser.engine.NewsCategory.TOP_STORIES)
+        )
+        val intl = listOf(
+            com.fevro.browser.engine.NewsArticle("i1", "World One", "", "https://intl/1", "BBC World", "https://img/i1.jpg", 250L, com.fevro.browser.engine.NewsCategory.TOP_STORIES),
+            com.fevro.browser.engine.NewsArticle("i2", "Local One", "", "https://intl/dup", "BBC World", null, 240L, com.fevro.browser.engine.NewsCategory.TOP_STORIES)
+        )
+        val blended = com.fevro.browser.engine.NewsFeedService.blendLocalAndInternational(local, intl, maxItems = 10)
+        assertEquals(4, blended.size)
+        // Local article with thumbnail promoted to hero index 0 for Magazine layout
+        assertEquals("l2", blended[0].id)
+        // International article still interleaved in the mix
+        assertTrue(blended.any { it.id == "i1" })
+    }
 }

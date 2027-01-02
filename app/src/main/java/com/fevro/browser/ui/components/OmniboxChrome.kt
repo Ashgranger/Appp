@@ -213,6 +213,9 @@ fun BrowserOmniboxBar(
     quickAction1: ToolbarShortcutAction = ToolbarShortcutAction.NONE,
     quickAction2: ToolbarShortcutAction = ToolbarShortcutAction.NONE,
     onQuickActionClick: (ToolbarShortcutAction) -> Unit = {},
+    activeSearchEngine: SearchEngine = com.fevro.browser.viewmodel.QuickSwitchSearchEngines.FALLBACK_ENGINES.first(),
+    searchEngines: List<SearchEngine> = com.fevro.browser.viewmodel.QuickSwitchSearchEngines.FALLBACK_ENGINES,
+    onSelectSearchEngine: (String) -> Unit = {},
     isTransparentBackground: Boolean = false
 ) {
     val isBottom = position == OmniboxPosition.BOTTOM
@@ -1214,6 +1217,7 @@ fun OmniboxSearchOverlay(
     onCopyCurrentUrl: (String) -> Unit = {},
     onShareCurrentUrl: (String) -> Unit = {},
     onVoiceSearch: (selectedEngineId: String) -> Unit = {},
+    onSelectSearchEngine: (String) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val focusRequester = remember { FocusRequester() }

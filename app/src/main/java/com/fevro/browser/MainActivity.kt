@@ -181,12 +181,11 @@ class MainActivity : ComponentActivity() {
                     packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
                 ) {
                     runCatching {
-                        setPictureInPictureParams(
-                            buildPipParams(
-                                isPlaying = isMediaPlaying,
-                                autoEnterEnabled = canAutoEnterPip,
-                                aspectRatio = Rational(aspectRatioPair.first, aspectRatioPair.second)
-                            )
+                        Api26PipHelper.setParams(
+                            activity = this@MainActivity,
+                            isPlaying = isMediaPlaying,
+                            autoEnterEnabled = canAutoEnterPip,
+                            aspectRatio = Rational(aspectRatioPair.first, aspectRatioPair.second)
                         )
                     }
                 }
@@ -305,12 +304,11 @@ class MainActivity : ComponentActivity() {
                     BrowserMediaHub.currentState.isPlaying)
             val (w, h) = viewModel.getSafePipAspectRatio()
             runCatching {
-                setPictureInPictureParams(
-                    buildPipParams(
-                        isPlaying = isPlaying,
-                        autoEnterEnabled = viewModel.shouldEnterPictureInPicture(),
-                        aspectRatio = Rational(w, h)
-                    )
+                Api26PipHelper.setParams(
+                    activity = this,
+                    isPlaying = isPlaying,
+                    autoEnterEnabled = viewModel.shouldEnterPictureInPicture(),
+                    aspectRatio = Rational(w, h)
                 )
             }
         }
@@ -327,12 +325,11 @@ class MainActivity : ComponentActivity() {
                     (BrowserMediaHub.currentState.source == com.fevro.browser.engine.BrowserMediaSource.WEB_MEDIA &&
                         BrowserMediaHub.currentState.isPlaying)
                 val (w, h) = viewModel.getSafePipAspectRatio()
-                enterPictureInPictureMode(
-                    buildPipParams(
-                        isPlaying = isPlaying,
-                        autoEnterEnabled = true,
-                        aspectRatio = Rational(w, h)
-                    )
+                Api26PipHelper.enter(
+                    activity = this,
+                    isPlaying = isPlaying,
+                    autoEnterEnabled = true,
+                    aspectRatio = Rational(w, h)
                 )
             }
         }
@@ -350,12 +347,11 @@ class MainActivity : ComponentActivity() {
                 (BrowserMediaHub.currentState.source == com.fevro.browser.engine.BrowserMediaSource.WEB_MEDIA &&
                     BrowserMediaHub.currentState.isPlaying)
             val (w, h) = viewModel.getSafePipAspectRatio()
-            enterPictureInPictureMode(
-                buildPipParams(
-                    isPlaying = isPlaying,
-                    autoEnterEnabled = viewModel.shouldEnterPictureInPicture(),
-                    aspectRatio = Rational(w, h)
-                )
+            Api26PipHelper.enter(
+                activity = this,
+                isPlaying = isPlaying,
+                autoEnterEnabled = viewModel.shouldEnterPictureInPicture(),
+                aspectRatio = Rational(w, h)
             )
             true
         }.getOrElse {
@@ -383,61 +379,82 @@ class MainActivity : ComponentActivity() {
     }
 
     @RequiresApi(Build.VERSION_CODES.O)
-    private fun buildPipParams(
-        isPlaying: Boolean,
-        autoEnterEnabled: Boolean,
-        aspectRatio: Rational = Rational(16, 9)
-    ): PictureInPictureParams {
-        val rewindIntent = PendingIntent.getBroadcast(
-            this,
-            PIP_REQ_REWIND,
-            Intent(ACTION_PIP_REWIND_10).setPackage(packageName),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        val playPauseIntent = PendingIntent.getBroadcast(
-            this,
-            PIP_REQ_PLAY_PAUSE,
-            Intent(ACTION_PIP_PLAY_PAUSE).setPackage(packageName),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        val forwardIntent = PendingIntent.getBroadcast(
-            this,
-            PIP_REQ_FORWARD,
-            Intent(ACTION_PIP_FORWARD_10).setPackage(packageName),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val rewindAction = RemoteAction(
-            Icon.createWithResource(this, android.R.drawable.ic_media_rew),
-            "Rewind 10s",
-            "Rewind video 10 seconds",
-            rewindIntent
-        )
-        val playPauseAction = RemoteAction(
-            Icon.createWithResource(
-                this,
-                if (isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
-            ),
-            if (isPlaying) "Pause" else "Play",
-            if (isPlaying) "Pause video" else "Play video",
-            playPauseIntent
-        )
-        val forwardAction = RemoteAction(
-            Icon.createWithResource(this, android.R.drawable.ic_media_ff),
-            "Forward 10s",
-            "Seek video forward 10 seconds",
-            forwardIntent
-        )
-
-        val builder = PictureInPictureParams.Builder()
-            .setAspectRatio(aspectRatio)
-            .setActions(listOf(rewindAction, playPauseAction, forwardAction))
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            builder.setAutoEnterEnabled(autoEnterEnabled)
-            builder.setSeamlessResizeEnabled(true)
+    private object Api26PipHelper {
+        fun setParams(
+            activity: MainActivity,
+            isPlaying: Boolean,
+            autoEnterEnabled: Boolean,
+            aspectRatio: Rational
+        ) {
+            activity.setPictureInPictureParams(build(activity, isPlaying, autoEnterEnabled, aspectRatio))
         }
-        return builder.build()
+
+        fun enter(
+            activity: MainActivity,
+            isPlaying: Boolean,
+            autoEnterEnabled: Boolean,
+            aspectRatio: Rational
+        ) {
+            activity.enterPictureInPictureMode(build(activity, isPlaying, autoEnterEnabled, aspectRatio))
+        }
+
+        private fun build(
+            activity: MainActivity,
+            isPlaying: Boolean,
+            autoEnterEnabled: Boolean,
+            aspectRatio: Rational
+        ): PictureInPictureParams {
+            val rewindIntent = PendingIntent.getBroadcast(
+                activity,
+                PIP_REQ_REWIND,
+                Intent(ACTION_PIP_REWIND_10).setPackage(activity.packageName),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val playPauseIntent = PendingIntent.getBroadcast(
+                activity,
+                PIP_REQ_PLAY_PAUSE,
+                Intent(ACTION_PIP_PLAY_PAUSE).setPackage(activity.packageName),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val forwardIntent = PendingIntent.getBroadcast(
+                activity,
+                PIP_REQ_FORWARD,
+                Intent(ACTION_PIP_FORWARD_10).setPackage(activity.packageName),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val rewindAction = RemoteAction(
+                Icon.createWithResource(activity, android.R.drawable.ic_media_rew),
+                "Rewind 10s",
+                "Rewind video 10 seconds",
+                rewindIntent
+            )
+            val playPauseAction = RemoteAction(
+                Icon.createWithResource(
+                    activity,
+                    if (isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
+                ),
+                if (isPlaying) "Pause" else "Play",
+                if (isPlaying) "Pause video" else "Play video",
+                playPauseIntent
+            )
+            val forwardAction = RemoteAction(
+                Icon.createWithResource(activity, android.R.drawable.ic_media_ff),
+                "Forward 10s",
+                "Seek video forward 10 seconds",
+                forwardIntent
+            )
+
+            val builder = PictureInPictureParams.Builder()
+                .setAspectRatio(aspectRatio)
+                .setActions(listOf(rewindAction, playPauseAction, forwardAction))
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                builder.setAutoEnterEnabled(autoEnterEnabled)
+                builder.setSeamlessResizeEnabled(true)
+            }
+            return builder.build()
+        }
     }
 
     override fun onStop() {

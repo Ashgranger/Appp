@@ -123,6 +123,23 @@ data class SearchEngine(
     }
 }
 
+object QuickSwitchSearchEngines {
+    val ENGINE_IDS: List<String> = listOf("google", "duckduckgo", "bing")
+
+    val FALLBACK_ENGINES: List<SearchEngine> = listOf(
+        SearchEngine("google", "Google", "https://www.google.com/search?q={query}", false),
+        SearchEngine("duckduckgo", "DuckDuckGo", "https://duckduckgo.com/?q={query}", false),
+        SearchEngine("bing", "Bing", "https://www.bing.com/search?q={query}", false)
+    )
+
+    fun resolve(allSearchEngines: List<SearchEngine>): List<SearchEngine> {
+        return ENGINE_IDS.map { id ->
+            allSearchEngines.firstOrNull { it.id == id }
+                ?: FALLBACK_ENGINES.first { it.id == id }
+        }
+    }
+}
+
 enum class TabGroupColor(val label: String, val color: Color) {
     COBALT("Cobalt", Color(0xFF3B82F6)),
     EMERALD("Emerald", Color(0xFF10B981)),
@@ -424,6 +441,7 @@ enum class ActiveOverlay {
     PASSWORDS,
     CUSTOMIZATION,
     SETTINGS,
+    AD_BLOCKER,
     SITE_TRACKER_INSPECTOR,
     CRASH_REPORTS,
     NEWS_FEED_MANAGER,
@@ -639,6 +657,7 @@ data class BrowserUiState(
 
     val activeSearchEngine: SearchEngine
         get() = searchEngines.firstOrNull { it.id == preferences.defaultSearchEngineId }
+            ?: QuickSwitchSearchEngines.FALLBACK_ENGINES.firstOrNull { it.id == preferences.defaultSearchEngineId }
             ?: searchEngines.firstOrNull()
             ?: if (com.fevro.browser.data.RegionDetector.isChinaMainland) {
                 SearchEngine("baidu", "百度 (Baidu)", "https://m.baidu.com/s?word={query}")

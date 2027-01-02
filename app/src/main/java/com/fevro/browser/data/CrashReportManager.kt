@@ -5,6 +5,7 @@ import android.app.ApplicationExitInfo
 import android.content.Context
 import android.os.Build
 import android.util.Log
+import androidx.annotation.RequiresApi
 import androidx.webkit.WebViewCompat
 import com.fevro.browser.BuildConfig
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -431,84 +432,91 @@ object CrashReportManager {
 
     private fun importHistoricalSystemExitsLocked(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
-        runCatching {
-            val activityManager = context.getSystemService(ActivityManager::class.java) ?: return
-            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            val lastProcessedTs = prefs.getLong(KEY_LAST_EXIT_TS, 0L)
-            val existingReports = readAllReportsLocked(context)
+        Api30ExitHistory.import(context)
+    }
 
-            val exits = activityManager.getHistoricalProcessExitReasons(context.packageName, 0, 5)
-            var maxSeenTs = lastProcessedTs
+    @RequiresApi(Build.VERSION_CODES.R)
+    private object Api30ExitHistory {
+        fun import(context: Context) {
+            runCatching {
+                val activityManager = context.getSystemService(ActivityManager::class.java) ?: return
+                val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                val lastProcessedTs = prefs.getLong(KEY_LAST_EXIT_TS, 0L)
+                val existingReports = readAllReportsLocked(context)
 
-            for (exit in exits) {
-                val exitTs = exit.timestamp
-                if (exitTs <= lastProcessedTs) continue
-                if (exitTs > maxSeenTs) maxSeenTs = exitTs
+                val exits = activityManager.getHistoricalProcessExitReasons(context.packageName, 0, 5)
+                var maxSeenTs = lastProcessedTs
 
-                val kind = when (exit.reason) {
-                    ApplicationExitInfo.REASON_ANR -> CrashReportKind.ANR
-                    ApplicationExitInfo.REASON_CRASH_NATIVE -> CrashReportKind.APP_CRASH
-                    ApplicationExitInfo.REASON_CRASH -> CrashReportKind.APP_CRASH
-                    else -> continue
-                }
+                for (exit in exits) {
+                    val exitTs = exit.timestamp
+                    if (exitTs <= lastProcessedTs) continue
+                    if (exitTs > maxSeenTs) maxSeenTs = exitTs
 
-                // Skip if our JVM uncaught handler already persisted a report within 6 seconds of this exit
-                val alreadyCaptured = existingReports.any { existing ->
-                    kotlin.math.abs(existing.timestamp - exitTs) < 6_000L
-                }
-                if (alreadyCaptured) continue
-
-                val traceExcerpt = runCatching {
-                    exit.traceInputStream?.bufferedReader()?.use { reader ->
-                        val sb = StringBuilder()
-                        val buf = CharArray(2048)
-                        var remaining = CrashReportSanitizer.MAX_STACK_TRACE_LEN
-                        while (remaining > 0) {
-                            val read = reader.read(buf, 0, minOf(buf.size, remaining))
-                            if (read <= 0) break
-                            sb.append(buf, 0, read)
-                            remaining -= read
-                        }
-                        sb.toString()
+                    val kind = when (exit.reason) {
+                        ApplicationExitInfo.REASON_ANR -> CrashReportKind.ANR
+                        ApplicationExitInfo.REASON_CRASH_NATIVE -> CrashReportKind.APP_CRASH
+                        ApplicationExitInfo.REASON_CRASH -> CrashReportKind.APP_CRASH
+                        else -> continue
                     }
-                }.getOrNull().orEmpty()
 
-                val title = when (exit.reason) {
-                    ApplicationExitInfo.REASON_ANR -> "SystemANR"
-                    ApplicationExitInfo.REASON_CRASH_NATIVE -> "NativeProcessCrash"
-                    else -> "SystemProcessCrash"
+                    // Skip if our JVM uncaught handler already persisted a report within 6 seconds of this exit
+                    val alreadyCaptured = existingReports.any { existing ->
+                        kotlin.math.abs(existing.timestamp - exitTs) < 6_000L
+                    }
+                    if (alreadyCaptured) continue
+
+                    val traceExcerpt = runCatching {
+                        exit.traceInputStream?.bufferedReader()?.use { reader ->
+                            val sb = StringBuilder()
+                            val buf = CharArray(2048)
+                            var remaining = CrashReportSanitizer.MAX_STACK_TRACE_LEN
+                            while (remaining > 0) {
+                                val read = reader.read(buf, 0, minOf(buf.size, remaining))
+                                if (read <= 0) break
+                                sb.append(buf, 0, read)
+                                remaining -= read
+                            }
+                            sb.toString()
+                        }
+                    }.getOrNull().orEmpty()
+
+                    val title = when (exit.reason) {
+                        ApplicationExitInfo.REASON_ANR -> "SystemANR"
+                        ApplicationExitInfo.REASON_CRASH_NATIVE -> "NativeProcessCrash"
+                        else -> "SystemProcessCrash"
+                    }
+                    val description = CrashReportSanitizer.sanitizeText(
+                        exit.description ?: "Process exited with status ${exit.status}",
+                        CrashReportSanitizer.MAX_MESSAGE_LEN
+                    )
+                    val fullTrace = CrashReportSanitizer.sanitizeText(
+                        traceExcerpt.ifBlank {
+                            "System exit reason=${exit.reason}, status=${exit.status}, importance=${exit.importance}, pssKb=${exit.pss}, rssKb=${exit.rss}\n$description"
+                        },
+                        CrashReportSanitizer.MAX_STACK_TRACE_LEN
+                    ).ifBlank { "System exit reason=${exit.reason}" }
+
+                    val report = CrashReport(
+                        id = CrashReportSanitizer.generateReportId(),
+                        timestamp = exitTs,
+                        kind = kind,
+                        exceptionClass = title,
+                        message = description,
+                        stackTrace = fullTrace,
+                        threadName = "system",
+                        screenContext = "system_exit",
+                        appVersion = BuildConfig.VERSION_NAME.ifBlank { "1.0" }.take(32),
+                        appVersionCode = BuildConfig.VERSION_CODE.coerceAtLeast(1),
+                        androidVersion = buildAndroidVersion(),
+                        deviceModel = buildDeviceModel(),
+                        acknowledged = kind != CrashReportKind.APP_CRASH && kind != CrashReportKind.ANR
+                    )
+                    persistReportLocked(context, report)
                 }
-                val description = CrashReportSanitizer.sanitizeText(
-                    exit.description ?: "Process exited with status ${exit.status}",
-                    CrashReportSanitizer.MAX_MESSAGE_LEN
-                )
-                val fullTrace = CrashReportSanitizer.sanitizeText(
-                    traceExcerpt.ifBlank {
-                        "System exit reason=${exit.reason}, status=${exit.status}, importance=${exit.importance}, pssKb=${exit.pss}, rssKb=${exit.rss}\n$description"
-                    },
-                    CrashReportSanitizer.MAX_STACK_TRACE_LEN
-                ).ifBlank { "System exit reason=${exit.reason}" }
 
-                val report = CrashReport(
-                    id = CrashReportSanitizer.generateReportId(),
-                    timestamp = exitTs,
-                    kind = kind,
-                    exceptionClass = title,
-                    message = description,
-                    stackTrace = fullTrace,
-                    threadName = "system",
-                    screenContext = "system_exit",
-                    appVersion = BuildConfig.VERSION_NAME.ifBlank { "1.0" }.take(32),
-                    appVersionCode = BuildConfig.VERSION_CODE.coerceAtLeast(1),
-                    androidVersion = buildAndroidVersion(),
-                    deviceModel = buildDeviceModel(),
-                    acknowledged = kind != CrashReportKind.APP_CRASH && kind != CrashReportKind.ANR
-                )
-                persistReportLocked(context, report)
-            }
-
-            if (maxSeenTs > lastProcessedTs) {
-                prefs.edit().putLong(KEY_LAST_EXIT_TS, maxSeenTs).apply()
+                if (maxSeenTs > lastProcessedTs) {
+                    prefs.edit().putLong(KEY_LAST_EXIT_TS, maxSeenTs).apply()
+                }
             }
         }
     }

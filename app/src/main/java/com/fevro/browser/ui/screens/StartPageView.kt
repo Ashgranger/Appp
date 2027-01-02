@@ -114,6 +114,9 @@ fun StartPageView(
     isIncognito: Boolean,
     preferences: BrowserPreferencesState,
     activeSearchEngineName: String,
+    activeSearchEngine: com.fevro.browser.viewmodel.SearchEngine = com.fevro.browser.viewmodel.QuickSwitchSearchEngines.FALLBACK_ENGINES.first(),
+    searchEngines: List<com.fevro.browser.viewmodel.SearchEngine> = com.fevro.browser.viewmodel.QuickSwitchSearchEngines.FALLBACK_ENGINES,
+    onSelectSearchEngine: (String) -> Unit = {},
     mostVisitedSites: List<MostVisitedSite>,
     speedDials: List<BookmarkEntity>,
     selectedNewsCategory: NewsCategory,
@@ -237,6 +240,9 @@ fun StartPageView(
                 strings = strings,
                 preferences = preferences,
                 activeSearchEngineName = activeSearchEngineName,
+                activeSearchEngine = activeSearchEngine,
+                searchEngines = searchEngines,
+                onSelectSearchEngine = onSelectSearchEngine,
                 clipboardUrl = clipboardUrl,
                 mostVisitedSites = mostVisitedSites,
                 speedDials = speedDials,
@@ -385,12 +391,6 @@ fun StartPageView(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
-                        )
-                        Text(
-                            text = activeSearchEngineName,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                            maxLines = 1
                         )
                         IconButton(
                             onClick = onOpenQrScanner,
@@ -625,67 +625,58 @@ fun StartPageView(
                     }
                 }
 
-                // 5. Scroll-Down Live News Feed Section (spaced cleanly below shortcuts)
+                // 5. Scroll-Down Live News Feed Section (tightened directly below shortcuts)
                 if (preferences.startPageShowNews) {
                     item(key = "news_category_strip") {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(top = 52.dp),
-                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                                .padding(top = 20.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             androidx.compose.material3.HorizontalDivider(
                                 thickness = 0.5.dp,
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
                             )
-                            Column(
+                            Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text(
-                                        text = "NEWS",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Surface(
-                                        onClick = onOpenNewsFeedManager,
-                                        shape = RoundedCornerShape(50),
-                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (isDarkTheme) 0.48f else 0.62f),
-                                        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
-                                        modifier = Modifier
-                                            .minimumInteractiveComponentSize()
-                                            .testTag("start_manage_news_button")
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Tune,
-                                                contentDescription = "Manage news feeds",
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.size(14.dp)
-                                            )
-                                            Text(
-                                                text = "Manage",
-                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                    }
-                                }
                                 NewsCategoryStrip(
                                     selectedCategory = selectedNewsCategory,
                                     onSelectCategory = onSelectNewsCategory,
                                     categories = enabledNewsCategories,
-                                    modifier = Modifier.fillMaxWidth()
+                                    modifier = Modifier.weight(1f)
                                 )
+                                IconButton(
+                                    onClick = onOpenNewsFeedManager,
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("start_manage_news_button")
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (isDarkTheme) 0.48f else 0.62f)
+                                            )
+                                            .border(
+                                                width = 0.75.dp,
+                                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                                                shape = CircleShape
+                                            )
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Tune,
+                                            contentDescription = "Manage news feeds",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -1061,9 +1052,10 @@ private fun ModePillItem(
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelMedium.copy(
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                    fontWeight = FontWeight.SemiBold
                 ),
-                color = contentColor
+                color = contentColor,
+                maxLines = 1
             )
         }
     }

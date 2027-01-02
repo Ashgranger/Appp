@@ -8,9 +8,12 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.media.MediaMetadata
+import android.media.session.MediaSession
+import android.media.session.PlaybackState
 import android.os.Build
 import android.os.IBinder
-import androidx.core.app.NotificationCompat
+import android.os.PowerManager
 import androidx.core.content.ContextCompat
 import com.fevro.browser.R
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -139,20 +142,37 @@ object BrowserMediaHub {
 }
 
 /**
- * Foreground media playback service so HTML5 video/audio & Reader TTS in Fevro Browser continue
- * playing cleanly with lock-screen & notification controls when the screen turns off or app backgrounds.
+ * Foreground media playback service with a native MediaSession and partial WakeLock so YouTube,
+ * music sites, HTML5 video/audio, and Reader TTS continue playing smoothly with lock-screen &
+ * Bluetooth headset controls when switching tabs, pressing Home, or locking the screen.
  */
 class BrowserMediaPlaybackService : Service() {
+
+    private var mediaSession: MediaSession? = null
+    private var wakeLock: PowerManager.WakeLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
         ensureChannel()
+        initMediaSession()
+    }
+
+    override fun onDestroy() {
+        releaseWakeLock()
+        runCatching {
+            mediaSession?.isActive = false
+            mediaSession?.release()
+        }
+        mediaSession = null
+        super.onDestroy()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val currentState = BrowserMediaHub.currentState
+        updateMediaSession(currentState)
+        updateWakeLock(currentState.isPlaying && currentState.tabId.isNotBlank())
         // Always satisfy the foreground service contract before any branch stops the service.
         promoteToForeground(buildNotification(currentState))
 
@@ -164,6 +184,12 @@ class BrowserMediaPlaybackService : Service() {
             }
             ACTION_TOGGLE -> {
                 BrowserMediaHub.dispatchCommand(BrowserMediaCommand.TOGGLE_PLAY_PAUSE)
+            }
+            ACTION_PLAY -> {
+                BrowserMediaHub.dispatchCommand(BrowserMediaCommand.PLAY)
+            }
+            ACTION_PAUSE -> {
+                BrowserMediaHub.dispatchCommand(BrowserMediaCommand.PAUSE)
             }
             ACTION_NEXT -> {
                 BrowserMediaHub.dispatchCommand(BrowserMediaCommand.NEXT)
@@ -191,7 +217,108 @@ class BrowserMediaPlaybackService : Service() {
         return START_NOT_STICKY
     }
 
+    private fun initMediaSession() {
+        runCatching {
+            val session = MediaSession(this, "FevroBrowserMedia")
+            session.setCallback(object : MediaSession.Callback() {
+                override fun onPlay() {
+                    BrowserMediaHub.dispatchCommand(BrowserMediaCommand.PLAY)
+                }
+
+                override fun onPause() {
+                    BrowserMediaHub.dispatchCommand(BrowserMediaCommand.PAUSE)
+                }
+
+                override fun onStop() {
+                    BrowserMediaHub.dispatchCommand(BrowserMediaCommand.STOP)
+                    BrowserMediaHub.stopMedia(this@BrowserMediaPlaybackService)
+                    stopServiceCleanly()
+                }
+
+                override fun onSkipToNext() {
+                    BrowserMediaHub.dispatchCommand(BrowserMediaCommand.SEEK_FORWARD)
+                }
+
+                override fun onSkipToPrevious() {
+                    BrowserMediaHub.dispatchCommand(BrowserMediaCommand.SEEK_BACKWARD)
+                }
+
+                override fun onFastForward() {
+                    BrowserMediaHub.dispatchCommand(BrowserMediaCommand.SEEK_FORWARD)
+                }
+
+                override fun onRewind() {
+                    BrowserMediaHub.dispatchCommand(BrowserMediaCommand.SEEK_BACKWARD)
+                }
+            })
+            session.isActive = true
+            mediaSession = session
+        }
+    }
+
+    private fun updateMediaSession(state: BrowserMediaState) {
+        val session = mediaSession ?: return
+        runCatching {
+            val metadata = MediaMetadata.Builder()
+                .putString(MediaMetadata.METADATA_KEY_TITLE, if (state.isIncognito) "Private media" else state.title)
+                .putString(MediaMetadata.METADATA_KEY_ARTIST, if (state.isIncognito) "Incognito tab" else state.subtitle)
+                .build()
+            session.setMetadata(metadata)
+
+            val actions = PlaybackState.ACTION_PLAY or
+                PlaybackState.ACTION_PAUSE or
+                PlaybackState.ACTION_PLAY_PAUSE or
+                PlaybackState.ACTION_STOP or
+                if (state.supportsSkip) {
+                    PlaybackState.ACTION_FAST_FORWARD or
+                        PlaybackState.ACTION_REWIND or
+                        PlaybackState.ACTION_SKIP_TO_NEXT or
+                        PlaybackState.ACTION_SKIP_TO_PREVIOUS
+                } else 0L
+
+            val pbState = when {
+                state.tabId.isBlank() -> PlaybackState.STATE_STOPPED
+                state.isPlaying -> PlaybackState.STATE_PLAYING
+                else -> PlaybackState.STATE_PAUSED
+            }
+            session.setPlaybackState(
+                PlaybackState.Builder()
+                    .setActions(actions)
+                    .setState(pbState, PlaybackState.PLAYBACK_POSITION_UNKNOWN, if (state.isPlaying) 1f else 0f)
+                    .build()
+            )
+            session.isActive = state.tabId.isNotBlank()
+        }
+    }
+
+    private fun updateWakeLock(shouldHold: Boolean) {
+        if (shouldHold) {
+            runCatching {
+                val wl = wakeLock ?: (getSystemService(Context.POWER_SERVICE) as? PowerManager)
+                    ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "fevro:media_playback")
+                    ?.apply { setReferenceCounted(false) }
+                    ?.also { wakeLock = it }
+                if (wl != null && !wl.isHeld) {
+                    // Timed safety cap (4h) so CPU wake lock can never leak indefinitely
+                    wl.acquire(4L * 60L * 60L * 1000L)
+                }
+            }
+        } else {
+            releaseWakeLock()
+        }
+    }
+
+    private fun releaseWakeLock() {
+        runCatching {
+            if (wakeLock?.isHeld == true) {
+                wakeLock?.release()
+            }
+        }
+    }
+
     private fun stopServiceCleanly() {
+        releaseWakeLock()
+        runCatching { mediaSession?.isActive = false }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             stopForeground(STOP_FOREGROUND_REMOVE)
         } else {
@@ -231,7 +358,14 @@ class BrowserMediaPlaybackService : Service() {
         val nextPending = servicePendingIntent(ACTION_SEEK_FORWARD, 103)
         val stopPending = servicePendingIntent(ACTION_STOP, 104)
 
-        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, CHANNEL_ID)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this).setPriority(Notification.PRIORITY_LOW)
+        }
+
+        builder
             .setSmallIcon(R.drawable.fevro_browser_icon)
             .setContentTitle(if (state.isIncognito) "Private media" else state.title)
             .setContentText(
@@ -245,22 +379,36 @@ class BrowserMediaPlaybackService : Service() {
             .setOngoing(state.isPlaying)
             .setOnlyAlertOnce(true)
             .setVisibility(
-                if (state.isIncognito) NotificationCompat.VISIBILITY_SECRET else NotificationCompat.VISIBILITY_PUBLIC
+                if (state.isIncognito) Notification.VISIBILITY_SECRET else Notification.VISIBILITY_PUBLIC
             )
-            .setPriority(NotificationCompat.PRIORITY_LOW)
 
+        val compactActions = mutableListOf<Int>()
+        var idx = 0
         if (state.supportsSkip) {
+            @Suppress("DEPRECATION")
             builder.addAction(android.R.drawable.ic_media_rew, "-10s", prevPending)
+            compactActions.add(idx++)
         }
+        @Suppress("DEPRECATION")
         builder.addAction(
             if (state.isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
             if (state.isPlaying) "Pause" else "Play",
             togglePending
         )
+        compactActions.add(idx++)
         if (state.supportsSkip) {
+            @Suppress("DEPRECATION")
             builder.addAction(android.R.drawable.ic_media_ff, "+10s", nextPending)
+            compactActions.add(idx++)
         }
+        @Suppress("DEPRECATION")
         builder.addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop", stopPending)
+
+        val mediaStyle = Notification.MediaStyle()
+            .setShowActionsInCompactView(*compactActions.toIntArray())
+        mediaSession?.sessionToken?.let { mediaStyle.setMediaSession(it) }
+        builder.setStyle(mediaStyle)
+
         return builder.build()
     }
 
@@ -295,6 +443,8 @@ class BrowserMediaPlaybackService : Service() {
         private const val CHANNEL_ID = "fevro_media_playback_channel"
         private const val NOTIFICATION_ID = 4202
         const val ACTION_UPDATE = "com.fevro.browser.media.UPDATE"
+        const val ACTION_PLAY = "com.fevro.browser.media.PLAY"
+        const val ACTION_PAUSE = "com.fevro.browser.media.PAUSE"
         const val ACTION_TOGGLE = "com.fevro.browser.media.TOGGLE"
         const val ACTION_NEXT = "com.fevro.browser.media.NEXT"
         const val ACTION_PREV = "com.fevro.browser.media.PREV"

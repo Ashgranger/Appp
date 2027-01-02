@@ -5,6 +5,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -90,6 +91,9 @@ internal fun ModernStartPageContent(
     strings: AppStrings,
     preferences: BrowserPreferencesState,
     activeSearchEngineName: String,
+    activeSearchEngine: com.fevro.browser.viewmodel.SearchEngine = com.fevro.browser.viewmodel.QuickSwitchSearchEngines.FALLBACK_ENGINES.first(),
+    searchEngines: List<com.fevro.browser.viewmodel.SearchEngine> = com.fevro.browser.viewmodel.QuickSwitchSearchEngines.FALLBACK_ENGINES,
+    onSelectSearchEngine: (String) -> Unit = {},
     clipboardUrl: String?,
     mostVisitedSites: List<MostVisitedSite>,
     speedDials: List<BookmarkEntity>,
@@ -157,7 +161,7 @@ internal fun ModernStartPageContent(
             top = topStatusInset + 10.dp,
             bottom = 16.dp
         ),
-        verticalArrangement = Arrangement.spacedBy(18.dp)
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         // 1. Top Pill Mode Switcher + Outlined Settings Gear
         if (showTopModeBar) {
@@ -252,13 +256,6 @@ internal fun ModernStartPageContent(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
-                    )
-                    Text(
-                        text = activeSearchEngineName,
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                        color = if (isDarkTheme) Color.White.copy(alpha = 0.48f) else Color(0xFF7B8798),
-                        maxLines = 1,
-                        modifier = Modifier.padding(end = 2.dp)
                     )
                     IconButton(
                         onClick = onOpenQrScanner,
@@ -448,68 +445,22 @@ internal fun ModernStartPageContent(
                 }
             }
 
-            // 5. News Category Pill Strip + Manage Pill + Sleek News Cards
+            // 5. News Category Pill Strip with inline Manage icon + Magazine/Sleek News Cards
             if (preferences.startPageShowNews) {
                 item(key = "modern_news_strip") {
-                    Column(
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(top = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = "NEWS",
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 11.5.sp,
-                                    letterSpacing = 1.6.sp,
-                                    fontWeight = FontWeight.Medium
-                                ),
-                                color = if (isDarkTheme) Color.White.copy(alpha = 0.56f) else Color(0xFF64748B)
-                            )
-                            Surface(
-                                onClick = onOpenNewsFeedManager,
-                                shape = RoundedCornerShape(50),
-                                color = if (isDarkTheme) Color.White.copy(alpha = 0.06f) else Color.White,
-                                border = BorderStroke(
-                                    0.75.dp,
-                                    if (isDarkTheme) Color.White.copy(alpha = 0.12f) else Color(0xFFD7DFEA)
-                                ),
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("start_manage_news_button")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Tune,
-                                        contentDescription = "Manage news feeds",
-                                        tint = if (isDarkTheme) Color.White.copy(alpha = 0.72f) else Color(0xFF475569),
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Text(
-                                        text = "Manage",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                                        color = if (isDarkTheme) Color.White.copy(alpha = 0.80f) else Color(0xFF334155),
-                                        maxLines = 1
-                                    )
-                                }
-                            }
-                        }
-
-                        Row(
                             modifier = Modifier
-                                .fillMaxWidth()
+                                .weight(1f)
                                 .horizontalScroll(rememberScrollState()),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             enabledNewsCategories.forEach { category ->
                                 val selected = category == selectedNewsCategory
@@ -551,9 +502,38 @@ internal fun ModernStartPageContent(
                                         ),
                                         color = fg,
                                         maxLines = 1,
-                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp)
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                                     )
                                 }
+                            }
+                        }
+
+                        IconButton(
+                            onClick = onOpenNewsFeedManager,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("start_manage_news_button")
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (isDarkTheme) Color.White.copy(alpha = 0.08f) else Color.White
+                                    )
+                                    .border(
+                                        width = 0.75.dp,
+                                        color = if (isDarkTheme) Color.White.copy(alpha = 0.14f) else Color(0xFFD7DFEA),
+                                        shape = CircleShape
+                                    )
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Tune,
+                                    contentDescription = "Manage news feeds",
+                                    tint = if (isDarkTheme) Color.White.copy(alpha = 0.78f) else Color(0xFF475569),
+                                    modifier = Modifier.size(16.dp)
+                                )
                             }
                         }
                     }
@@ -697,7 +677,7 @@ private fun ModernModePillItem(
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelLarge.copy(
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                    fontWeight = FontWeight.SemiBold
                 ),
                 color = contentColor,
                 maxLines = 1

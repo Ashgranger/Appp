@@ -2,6 +2,8 @@ package com.fevro.browser.ui
 
 import android.Manifest
 import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -90,6 +92,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -137,6 +140,7 @@ import com.fevro.browser.ui.components.QrShareDialog
 import com.fevro.browser.ui.components.SplitScreenViewport
 import com.fevro.browser.ui.components.TabGroupStripBar
 import com.fevro.browser.ui.components.WebViewViewportWithRefreshAndProgress
+import com.fevro.browser.ui.screens.AdBlockerScreen
 import com.fevro.browser.ui.screens.CommandPaletteOverlay
 import com.fevro.browser.ui.screens.CrashRecoveryDialog
 import com.fevro.browser.ui.screens.CrashReportsScreen
@@ -202,6 +206,18 @@ fun BrowserRootScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     var pendingRememberSitePermission by remember { mutableStateOf(false) }
     var showPrivacyPolicyDialog by remember { mutableStateOf(false) }
+
+    DisposableEffect(context, viewModel) {
+        val activity = context.findActivity()
+        if (activity != null) {
+            viewModel.attachActivity(activity)
+        }
+        onDispose {
+            if (activity != null) {
+                viewModel.detachActivity(activity)
+            }
+        }
+    }
 
     val runtimePermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -497,6 +513,7 @@ fun BrowserRootScreen(
         ActiveOverlay.PASSWORDS -> "password_manager"
         ActiveOverlay.CUSTOMIZATION -> "customization"
         ActiveOverlay.SETTINGS -> "settings"
+        ActiveOverlay.AD_BLOCKER -> "ad_blocker"
         ActiveOverlay.SITE_TRACKER_INSPECTOR -> "site_tracker_inspector"
         ActiveOverlay.CRASH_REPORTS -> "crash_reports"
         ActiveOverlay.NEWS_FEED_MANAGER -> "news_feed_manager"
@@ -563,19 +580,29 @@ fun BrowserRootScreen(
         state.normalTabs.count { it.workspaceId == state.activeWorkspaceId }
     }
 
-    // Smooth directional slide + fade for tab switching
+    // Smooth directional slide + fade for tab switching (skipped between Start Page tabs to prevent shaking)
     val tabTransitionProgress = remember { Animatable(1f) }
     var lastRenderedTabId by remember { mutableStateOf(activeTab.id) }
+    var lastRenderedWasStartPage by remember { mutableStateOf(activeTab.isStartPage) }
     var activeTransitionDir by remember { mutableStateOf(0) }
     LaunchedEffect(activeTab.id) {
         if (lastRenderedTabId != activeTab.id) {
+            val isStartToStart = lastRenderedWasStartPage && activeTab.isStartPage
             lastRenderedTabId = activeTab.id
-            activeTransitionDir = state.tabTransitionDirection
-            tabTransitionProgress.snapTo(0f)
-            tabTransitionProgress.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing)
-            )
+            lastRenderedWasStartPage = activeTab.isStartPage
+            if (isStartToStart) {
+                activeTransitionDir = 0
+                tabTransitionProgress.snapTo(1f)
+            } else {
+                activeTransitionDir = state.tabTransitionDirection
+                tabTransitionProgress.snapTo(0f)
+                tabTransitionProgress.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing)
+                )
+            }
+        } else {
+            lastRenderedWasStartPage = activeTab.isStartPage
         }
     }
 
@@ -711,6 +738,14 @@ fun BrowserRootScreen(
                         ToolbarShortcutAction.NONE -> Unit
                     }
                 },
+                activeSearchEngine = state.activeSearchEngine,
+                searchEngines = state.searchEngines,
+                onSelectSearchEngine = { engineId ->
+                    val name = (state.searchEngines + com.fevro.browser.viewmodel.QuickSwitchSearchEngines.FALLBACK_ENGINES)
+                        .firstOrNull { it.id == engineId }?.name ?: engineId
+                    viewModel.selectDefaultSearchEngine(engineId)
+                    viewModel.showMessage("Search engine: $name")
+                },
                 isTransparentBackground = hasStartPageWallpaper && !state.findInPage.isActive
             )
             if (!isBottomBar) {
@@ -808,7 +843,6 @@ fun BrowserRootScreen(
                 !topStripActive &&
                 (isBottomBar || (!state.isChromeVisible && !state.findInPage.isActive))
             val bottomSafeInset = !isInPictureInPictureMode && !isBottomBar && activeTab.isStartPage
-            val parentTabForReturn = if (isInPictureInPictureMode) null else state.activeParentTab
             val showAutofillBar = !isInPictureInPictureMode &&
                 state.activeOverlay == ActiveOverlay.NONE &&
                 !activeTab.isStartPage &&
@@ -817,16 +851,7 @@ fun BrowserRootScreen(
                 state.preferences.passwordManagerEnabled &&
                 state.autofillMatchesForActiveTab.isNotEmpty() &&
                 state.autofillBannerDismissedForHost != activeTab.displayHost
-            val showReturnToParentBanner = parentTabForReturn != null &&
-                !activeTab.isPopupReturnDismissed &&
-                !showAutofillBar
 
-            LaunchedEffect(activeTab.id, parentTabForReturn?.id, showReturnToParentBanner) {
-                if (showReturnToParentBanner) {
-                    delay(4_500L)
-                    viewModel.dismissReturnToParentBanner()
-                }
-            }
             LaunchedEffect(activeTab.id, showAutofillBar, state.autofillMatchesForActiveTab) {
                 if (showAutofillBar) {
                     delay(4_500L)
@@ -891,6 +916,14 @@ fun BrowserRootScreen(
                                 isIncognito = activeTab.isIncognito,
                                 preferences = state.preferences,
                                 activeSearchEngineName = state.activeSearchEngine.name,
+                                activeSearchEngine = state.activeSearchEngine,
+                                searchEngines = state.searchEngines,
+                                onSelectSearchEngine = { engineId ->
+                                    val name = (state.searchEngines + com.fevro.browser.viewmodel.QuickSwitchSearchEngines.FALLBACK_ENGINES)
+                                        .firstOrNull { it.id == engineId }?.name ?: engineId
+                                    viewModel.selectDefaultSearchEngine(engineId)
+                                    viewModel.showMessage("Search engine: $name")
+                                },
                                 mostVisitedSites = state.mostVisitedSites,
                                 speedDials = state.speedDials,
                                 selectedNewsCategory = state.selectedNewsCategory,
@@ -1065,7 +1098,6 @@ fun BrowserRootScreen(
                     state.activeMediaTabId == activeTab.id &&
                     (state.isWebMediaPlaying || state.isWebVideoPlaying) &&
                     state.dismissedMediaPillTabId != activeTab.id &&
-                    parentTabForReturn == null &&
                     !showAutofillBar
 
                 LaunchedEffect(showMediaQuickPill, activeTab.id) {
@@ -1219,25 +1251,6 @@ fun BrowserRootScreen(
                                 )
                             }
                         }
-                    }
-                }
-
-                // Floating One-Tap "Back to Main Tab" Pill when a popup or link opened a new tab
-                AnimatedVisibility(
-                    visible = showReturnToParentBanner,
-                    enter = fadeIn(tween(140)),
-                    exit = fadeOut(tween(110)),
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .then(if (!isBottomBar) Modifier.navigationBarsPadding() else Modifier)
-                        .padding(horizontal = 16.dp, vertical = 14.dp)
-                ) {
-                    if (parentTabForReturn != null) {
-                        ReturnToParentTabPill(
-                            parentLabel = parentTabForReturn.displayHost.ifBlank { parentTabForReturn.title },
-                            onReturnClick = { viewModel.returnToParentTab(closeCurrentChild = true) },
-                            onDismissClick = { viewModel.dismissReturnToParentBanner() }
-                        )
                     }
                 }
 
@@ -1425,6 +1438,9 @@ fun BrowserRootScreen(
                     onDeleteMostSearched = { viewModel.deleteMostSearchedQuery(it) },
                     onClearMostSearched = { viewModel.clearMostSearchedQueries() },
                     onVoiceSearch = { engineId -> launchVoiceSearch(engineId) },
+                    onSelectSearchEngine = { engineId ->
+                        viewModel.selectDefaultSearchEngine(engineId)
+                    },
                     onDismiss = { viewModel.setOverlay(ActiveOverlay.NONE) }
                 )
             }
@@ -1828,6 +1844,36 @@ fun BrowserRootScreen(
                     },
                     onDeleteReport = { viewModel.deleteCrashReport(it) },
                     onClearAllReports = { viewModel.clearAllCrashReports() },
+                    onClose = { viewModel.setOverlay(ActiveOverlay.NONE) }
+                )
+            }
+            ActiveOverlay.AD_BLOCKER -> {
+                val activeHost = if (!activeTab.isStartPage) {
+                    SwiftShieldEngine.normalizeHost(activeTab.url).ifBlank { activeTab.displayHost }
+                } else null
+                AdBlockerScreen(
+                    preferences = state.preferences,
+                    activePageHost = activeHost,
+                    isCurrentSiteProtected = isSiteProtected,
+                    currentPageBlockedCount = activeTab.blockedCount,
+                    activeRuleCount = state.activeRuleCount,
+                    filterSubscriptions = state.filterSubscriptions,
+                    userCustomRules = state.userCustomFilterRules,
+                    allowlistedHosts = state.allowlistedHosts,
+                    isUpdatingFilters = state.isUpdatingFilterLists,
+                    onUpdatePreferences = { viewModel.updatePreferences(it) },
+                    onApplyPrivacyLevel = { viewModel.applyPrivacyLevel(it) },
+                    onToggleCurrentSiteProtection = { viewModel.toggleProtectionForCurrentSite() },
+                    onOpenTrackerInspector = { viewModel.openSiteTrackerInspector() },
+                    onToggleFilterSubscription = { id, enabled -> viewModel.toggleFilterSubscription(id, enabled) },
+                    onAddCustomFilterSubscription = { name, url -> viewModel.addCustomFilterSubscription(name, url) },
+                    onDeleteCustomFilterSubscription = { viewModel.deleteCustomFilterSubscription(it) },
+                    onUpdateFilterListsNow = { viewModel.updateFilterListsNow(silent = false) },
+                    onAddCustomBlockedDomain = { viewModel.addCustomBlockedDomain(it) },
+                    onRemoveCustomBlockedDomain = { viewModel.removeCustomBlockedDomain(it) },
+                    onAddAllowlistedHost = { viewModel.addAllowlistedHost(it) },
+                    onRemoveAllowlistedHost = { viewModel.removeAllowlistedHost(it) },
+                    onClearAllAllowlistedHosts = { viewModel.clearAllAllowlistedHosts() },
                     onClose = { viewModel.setOverlay(ActiveOverlay.NONE) }
                 )
             }
@@ -2284,6 +2330,10 @@ fun BrowserRootScreen(
                     onOpenFilterSettings = {
                         viewModel.recordOptionUsed("filter_settings", "shield_panel")
                         viewModel.openSettings(SettingsSection.SHIELD)
+                    },
+                    onOpenAdBlocker = {
+                        viewModel.recordOptionUsed("ad_blocker", "shield_panel")
+                        viewModel.openAdBlocker()
                     }
                 )
             }
@@ -2705,76 +2755,6 @@ fun BrowserRootScreen(
 }
 
 @Composable
-private fun ReturnToParentTabPill(
-    parentLabel: String,
-    onReturnClick: () -> Unit,
-    onDismissClick: () -> Unit
-) {
-    Surface(
-        shape = RoundedCornerShape(50),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
-        tonalElevation = 6.dp,
-        shadowElevation = 8.dp,
-        modifier = Modifier
-            .widthIn(max = 340.dp)
-            .clip(RoundedCornerShape(50))
-            .clickable(onClick = onReturnClick)
-            .testTag("return_to_parent_tab_pill")
-    ) {
-        Row(
-            modifier = Modifier.padding(start = 8.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primaryContainer)
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-            Column(modifier = Modifier.weight(1f, fill = false)) {
-                Text(
-                    text = "Back to $parentLabel",
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = "Tap or press Back to close popup tab",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            IconButton(
-                onClick = onDismissClick,
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .testTag("dismiss_return_parent_pill")
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = "Keep this tab open",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-        }
-    }
-}
-
-@Composable
 private fun WebErrorCard(
     url: String,
     description: String,
@@ -3103,4 +3083,10 @@ private fun openDeviceNetworkSettings(context: android.content.Context) {
         }.getOrDefault(false)
         if (launched) return
     }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }
