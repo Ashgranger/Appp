@@ -100,7 +100,7 @@ interface WebViewSessionListener {
     fun onTrackerEvent(tabId: String, pageHost: String, requestUrl: String, decision: TrackerBlockDecision) {}
     fun onTrackingParamsStripped(tabId: String, count: Int)
     fun onPopupOrRedirectBlocked(tabId: String, url: String)
-    fun onPageError(tabId: String, description: String, errorCode: Int = 0)
+    fun onPageError(tabId: String, description: String, errorCode: Int = 0, failingUrl: String = "")
     fun onSslCertificateError(tabId: String, url: String, reason: String)
     fun onSafeBrowsingThreat(tabId: String, threat: SafeBrowsingThreatInfo)
     fun onSitePermissionPromptRequested(prompt: PendingSitePermissionPrompt)
@@ -667,7 +667,7 @@ class WebViewSessionManager(
             if ((darkContextFlipped || prevDarkWebPage != newDarkWebPage || prevForceDarkOverride != newForceDarkOverride) &&
                 currentUrl.startsWith("http")
             ) {
-                webView.loadUrl(currentUrl, buildPrivacyRequestHeaders(isDesktopMode = tabDesktopMode))
+                loadUrlWithOptionalHeaders(webView, currentUrl)
             }
         }
     }
@@ -719,6 +719,25 @@ class WebViewSessionManager(
             textZoomPercent = textZoomPercent
         )
         return httpUrl
+    }
+
+    private fun tryAutoHttpFallbackIfUpgraded(
+        tabId: String,
+        failingUrl: String,
+        view: WebView?
+    ): Boolean {
+        if (!wasTabHttpsUpgraded(tabId, failingUrl)) return false
+        val httpUrl = BrowserEngineGuards.buildHttpFallbackUrl(failingUrl) ?: return false
+        val host = SwiftShieldEngine.normalizeHost(httpUrl)
+        if (host.isBlank() || host in bypassedHttpsUpgradeHosts) return false
+        bypassedHttpsUpgradeHosts.add(host)
+        httpsUpgradedHostsByTab.remove(tabId)
+        currentHostByTab[tabId] = host
+        currentPageUrlByTab[tabId] = httpUrl
+        val targetView = view ?: pool[tabId] ?: return false
+        pageStartTimestamps[tabId] = SystemClock.elapsedRealtime()
+        loadUrlWithOptionalHeaders(targetView, httpUrl)
+        return true
     }
 
     private fun maybeUpgradeToHttps(tabId: String?, rawUrl: String): String {
@@ -1099,6 +1118,7 @@ class WebViewSessionManager(
             webView.settings.allowFileAccess = false
         }
         currentHostByTab[tabId] = normalizedHost
+        currentPageUrlByTab[tabId] = targetUrl
         desktopRewriteCountByTab.remove(tabId)
         // Let applyHostPermissionsToWebView exclusively enforce global + per-site JS/storage policy
         applyHostPermissionsToWebView(tabId, webView, normalizedHost, isIncognito)
@@ -1106,35 +1126,31 @@ class WebViewSessionManager(
             incognitoVisitedHosts.add(normalizedHost)
         }
         pageStartTimestamps[tabId] = SystemClock.elapsedRealtime()
-        val headers = buildPrivacyRequestHeaders(isDesktopMode = isDesktopMode)
+        loadUrlWithOptionalHeaders(webView, targetUrl)
+    }
+
+    private fun loadUrlWithOptionalHeaders(
+        webView: WebView,
+        url: String,
+        bypassCache: Boolean = false
+    ) {
+        val headers = buildPrivacyRequestHeaders(bypassCache = bypassCache)
         if (headers.isEmpty()) {
-            webView.loadUrl(targetUrl)
+            webView.loadUrl(url)
         } else {
-            webView.loadUrl(targetUrl, headers)
+            webView.loadUrl(url, headers)
         }
     }
 
     private fun buildPrivacyRequestHeaders(
-        isDesktopMode: Boolean = false,
         bypassCache: Boolean = false
     ): Map<String, String> {
         val prefs = currentPrefs
         val selectedLang = AppLanguage.fromTag(prefs.appLanguageTag)
-        val wantDark = shouldUseDarkWebContext(prefs)
+        // Do NOT manually inject Sec-CH-* headers via WebView.loadUrl(url, extraHeaders):
+        // Chromium sends native Client Hints via UserAgentMetadata, and extra Sec-CH-* headers
+        // break strict servers, CDNs, WAFs, and OAuth/login flows with 400/403 rejections.
         return buildMap {
-            put("Sec-CH-Prefers-Color-Scheme", if (wantDark) "dark" else "light")
-            if (isDesktopMode ||
-                prefs.userAgentProfile == UserAgentProfile.DESKTOP_LINUX ||
-                prefs.userAgentProfile == UserAgentProfile.DESKTOP_WINDOWS ||
-                prefs.userAgentProfile == UserAgentProfile.DESKTOP_MACOS
-            ) {
-                val spec = resolveDesktopPlatformSpec(prefs.userAgentProfile)
-                put("Sec-CH-UA-Mobile", "?0")
-                put("Sec-CH-UA-Platform", "\"${spec.uaPlatform}\"")
-            } else {
-                put("Sec-CH-UA-Mobile", "?1")
-                put("Sec-CH-UA-Platform", "\"Android\"")
-            }
             if (bypassCache) {
                 put("Cache-Control", "no-cache")
             }
@@ -1368,7 +1384,7 @@ class WebViewSessionManager(
         if (!enabled) {
             runCatching { wv.setInitialScale(0) }
         }
-        wv.loadUrl(targetUrl, buildPrivacyRequestHeaders(isDesktopMode = enabled, bypassCache = true))
+        loadUrlWithOptionalHeaders(wv, targetUrl, bypassCache = true)
         return targetUrl
     }
 
@@ -2973,6 +2989,21 @@ class WebViewSessionManager(
                         return true
                     }
 
+                    // If a server intentionally redirects our auto-upgraded HTTPS request back to HTTP,
+                    // remember the host bypass for this session and let HTTP load to avoid ERR_TOO_MANY_REDIRECTS.
+                    if (rawUrl.startsWith("http://", ignoreCase = true) &&
+                        request.isRedirect &&
+                        wasTabHttpsUpgraded(tabId, rawUrl)
+                    ) {
+                        if (destHost.isNotBlank()) {
+                            bypassedHttpsUpgradeHosts.add(destHost)
+                        }
+                        httpsUpgradedHostsByTab.remove(tabId)
+                        currentHostByTab[tabId] = destHost
+                        currentPageUrlByTab[tabId] = rawUrl
+                        return false
+                    }
+
                     // Upgrade public HTTP -> HTTPS when HTTPS-First is enabled (preserve local LAN/router IPs & per-host session bypasses)
                     var nextUrl = maybeUpgradeToHttps(tabId, rawUrl)
 
@@ -2997,12 +3028,10 @@ class WebViewSessionManager(
                     }
 
                     if (nextUrl != rawUrl) {
-                        val headers = buildPrivacyRequestHeaders(isDesktopMode = isDesktopMode)
-                        if (headers.isEmpty()) {
-                            view?.loadUrl(nextUrl)
-                        } else {
-                            view?.loadUrl(nextUrl, headers)
-                        }
+                        val nextHost = SwiftShieldEngine.normalizeHost(nextUrl)
+                        if (nextHost.isNotBlank()) currentHostByTab[tabId] = nextHost
+                        currentPageUrlByTab[tabId] = nextUrl
+                        view?.let { loadUrlWithOptionalHeaders(it, nextUrl) }
                         return true
                     }
                 }
@@ -3242,7 +3271,24 @@ class WebViewSessionManager(
                     val code = error?.errorCode ?: 0
                     val desc = error?.description?.toString()?.takeIf { it.isNotBlank() }
                         ?: "Unable to reach this page"
-                    listener.onPageError(tabId, desc, code)
+                    val failingUrl = request.url?.toString().orEmpty()
+                    val activeUrl = currentPageUrlByTab[tabId].orEmpty()
+                    if (BrowserEngineGuards.shouldIgnoreMainFrameLoadError(
+                            errorCode = code,
+                            description = desc,
+                            failingUrl = failingUrl,
+                            activeUrl = activeUrl
+                        )
+                    ) {
+                        return
+                    }
+                    // Silently fall back to HTTP once ONLY if Fevro itself auto-upgraded this host from HTTP
+                    if (BrowserEngineGuards.isAutoHttpFallbackError(code, desc) &&
+                        tryAutoHttpFallbackIfUpgraded(tabId, failingUrl, view)
+                    ) {
+                        return
+                    }
+                    listener.onPageError(tabId, desc, code, failingUrl)
                 }
             }
 
@@ -3254,6 +3300,12 @@ class WebViewSessionManager(
                 // Fail-closed SSL certificate handling: NEVER call handler.proceed() on invalid certs
                 handler?.cancel()
                 val failingUrl = error?.url ?: view?.url.orEmpty()
+                // If Fevro itself auto-upgraded this http:// URL to https:// and the site has no valid cert,
+                // silently retry the original http:// URL once instead of showing a dead SSL block screen.
+                // Real https:// sites remain strictly fail-closed.
+                if (tryAutoHttpFallbackIfUpgraded(tabId, failingUrl, view)) {
+                    return
+                }
                 val reason = when (error?.primaryError) {
                     SslError.SSL_EXPIRED -> "This site's SSL security certificate has expired."
                     SslError.SSL_IDMISMATCH -> "The security certificate does not match this website's domain name."
@@ -3531,8 +3583,7 @@ class WebViewSessionManager(
         if (threat != null) {
             listener.onSafeBrowsingThreat(tabId, threat)
         } else {
-            val isDesk = (view?.getTag(DESKTOP_TAG_KEY) as? Boolean) ?: false
-            view?.loadUrl(finalFallback, buildPrivacyRequestHeaders(isDesktopMode = isDesk))
+            view?.let { loadUrlWithOptionalHeaders(it, finalFallback) }
         }
     }
 

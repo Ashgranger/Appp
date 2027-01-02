@@ -1380,15 +1380,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             (trimmed.contains(".") || trimmed.startsWith("localhost", true))
 
         if (hasScheme) {
-            val host = SwiftShieldEngine.normalizeHost(trimmed)
-            return if (state.preferences.httpsOnlyMode &&
-                trimmed.startsWith("http://", true) &&
-                !SecureDnsResolver.isPrivateOrInternalHost(host)
-            ) {
-                "https://" + trimmed.substring(7)
-            } else {
-                trimmed
-            }
+            // Preserve explicit http:// scheme here so WebViewSessionManager.maybeUpgradeToHttps
+            // handles HTTPS-First upgrades consistently, tracks auto-upgraded hosts, and allows
+            // automatic HTTP fallback if the site does not support HTTPS.
+            return trimmed
         }
         if (state.preferences.searchBangsEnabled && overrideEngineId == null) {
             OmniboxBangsEngine.parseBangQuery(trimmed)?.let { bangMatch ->
@@ -6155,7 +6150,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    override fun onPageError(tabId: String, description: String, errorCode: Int) {
+    override fun onPageError(tabId: String, description: String, errorCode: Int, failingUrl: String) {
         val connectivity = networkMonitor.refreshNow()
         val offlineError = NetworkConnectivityMonitor.isOfflinePageError(
             isDeviceOnline = connectivity.isOnline,
@@ -6168,7 +6163,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 networkTransportLabel = connectivity.transportLabel
             )
         }
-        val currentUrl = _uiState.value.tabs.firstOrNull { it.id == tabId }?.url.orEmpty()
+        val currentUrl = failingUrl.ifBlank {
+            _uiState.value.tabs.firstOrNull { it.id == tabId }?.url.orEmpty()
+        }
         val canHttpFallback = !offlineError && sessionManager.wasTabHttpsUpgraded(tabId, currentUrl)
         lastPageErrorElapsedMs = SystemClock.elapsedRealtime()
         analyticsTracker.recordSiteLoadError(
@@ -6188,7 +6185,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 isOfflineError = offlineError,
                 isSecurityBlocked = false,
                 securityBlockTitle = "",
-                canFallbackToHttp = !offlineError && sessionManager.wasTabHttpsUpgraded(tabId, it.url)
+                canFallbackToHttp = !offlineError && sessionManager.wasTabHttpsUpgraded(tabId, failingUrl.ifBlank { it.url })
             )
         }
     }

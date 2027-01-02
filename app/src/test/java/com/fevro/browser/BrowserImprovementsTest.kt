@@ -526,4 +526,62 @@ class BrowserImprovementsTest {
         // International article still interleaved in the mix
         assertTrue(blended.any { it.id == "i1" })
     }
+
+    @Test
+    fun shouldIgnoreMainFrameLoadErrorFiltersAbortedAndStaleErrors() {
+        assertTrue(
+            BrowserEngineGuards.shouldIgnoreMainFrameLoadError(
+                errorCode = -1,
+                description = "net::ERR_ABORTED",
+                failingUrl = "https://example.com/page",
+                activeUrl = "https://example.com/page"
+            )
+        )
+        assertTrue(
+            BrowserEngineGuards.shouldIgnoreMainFrameLoadError(
+                errorCode = -10,
+                description = "net::ERR_UNKNOWN_URL_SCHEME",
+                failingUrl = "upi://pay?pa=test",
+                activeUrl = "https://example.com"
+            )
+        )
+        assertTrue(
+            BrowserEngineGuards.shouldIgnoreMainFrameLoadError(
+                errorCode = -6,
+                description = "net::ERR_CONNECTION_REFUSED",
+                failingUrl = "https://old-site.com/a",
+                activeUrl = "https://new-site.com/b"
+            )
+        )
+        // Same-host redirect failure must still be surfaced
+        assertFalse(
+            BrowserEngineGuards.shouldIgnoreMainFrameLoadError(
+                errorCode = -6,
+                description = "net::ERR_CONNECTION_REFUSED",
+                failingUrl = "https://example.com/login",
+                activeUrl = "https://www.example.com/"
+            )
+        )
+        assertFalse(
+            BrowserEngineGuards.shouldIgnoreMainFrameLoadError(
+                errorCode = -2,
+                description = "net::ERR_NAME_NOT_RESOLVED",
+                failingUrl = "https://does-not-exist.invalid/",
+                activeUrl = "https://does-not-exist.invalid/"
+            )
+        )
+    }
+
+    @Test
+    fun isAutoHttpFallbackErrorMatchesRecoverableErrorsOnly() {
+        assertTrue(BrowserEngineGuards.isAutoHttpFallbackError(-6, "net::ERR_CONNECTION_REFUSED"))
+        assertTrue(BrowserEngineGuards.isAutoHttpFallbackError(-8, "net::ERR_CONNECTION_TIMED_OUT"))
+        assertTrue(BrowserEngineGuards.isAutoHttpFallbackError(-9, "net::ERR_TOO_MANY_REDIRECTS"))
+        assertTrue(BrowserEngineGuards.isAutoHttpFallbackError(-11, "net::ERR_SSL_PROTOCOL_ERROR"))
+        assertTrue(BrowserEngineGuards.isAutoHttpFallbackError(0, "net::ERR_CERT_AUTHORITY_INVALID"))
+        assertFalse(BrowserEngineGuards.isAutoHttpFallbackError(-2, "net::ERR_NAME_NOT_RESOLVED"))
+        assertFalse(BrowserEngineGuards.isAutoHttpFallbackError(-6, "net::ERR_INTERNET_DISCONNECTED"))
+        assertFalse(BrowserEngineGuards.isAutoHttpFallbackError(-6, "net::ERR_NETWORK_CHANGED"))
+        assertFalse(BrowserEngineGuards.isAutoHttpFallbackError(-6, "net::ERR_ADDRESS_UNREACHABLE"))
+    }
 }

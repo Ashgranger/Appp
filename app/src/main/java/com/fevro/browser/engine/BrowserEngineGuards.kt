@@ -517,6 +517,77 @@ object BrowserEngineGuards {
     }
 
     /**
+     * Returns true when a WebView main-frame error should be ignored rather than displayed
+     * as a blocking error screen or counted as a `site_load_error` analytics event.
+     * Filters out cancelled navigations (`ERR_ABORTED`), external app schemes, and stale errors
+     * for URLs the tab has already navigated away from.
+     */
+    fun shouldIgnoreMainFrameLoadError(
+        errorCode: Int,
+        description: String,
+        failingUrl: String,
+        activeUrl: String
+    ): Boolean {
+        val upperDesc = description.uppercase(Locale.US)
+        if (upperDesc.contains("ERR_ABORTED")) return true
+        // ERROR_UNSUPPORTED_SCHEME (-10): handled by external app / intent navigation flow
+        if (errorCode == -10 || upperDesc.contains("ERR_UNKNOWN_URL_SCHEME") || upperDesc.contains("UNSUPPORTED_SCHEME")) {
+            return true
+        }
+        val cleanFailing = failingUrl.trim()
+        val cleanActive = activeUrl.trim()
+        if (cleanFailing.startsWith("http", ignoreCase = true) &&
+            cleanActive.startsWith("http", ignoreCase = true)
+        ) {
+            val failingHost = extractNormalizedHost(cleanFailing)
+            val activeHost = extractNormalizedHost(cleanActive)
+            if (failingHost.isNotEmpty() && activeHost.isNotEmpty() && failingHost != activeHost) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /**
+     * Returns true for network/TLS/redirect-loop errors where a URL that Fevro itself
+     * auto-upgraded from `http://` to `https://` should silently fall back to `http://` once.
+     * Never triggers on DNS lookup failures or offline states.
+     */
+    fun isAutoHttpFallbackError(errorCode: Int, description: String): Boolean {
+        val upperDesc = description.uppercase(Locale.US)
+        if (upperDesc.contains("ERR_INTERNET_DISCONNECTED") ||
+            upperDesc.contains("ERR_NETWORK_CHANGED") ||
+            upperDesc.contains("ERR_ADDRESS_UNREACHABLE") ||
+            upperDesc.contains("ERR_NAME_NOT_RESOLVED")
+        ) {
+            return false
+        }
+        // WebViewClient constants: ERROR_CONNECT (-6), ERROR_TIMEOUT (-8),
+        // ERROR_REDIRECT_LOOP (-9), ERROR_FAILED_SSL_HANDSHAKE (-11)
+        if (errorCode == -6 || errorCode == -8 || errorCode == -9 || errorCode == -11) {
+            return true
+        }
+        return upperDesc.contains("ERR_CONNECTION_REFUSED") ||
+            upperDesc.contains("ERR_CONNECTION_RESET") ||
+            upperDesc.contains("ERR_CONNECTION_CLOSED") ||
+            upperDesc.contains("ERR_CONNECTION_TIMED_OUT") ||
+            upperDesc.contains("ERR_TIMED_OUT") ||
+            upperDesc.contains("ERR_SSL_") ||
+            upperDesc.contains("ERR_CERT_") ||
+            upperDesc.contains("ERR_TOO_MANY_REDIRECTS")
+    }
+
+    private fun extractNormalizedHost(rawUrl: String): String {
+        return runCatching { URI(rawUrl).host }
+            .getOrNull()
+            ?.trim()
+            ?.lowercase(Locale.US)
+            ?.removePrefix("www.")
+            ?.trimEnd('.')
+            .orEmpty()
+    }
+
+    /**
      * Prevents session cookies or auth headers from leaking when an HTTP download redirects
      * across different hosts or downgrades from HTTPS to HTTP.
      */
